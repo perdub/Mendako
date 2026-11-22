@@ -1,4 +1,5 @@
 using Mendako.Dns;
+using Mendako.Endpoints;
 using Mendako.Services;
 using Mendako.Utils;
 
@@ -25,10 +26,13 @@ app.UseHttpsRedirection();
 
 app.UseRouting();
 
+
 app.UseAuthorization();
 
 app.MapStaticAssets();
 app.MapRazorPages()
    .WithStaticAssets();
+
+app.MapDoH();
 
 await app.RunAsync();

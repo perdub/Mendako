@@ -45,5 +45,10 @@ namespace Mendako.Services
 
             throw new PluginNotFoundException($"Excepted {fullName}");
         }
+
+        public IEnumerable<string> GetScripts()
+        {
+            return _scripts.Keys.AsEnumerable();
+        }
     }
 }
