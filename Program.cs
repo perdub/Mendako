@@ -1,26 +1,43 @@
+global using AppContext = Mendako.AppContext;
+
+using Mendako;
 using Mendako.Dns;
 using Mendako.Endpoints;
+using Mendako.Repositories;
 using Mendako.Services;
 using Mendako.Utils;
+using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
+
+builder.Configuration.AddEnvironmentVariables();
+builder.Configuration.AddCommandLine(args);
 
 // Add services to the container.
 builder.Services.AddRazorPages();
 
 builder.Services.AddSingleton<DnsRequestPipeline>();
+builder.Services.AddSingleton<SettingsRepository>();
+
+builder.Services.AddDbContext<AppContext>();
 
 builder.Services.AddHostedServiceAsSingletone<DnsListenService>();
 
 var app = builder.Build();
 
-// Configure the HTTP request pipeline.
-if (!app.Environment.IsDevelopment())
+await using (var scope = app.Services.CreateAsyncScope())
 {
-    app.UseExceptionHandler("/Error");
-    // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
-    app.UseHsts();
+    var db = scope.ServiceProvider.GetService<AppContext>();
+    await db.Database.MigrateAsync().ConfigureAwait(false);
 }
+
+    // Configure the HTTP request pipeline.
+    if (!app.Environment.IsDevelopment())
+    {
+        app.UseExceptionHandler("/Error");
+        // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
+        app.UseHsts();
+    }
 
 app.UseHttpsRedirection();
 

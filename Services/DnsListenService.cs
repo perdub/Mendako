@@ -23,8 +23,7 @@ namespace Mendako.Services
 
         private async Task NewQuery(object sender, QueryReceivedEventArgs eventArgs)
         {
-            DnsContext dnsContext = new DnsContext();
-            dnsContext.Request = eventArgs.Query as DnsMessage;
+            DnsContext dnsContext = new DnsContext(eventArgs);
             await requestPipeline.PipelineEnter.Process(dnsContext);
             eventArgs.Response = dnsContext.Response;
         }
