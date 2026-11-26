@@ -7,6 +7,7 @@
     <UserSecretsId>f424afae-5c24-4a5d-ba1f-cb336f4b222e</UserSecretsId>
     <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
     <DockerfileContext>.</DockerfileContext>
+	  <PreserveCompilationContext>true</PreserveCompilationContext>
   </PropertyGroup>
 
   <ItemGroup>
@@ -16,6 +17,8 @@
 
 
 	<ItemGroup>
+		<PackageReference Include="Basic.Reference.Assemblies.Net110" Version="1.8.15" />
+		<PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
 		<PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.0">
 			<PrivateAssets>all</PrivateAssets>
 			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>

@@ -1,8 +1,10 @@
-﻿namespace Mendako.Scripts.Interfaces
+﻿using Mendako.Scripts.Attributes;
+
+namespace Mendako.Scripts.Interfaces
 {
     public interface IScript : IDisposable
     {
-        ValueTask Init();
+        ValueTask Init() { return ValueTask.CompletedTask; }
 
         //todo: cache type
         string ScriptName() {
@@ -12,5 +14,6 @@
         {
 
         }
+
     }
 }
