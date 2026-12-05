@@ -8,6 +8,7 @@ using System.Reflection;
 using System.Runtime.Loader;
 namespace Mendako.Scripts
 {
+    //todo: cache assemblies
     public class ScriptCompiler
     {
         private ConcurrentDictionary<object, AssemblyLoadContext> contexts = new();
@@ -64,6 +65,23 @@ namespace Mendako.Scripts
             return LoadFromStream(mem, tmpName);
         }
 
+
+        public Assembly GetAssembly(object key)
+        {
+            if(assemblies.TryGetValue(key, out var assembly))
+            {
+                return assembly;
+            }
+            throw new Exception("not found.");
+        }
+
+        public void Unload(object key)
+        {
+            assemblies.Remove(key, out var assembly);
+            contexts.Remove(key, out var context);
+
+            context.Unload();
+        }
         private object LoadFromStream(Stream s, string? contextName = null)
         {
             var context = new AssemblyLoadContext(contextName, true);
@@ -77,21 +95,9 @@ namespace Mendako.Scripts
 
         }
 
-        public Assembly GetAssembly(object key)
-        {
-            if(assemblies.TryGetValue(key, out var assembly))
-            {
-                return assembly;
-            }
-            throw new Exception("not found.");
-        }
-
         private static IEnumerable<MetadataReference> GetReferences()
         {
-            var context = DependencyContext.Default
-                ?? throw new InvalidOperationException(
-                    "DependencyContext is unavailable."
-                );
+            var context = DependencyContext.Default!;
 
             var comparer = OperatingSystem.IsWindows()
                 ? StringComparer.OrdinalIgnoreCase

@@ -17,7 +17,7 @@ builder.Configuration.AddCommandLine(args);
 builder.Services.AddRazorPages();
 
 builder.Services.AddSingleton<DnsRequestPipeline>();
-builder.Services.AddSingleton<SettingsRepository>();
+builder.Services.AddScoped<SettingsRepository>();
 
 builder.Services.AddDbContext<AppContext>();
 
