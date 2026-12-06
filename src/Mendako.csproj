@@ -1,0 +1,36 @@
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>f424afae-5c24-4a5d-ba1f-cb336f4b222e</UserSecretsId>
+    <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
+    <DockerfileContext>..</DockerfileContext>
+    <DockerfileFile>..\Dockerfile</DockerfileFile>
+    <DockerfileTag>ghcr.io/perdub/mendako:latest-master</DockerfileTag>
+	  <PreserveCompilationContext>true</PreserveCompilationContext>
+	  <SatelliteResourceLanguages>none</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Remove="D:\NugetCache\perdub.arsoft.tools.net.doq\3.6.1-doq-1\contentFiles\any\net9.0\LICENSE" />
+    <Content Remove="D:\NugetCache\perdub.arsoft.tools.net.doq\3.6.1-doq-1\contentFiles\any\net9.0\NOTICE" />
+  </ItemGroup>
+
+
+	<ItemGroup>
+		<PackageReference Include="Basic.Reference.Assemblies.Net110" Version="1.8.15" />
+		<PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.0">
+			<PrivateAssets>all</PrivateAssets>
+			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+		</PackageReference>
+		<PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.0" />
+		<PackageReference Include="Microsoft.VisualStudio.Azure.Containers.Tools.Targets" Version="1.24.2-preview.1" />
+		<PackageReference Include="perdub.ARSoft.Tools.Net.DoQ" Version="3.6.1-doq-2" />
+
+		<PackageReference Include="SonarAnalyzer.CSharp" Version="*" PrivateAssets="all" Condition="$(MSBuildProjectExtension) == '.csproj'" />
+		<PackageReference Include="Meziantou.Analyzer" Version="*" PrivateAssets="all" Condition="$(MSBuildProjectExtension) == '.csproj'" />
+	</ItemGroup>
+</Project>

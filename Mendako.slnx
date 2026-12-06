@@ -1,0 +1,4 @@
+<Solution>
+    <Project Path="src/Mendako.csproj" />
+  <Project Path="tests/tests.csproj" />
+</Solution>
