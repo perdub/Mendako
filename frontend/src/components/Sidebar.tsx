@@ -9,9 +9,10 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Server,
+  Settings,
 } from 'lucide-react';
 
-export type TabId = 'home' | 'pipeline' | 'scripts' | 'database';
+export type TabId = 'home' | 'pipeline' | 'scripts' | 'settings' | 'database';
 
 interface SidebarProps {
   activeTab: TabId;
@@ -139,13 +140,26 @@ export function Sidebar({
             )}
           </div>
 
-          {isDebug && (
-            <div className="pt-2">
-              <div className="my-2 border-t border-[#2b2b2b]" />
+          <div className="pt-2">
+            <div className="my-2 border-t border-[#2b2b2b]" />
+            <button
+              type="button"
+              onClick={() => handleSelect('settings')}
+              className={`flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
+                activeTab === 'settings'
+                  ? 'bg-white text-black'
+                  : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
+              }`}
+            >
+              <Settings className="h-4 w-4 shrink-0" />
+              {sidebarOpen && <span>Settings</span>}
+            </button>
+
+            {isDebug && (
               <button
                 type="button"
                 onClick={() => handleSelect('database')}
-                className={`flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
+                className={`mt-1 flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
                   activeTab === 'database'
                     ? 'bg-white text-black'
                     : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
@@ -154,8 +168,8 @@ export function Sidebar({
                 <Database className="h-4 w-4 shrink-0" />
                 {sidebarOpen && <span>Database</span>}
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </nav>
       </aside>
     </>

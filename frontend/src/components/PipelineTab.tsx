@@ -1,27 +1,34 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   addEdge,
   Background,
   Controls,
   Panel,
   ReactFlow,
+  ReactFlowProvider,
   useEdgesState,
   useNodesState,
+  useReactFlow,
   type Connection,
   type Edge,
   type Node,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Plus, RotateCcw } from 'lucide-react';
+import { RotateCcw, Search } from 'lucide-react';
 import type { PipelineNode } from '../api/client';
-
-type EdgeKind = 'default' | 'smoothstep' | 'step' | 'straight';
+import type { FrontendSettings } from '../settings/storage';
 
 interface SavedLayout {
   positions: Record<string, { x: number; y: number }>;
   customNodes: Node[];
   edges: Edge[];
-  edgeType: EdgeKind;
+}
+
+interface ContextMenuState {
+  clientX: number;
+  clientY: number;
+  flowX: number;
+  flowY: number;
 }
 
 const STORAGE_KEY = 'mendako.pipeline.layout.v1';
@@ -55,29 +62,41 @@ function saveLayout(layout: SavedLayout) {
   }
 }
 
-interface PipelineTabProps {
+interface PipelineCanvasProps {
   pipeline: PipelineNode[];
   scripts: string[];
+  settings: FrontendSettings;
 }
 
-export function PipelineTab({ pipeline, scripts }: PipelineTabProps) {
-  const saved = loadLayout();
-  const [edgeType, setEdgeType] = useState<EdgeKind>(saved?.edgeType ?? 'smoothstep');
-  const [selectedScript, setSelectedScript] = useState<string>(scripts[0] ?? '');
-
+function PipelineCanvas({ pipeline, scripts, settings }: PipelineCanvasProps) {
+  const { screenToFlowPosition } = useReactFlow();
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<Node>([]);
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<Edge>([]);
 
+  const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const [search, setSearch] = useState('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
   useEffect(() => {
-    if (!selectedScript && scripts.length > 0) {
-      setSelectedScript(scripts[0]);
+    if (menu) {
+      setSearch('');
+      setTimeout(() => searchInputRef.current?.focus(), 0);
     }
-  }, [scripts, selectedScript]);
+  }, [menu]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenu(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   useEffect(() => {
     const currentSaved = loadLayout();
     const positions = currentSaved?.positions ?? {};
-    const activeEdgeType = currentSaved?.edgeType ?? edgeType;
 
     const apiNodes: Node[] = pipeline.map((node, index) => {
       const shortName = node.name.split('.').pop() ?? node.name;
@@ -100,30 +119,31 @@ export function PipelineTab({ pipeline, scripts }: PipelineTabProps) {
       (cn) => !apiNodes.some((an) => an.id === cn.id),
     );
 
-    const mergedNodes = [...apiNodes, ...customNodes];
-
     const defaultEdges: Edge[] = pipeline
       .filter((node) => node.nextId)
       .map((node) => ({
         id: `${node.id}->${node.nextId}`,
         source: node.id,
         target: node.nextId!,
-        type: activeEdgeType,
-        animated: true,
+        type: settings.edgeType,
+        animated: settings.animatedEdges,
         style: { stroke: '#ffffff' },
       }));
 
-    const mergedEdges =
-      currentSaved?.edges && currentSaved.edges.length > 0
-        ? currentSaved.edges.map((e) => ({ ...e, type: activeEdgeType }))
-        : defaultEdges;
+    const mergedEdges = (
+      currentSaved?.edges && currentSaved.edges.length > 0 ? currentSaved.edges : defaultEdges
+    ).map((e) => ({
+      ...e,
+      type: settings.edgeType,
+      animated: settings.animatedEdges,
+    }));
 
-    setRfNodes(mergedNodes);
+    setRfNodes([...apiNodes, ...customNodes]);
     setRfEdges(mergedEdges);
-  }, [pipeline, edgeType, setRfEdges, setRfNodes]);
+  }, [pipeline, settings.edgeType, settings.animatedEdges, setRfEdges, setRfNodes]);
 
   const persistCurrent = useCallback(
-    (nodes: Node[], edges: Edge[], nextEdgeType: EdgeKind) => {
+    (nodes: Node[], edges: Edge[]) => {
       const positions: Record<string, { x: number; y: number }> = {};
       for (const n of nodes) {
         positions[n.id] = n.position;
@@ -135,51 +155,64 @@ export function PipelineTab({ pipeline, scripts }: PipelineTabProps) {
         positions,
         customNodes,
         edges,
-        edgeType: nextEdgeType,
       });
     },
     [pipeline],
   );
 
   const handleNodeDragStop = useCallback(() => {
-    persistCurrent(rfNodes, rfEdges, edgeType);
-  }, [rfNodes, rfEdges, edgeType, persistCurrent]);
+    persistCurrent(rfNodes, rfEdges);
+  }, [rfNodes, rfEdges, persistCurrent]);
 
   const handleConnect = useCallback(
     (connection: Connection) => {
       setRfEdges((eds) => {
         const nextEdges = addEdge(
-          { ...connection, type: edgeType, animated: true, style: { stroke: '#ffffff' } },
+          {
+            ...connection,
+            type: settings.edgeType,
+            animated: settings.animatedEdges,
+            style: { stroke: '#ffffff' },
+          },
           eds,
         );
-        persistCurrent(rfNodes, nextEdges, edgeType);
+        persistCurrent(rfNodes, nextEdges);
         return nextEdges;
       });
     },
-    [edgeType, rfNodes, setRfEdges, persistCurrent],
+    [settings.edgeType, settings.animatedEdges, rfNodes, setRfEdges, persistCurrent],
   );
 
-  const handleEdgeTypeChange = (nextType: EdgeKind) => {
-    setEdgeType(nextType);
-    setRfEdges((eds) => {
-      const updated = eds.map((e) => ({ ...e, type: nextType }));
-      persistCurrent(rfNodes, updated, nextType);
-      return updated;
-    });
-  };
+  const handlePaneContextMenu = useCallback(
+    (event: MouseEvent | React.MouseEvent) => {
+      event.preventDefault();
+      const flowPos = screenToFlowPosition({
+        x: event.clientX,
+        y: event.clientY,
+      });
+      setMenu({
+        clientX: event.clientX,
+        clientY: event.clientY,
+        flowX: flowPos.x,
+        flowY: flowPos.y,
+      });
+    },
+    [screenToFlowPosition],
+  );
 
-  const handleAddNode = () => {
-    if (!selectedScript) return;
-    const shortName = selectedScript.split('.').pop() ?? selectedScript;
+  const handleAddScriptNode = (fullScriptName: string) => {
+    if (!menu) return;
+    const shortName = fullScriptName.split('.').pop() ?? fullScriptName;
     const newNode: Node = {
       id: `custom-${crypto.randomUUID()}`,
-      position: { x: 120 + rfNodes.length * 40, y: 280 },
+      position: { x: menu.flowX, y: menu.flowY },
       data: { label: shortName },
       style: NODE_STYLE,
     };
     const nextNodes = [...rfNodes, newNode];
     setRfNodes(nextNodes);
-    persistCurrent(nextNodes, rfEdges, edgeType);
+    persistCurrent(nextNodes, rfEdges);
+    setMenu(null);
   };
 
   const handleReset = () => {
@@ -206,16 +239,23 @@ export function PipelineTab({ pipeline, scripts }: PipelineTabProps) {
         id: `${node.id}->${node.nextId}`,
         source: node.id,
         target: node.nextId!,
-        type: edgeType,
-        animated: true,
+        type: settings.edgeType,
+        animated: settings.animatedEdges,
         style: { stroke: '#ffffff' },
       }));
     setRfNodes(resetNodes);
     setRfEdges(resetEdges);
+    setMenu(null);
   };
 
+  const filteredScripts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return scripts;
+    return scripts.filter((s) => s.toLowerCase().includes(q));
+  }, [scripts, search]);
+
   return (
-    <div className="min-h-0 flex-1 bg-[#1e1e1e]">
+    <div className="relative min-h-0 flex-1 bg-[#1e1e1e]">
       <ReactFlow
         nodes={rfNodes}
         edges={rfEdges}
@@ -223,12 +263,13 @@ export function PipelineTab({ pipeline, scripts }: PipelineTabProps) {
         onEdgesChange={onEdgesChange}
         onNodeDragStop={handleNodeDragStop}
         onConnect={handleConnect}
+        onPaneContextMenu={handlePaneContextMenu}
+        onPaneClick={() => setMenu(null)}
         onEdgesDelete={(deleted) => {
           const deletedIds = new Set(deleted.map((d) => d.id));
           persistCurrent(
             rfNodes,
             rfEdges.filter((e) => !deletedIds.has(e.id)),
-            edgeType,
           );
         }}
         onNodesDelete={(deleted) => {
@@ -236,7 +277,6 @@ export function PipelineTab({ pipeline, scripts }: PipelineTabProps) {
           persistCurrent(
             rfNodes.filter((n) => !deletedIds.has(n.id)),
             rfEdges,
-            edgeType,
           );
         }}
         fitView
@@ -244,60 +284,78 @@ export function PipelineTab({ pipeline, scripts }: PipelineTabProps) {
         <Background color="#2b2b2b" gap={20} />
         <Controls />
 
-        <Panel position="top-left" className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 rounded border border-[#2b2b2b] bg-[#181818] p-1.5">
-            <select
-              value={selectedScript}
-              onChange={(e) => setSelectedScript(e.target.value)}
-              className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-xs text-white focus:outline-none"
-            >
-              {scripts.length === 0 ? (
-                <option value="">No scripts</option>
-              ) : (
-                scripts.map((s) => (
-                  <option key={s} value={s}>
-                    {s.split('.').pop()}
-                  </option>
-                ))
-              )}
-            </select>
-
-            <button
-              type="button"
-              onClick={handleAddNode}
-              disabled={!selectedScript}
-              className="inline-flex items-center gap-1 rounded bg-white px-2.5 py-1 text-xs font-medium text-black transition hover:bg-zinc-200 disabled:opacity-50"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Node
-            </button>
-          </div>
-
-          <div className="flex items-center gap-1.5 rounded border border-[#2b2b2b] bg-[#181818] p-1.5">
-            <span className="px-1 text-xs text-zinc-400">Edge:</span>
-            <select
-              value={edgeType}
-              onChange={(e) => handleEdgeTypeChange(e.target.value as EdgeKind)}
-              className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-xs text-white focus:outline-none"
-            >
-              <option value="smoothstep">Smoothstep</option>
-              <option value="default">Bezier</option>
-              <option value="step">Step</option>
-              <option value="straight">Straight</option>
-            </select>
-
-            <button
-              type="button"
-              onClick={handleReset}
-              title="Reset layout"
-              className="inline-flex items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-xs text-zinc-300 hover:border-white hover:text-white"
-            >
-              <RotateCcw className="h-3 w-3" />
-              Reset
-            </button>
-          </div>
+        <Panel position="top-right">
+          <button
+            type="button"
+            onClick={handleReset}
+            title="Reset layout"
+            className="inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#181818] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-white hover:text-white"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset
+          </button>
         </Panel>
       </ReactFlow>
+
+      {/* Right-click Add Node Menu */}
+      {menu && (
+        <div
+          style={{ left: menu.clientX, top: menu.clientY }}
+          className="fixed z-50 w-72 overflow-hidden rounded border border-[#3c3c3c] bg-[#181818] shadow-2xl"
+        >
+          <div className="border-b border-[#2b2b2b] px-3 py-2 text-xs font-medium text-white">
+            Add Node
+          </div>
+
+          <div className="border-b border-[#2b2b2b] p-2">
+            <div className="flex items-center gap-2 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5">
+              <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search scripts..."
+                className="w-full bg-transparent text-xs text-white placeholder-zinc-500 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="max-h-60 overflow-y-auto py-1">
+            {filteredScripts.length === 0 ? (
+              <div className="px-3 py-3 text-xs text-zinc-500">No matching scripts</div>
+            ) : (
+              filteredScripts.map((script) => (
+                <button
+                  key={script}
+                  type="button"
+                  onClick={() => handleAddScriptNode(script)}
+                  className="block w-full px-3 py-2 text-left transition hover:bg-[#2a2d2e]"
+                >
+                  <div className="text-xs font-medium text-white">
+                    {script.split('.').pop()}
+                  </div>
+                  <div className="truncate text-[11px] text-zinc-500">{script}</div>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+interface PipelineTabProps {
+  pipeline: PipelineNode[];
+  scripts: string[];
+  settings: FrontendSettings;
+}
+
+export function PipelineTab({ pipeline, scripts, settings }: PipelineTabProps) {
+  return (
+    <ReactFlowProvider>
+      <PipelineCanvas pipeline={pipeline} scripts={scripts} settings={settings} />
+    </ReactFlowProvider>
   );
 }

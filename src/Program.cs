@@ -16,6 +16,7 @@ builder.Configuration.AddEnvironmentVariables();
 builder.Configuration.AddCommandLine(args);
 
 // Add services to the container.
+builder.Services.AddControllers();
 builder.Services.AddSingleton<ScriptCompiler>();
 builder.Services.AddSingleton<ScriptManager<DnsScript>>();
 builder.Services.AddSingleton<DnsRequestPipeline>();
@@ -42,7 +43,7 @@ app.UseRouting();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
-app.MapApi();
+app.MapControllers();
 app.MapDoH();
 app.MapFallbackToFile("index.html");
 

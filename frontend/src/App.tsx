@@ -4,12 +4,15 @@ import { api, type DbTable, type PipelineNode } from './api/client';
 import { DatabaseTab } from './components/DatabaseTab';
 import { PipelineTab } from './components/PipelineTab';
 import { ScriptsTab } from './components/ScriptsTab';
+import { SettingsTab } from './components/SettingsTab';
 import { Sidebar, type TabId } from './components/Sidebar';
+import { loadSettings, saveSettings, type FrontendSettings } from './settings/storage';
 
 const TAB_TITLE: Record<TabId, string> = {
   home: 'Home',
   pipeline: 'Pipeline',
   scripts: 'Scripts',
+  settings: 'Settings',
   database: 'Database',
 };
 
@@ -18,12 +21,18 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  const [settings, setSettings] = useState<FrontendSettings>(() => loadSettings());
   const [isDebug, setIsDebug] = useState(false);
   const [pipeline, setPipeline] = useState<PipelineNode[]>([]);
   const [scripts, setScripts] = useState<string[]>([]);
   const [dbTables, setDbTables] = useState<DbTable[]>([]);
   const [selectedTable, setSelectedTable] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const handleSettingsChange = (next: FrontendSettings) => {
+    setSettings(next);
+    saveSettings(next);
+  };
 
   const fetchAll = useCallback(async () => {
     setLoading(true);
@@ -95,8 +104,13 @@ export default function App() {
         </header>
 
         {activeTab === 'home' && <main className="flex-1 bg-[#1e1e1e]" />}
-        {activeTab === 'pipeline' && <PipelineTab pipeline={pipeline} scripts={scripts} />}
+        {activeTab === 'pipeline' && (
+          <PipelineTab pipeline={pipeline} scripts={scripts} settings={settings} />
+        )}
         {activeTab === 'scripts' && <ScriptsTab scripts={scripts} onCompiled={fetchAll} />}
+        {activeTab === 'settings' && (
+          <SettingsTab settings={settings} onChange={handleSettingsChange} />
+        )}
         {activeTab === 'database' && isDebug && (
           <DatabaseTab
             tables={dbTables}
