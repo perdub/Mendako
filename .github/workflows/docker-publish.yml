@@ -20,14 +20,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - configuration: Release
-            suffix: ''
-          - configuration: Debug
-            suffix: '-debug'
 
     steps:
       - name: Checkout repository
@@ -47,28 +39,53 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract Docker metadata
-        id: meta
+      - name: Extract Release metadata
+        id: meta_release
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=ref,event=branch,prefix=latest-,suffix=${{ matrix.suffix }}
-            type=ref,event=pr,suffix=${{ matrix.suffix }}
-            type=semver,pattern={{version}},suffix=${{ matrix.suffix }}
-            type=sha,prefix=sha-,suffix=${{ matrix.suffix }}
-            type=raw,value=latest${{ matrix.suffix }},enable={{is_default_branch}}
+            type=ref,event=branch,prefix=latest-
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable={{is_default_branch}}
 
-      - name: Build and push Docker image
+      - name: Extract Debug metadata
+        id: meta_debug
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch,prefix=latest-,suffix=-debug
+            type=ref,event=pr,suffix=-debug
+            type=semver,pattern={{version}},suffix=-debug
+            type=sha,prefix=sha-,suffix=-debug
+            type=raw,value=latest-debug,enable={{is_default_branch}}
+
+      - name: Build and push Release image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
           push: ${{ github.event_name != 'pull_request' }}
           build-args: |
-            BUILD_CONFIGURATION=${{ matrix.configuration }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+            BUILD_CONFIGURATION=Release
+          tags: ${{ steps.meta_release.outputs.tags }}
+          labels: ${{ steps.meta_release.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build and push Debug image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          build-args: |
+            BUILD_CONFIGURATION=Debug
+          tags: ${{ steps.meta_debug.outputs.tags }}
+          labels: ${{ steps.meta_debug.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -92,12 +109,13 @@ jobs:
             ICON="❌"
           fi
 
-          TEXT="${ICON} <b>${{ github.repository }}</b> (${{ github.ref_name }} | ${{ matrix.configuration }})
+          TEXT="${ICON} <b>${{ github.repository }}</b> (${{ github.ref_name }})
           Status: <code>${STATUS}</code>
           Commit: <code>${{ github.sha }}</code>
           Actor: ${{ github.actor }}
           Tags:
-          <pre>${{ steps.meta.outputs.tags }}</pre>
+          <pre>${{ steps.meta_release.outputs.tags }}
+          ${{ steps.meta_debug.outputs.tags }}</pre>
           Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
           curl -fsS -X POST "${BASE_URL}/bot${TG_BOT_TOKEN}/sendMessage" \
