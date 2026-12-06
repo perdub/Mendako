@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  Activity,
-  ArrowRight,
+  ChevronDown,
+  ChevronRight,
   Code2,
   Cpu,
   Layers,
+  LayoutDashboard,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Play,
   RefreshCw,
   Server,
   Terminal,
-  AlertTriangle,
-  CheckCircle2,
 } from 'lucide-react';
 
 interface ServerStatus {
@@ -43,6 +45,8 @@ interface CompileResult {
   error?: string;
 }
 
+type TabId = 'overview' | 'pipeline' | 'scripts' | 'compiler';
+
 const DEFAULT_SCRIPT_TEMPLATE = `public class DomainFilterScript : DnsScript
 {
     [Property(Name = "Blocked Suffix", Description = "Domain suffix to block with NXDOMAIN")]
@@ -67,6 +71,14 @@ const DEFAULT_SCRIPT_TEMPLATE = `public class DomainFilterScript : DnsScript
 }`;
 
 export default function App() {
+  const [activeTab, setActiveTab] = useState<TabId>('overview');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [openGroups, setOpenGroups] = useState<{ dns: boolean; studio: boolean }>({
+    dns: true,
+    studio: true,
+  });
+
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [pipeline, setPipeline] = useState<PipelineNode[]>([]);
   const [scripts, setScripts] = useState<string[]>([]);
@@ -135,257 +147,400 @@ export default function App() {
     }
   };
 
+  const selectTab = (tab: TabId) => {
+    setActiveTab(tab);
+    setMobileMenuOpen(false);
+  };
+
+  const toggleGroup = (group: 'dns' | 'studio') => {
+    setOpenGroups((prev) => ({ ...prev, [group]: !prev[group] }));
+  };
+
+  const tabTitle: Record<TabId, string> = {
+    overview: 'Overview',
+    pipeline: 'Request Pipeline',
+    scripts: 'Script Registry',
+    compiler: 'Roslyn Compiler',
+  };
+
   return (
-    <div className="min-h-screen bg-[#0B0D10] text-[#E6EDF3]">
-      {/* Top Bar */}
-      <header className="border-b border-[#1E242C] bg-[#0E1116]">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-3.5">
-          <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
-              <Server className="h-4 w-4" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-mono text-sm font-semibold tracking-tight text-white">
-                  MENDAKO
-                </span>
-                <span className="rounded border border-[#28303B] bg-[#161B22] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-zinc-400">
-                  net11.0
-                </span>
-              </div>
-              <p className="text-xs text-zinc-500">Programmable DNS &amp; Roslyn Script Pipeline</p>
-            </div>
-          </div>
+    <div className="flex min-h-screen bg-black text-white">
+      {/* Mobile backdrop */}
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-black/80 lg:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+        />
+      )}
 
-          <div className="flex items-center gap-3">
-            {status ? (
-              <div className="flex items-center gap-2 rounded border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 font-mono text-xs text-emerald-400">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                {status.status.toUpperCase()}
-              </div>
-            ) : (
-              <div className="flex items-center gap-2 rounded border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 font-mono text-xs text-amber-300">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-                {loading ? 'CONNECTING' : 'OFFLINE'}
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => void fetchAll()}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 rounded border border-[#28303B] bg-[#161B22] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-500 hover:bg-[#1C222B] disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Sync
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-7xl space-y-6 px-6 py-6">
-        {apiError && (
-          <div className="flex items-center justify-between rounded border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+      {/* Left Sidebar */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 flex flex-col border-r border-zinc-800 bg-zinc-950 transition-all duration-150 lg:static ${
+          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        } ${sidebarOpen ? 'w-64' : 'w-16'}`}
+      >
+        {/* Brand */}
+        <div className="flex h-14 items-center justify-between border-b border-zinc-800 px-3.5">
+          {sidebarOpen && (
             <div className="flex items-center gap-2.5">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
-              <span>
-                API unreachable ({apiError}). Start the Mendako backend to inspect live pipeline state and compile scripts.
+              <div className="flex h-7 w-7 items-center justify-center rounded border border-zinc-700 bg-white text-black">
+                <Server className="h-3.5 w-3.5" />
+              </div>
+              <span className="font-mono text-sm font-semibold tracking-wider text-white">
+                MENDAKO
               </span>
             </div>
-            <code className="hidden rounded bg-black/30 px-2 py-0.5 font-mono text-[11px] text-amber-300 sm:inline">
-              /api/status
-            </code>
-          </div>
-        )}
-
-        {/* Metrics Strip */}
-        <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="rounded border border-[#1E242C] bg-[#111419] p-4">
-            <div className="flex items-center justify-between text-xs text-zinc-500">
-              <span>LISTENERS</span>
-              <Activity className="h-3.5 w-3.5 text-zinc-500" />
-            </div>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {(status?.transports ?? ['UDP :53', 'TCP :53', 'DoH /dns-query']).map((t) => (
-                <span
-                  key={t}
-                  className="rounded border border-[#262E38] bg-[#171C24] px-2 py-0.5 font-mono text-xs text-zinc-200"
-                >
-                  {t}
-                </span>
-              ))}
-            </div>
-          </div>
-
-          <div className="rounded border border-[#1E242C] bg-[#111419] p-4">
-            <div className="flex items-center justify-between text-xs text-zinc-500">
-              <span>PIPELINE NODES</span>
-              <Layers className="h-3.5 w-3.5 text-zinc-500" />
-            </div>
-            <div className="mt-2 font-mono text-2xl font-semibold text-white">
-              {status?.pipelineNodeCount ?? pipeline.length}
-            </div>
-          </div>
-
-          <div className="rounded border border-[#1E242C] bg-[#111419] p-4">
-            <div className="flex items-center justify-between text-xs text-zinc-500">
-              <span>DISCOVERED DNSSCRIPTS</span>
-              <Cpu className="h-3.5 w-3.5 text-zinc-500" />
-            </div>
-            <div className="mt-2 font-mono text-2xl font-semibold text-white">
-              {status?.discoveredScriptCount ?? scripts.length}
-            </div>
-          </div>
-        </section>
-
-        {/* Active Pipeline */}
-        <section className="rounded border border-[#1E242C] bg-[#111419]">
-          <div className="flex items-center justify-between border-b border-[#1E242C] px-4 py-3">
-            <div className="flex items-center gap-2">
-              <Layers className="h-4 w-4 text-emerald-400" />
-              <h2 className="text-sm font-medium text-white">Active Request Pipeline</h2>
-            </div>
-            <span className="font-mono text-xs text-zinc-500">DnsScript chain</span>
-          </div>
-
-          <div className="p-4">
-            {pipeline.length === 0 ? (
-              <div className="rounded border border-dashed border-[#262E38] px-4 py-6 text-center font-mono text-xs text-zinc-500">
-                No pipeline nodes loaded.
-              </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setSidebarOpen((v) => !v)}
+            className="hidden rounded p-1.5 text-zinc-400 transition hover:bg-zinc-900 hover:text-white lg:inline-flex"
+            title={sidebarOpen ? 'Collapse menu' : 'Expand menu'}
+          >
+            {sidebarOpen ? (
+              <PanelLeftClose className="h-4 w-4" />
             ) : (
-              <div className="flex flex-col gap-3 lg:flex-row lg:items-stretch">
-                {pipeline.map((node, index) => (
-                  <div key={node.id} className="flex flex-1 flex-col gap-3 lg:flex-row lg:items-center">
-                    <div className="flex-1 rounded border border-[#242B35] bg-[#0E1116] p-4">
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="font-mono text-xs font-semibold text-emerald-400">
-                            #{index + 1} {node.name.split('.').pop()}
-                          </div>
-                          <div className="mt-0.5 font-mono text-[11px] text-zinc-500">
-                            {node.name}
-                          </div>
-                        </div>
-                        <span className="rounded bg-[#171C24] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                          {node.id.slice(0, 8)}
-                        </span>
-                      </div>
+              <PanelLeftOpen className="h-4 w-4" />
+            )}
+          </button>
+        </div>
 
-                      {node.properties.length > 0 && (
-                        <div className="mt-3 space-y-1.5 border-t border-[#1E242C] pt-3">
-                          {node.properties.map((prop) => (
-                            <div
-                              key={prop.key}
-                              className="flex items-center justify-between gap-3 text-xs"
-                            >
-                              <span className="text-zinc-400" title={prop.description}>
-                                {prop.label}
-                              </span>
-                              <code className="truncate rounded bg-[#161B22] px-1.5 py-0.5 font-mono text-[11px] text-zinc-200">
-                                {prop.value ?? 'null'}
-                              </code>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+        {/* Navigation */}
+        <nav className="flex-1 space-y-1 overflow-y-auto p-2.5">
+          <button
+            type="button"
+            onClick={() => selectTab('overview')}
+            className={`flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
+              activeTab === 'overview'
+                ? 'bg-white text-black'
+                : 'text-zinc-400 hover:bg-zinc-900 hover:text-white'
+            }`}
+          >
+            <LayoutDashboard className="h-4 w-4 shrink-0" />
+            {sidebarOpen && <span>Overview</span>}
+          </button>
 
-                    {index < pipeline.length - 1 && (
-                      <div className="flex justify-center text-zinc-600">
-                        <ArrowRight className="h-4 w-4 rotate-90 lg:rotate-0" />
-                      </div>
-                    )}
-                  </div>
-                ))}
+          {/* Dropdown Group: DNS Engine */}
+          <div className="pt-2">
+            {sidebarOpen ? (
+              <button
+                type="button"
+                onClick={() => toggleGroup('dns')}
+                className="flex w-full items-center justify-between px-2.5 py-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500 hover:text-zinc-300"
+              >
+                <span>DNS Engine</span>
+                {openGroups.dns ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                )}
+              </button>
+            ) : (
+              <div className="my-2 border-t border-zinc-800" />
+            )}
+
+            {(openGroups.dns || !sidebarOpen) && (
+              <div className="mt-0.5 space-y-1">
+                <button
+                  type="button"
+                  onClick={() => selectTab('pipeline')}
+                  className={`flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
+                    activeTab === 'pipeline'
+                      ? 'bg-white text-black'
+                      : 'text-zinc-400 hover:bg-zinc-900 hover:text-white'
+                  }`}
+                >
+                  <Layers className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && (
+                    <span className="flex flex-1 items-center justify-between">
+                      <span>Pipeline</span>
+                      <span className="font-mono text-[10px] opacity-70">{pipeline.length}</span>
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => selectTab('scripts')}
+                  className={`flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
+                    activeTab === 'scripts'
+                      ? 'bg-white text-black'
+                      : 'text-zinc-400 hover:bg-zinc-900 hover:text-white'
+                  }`}
+                >
+                  <Code2 className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && (
+                    <span className="flex flex-1 items-center justify-between">
+                      <span>Scripts</span>
+                      <span className="font-mono text-[10px] opacity-70">{scripts.length}</span>
+                    </span>
+                  )}
+                </button>
               </div>
             )}
           </div>
-        </section>
 
-        {/* Bottom Grid: Script Registry + Roslyn Studio */}
-        <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          {/* Registry */}
-          <div className="rounded border border-[#1E242C] bg-[#111419] lg:col-span-4">
-            <div className="flex items-center justify-between border-b border-[#1E242C] px-4 py-3">
-              <div className="flex items-center gap-2">
-                <Code2 className="h-4 w-4 text-zinc-400" />
-                <h2 className="text-sm font-medium text-white">Script Registry</h2>
+          {/* Dropdown Group: Studio */}
+          <div className="pt-2">
+            {sidebarOpen ? (
+              <button
+                type="button"
+                onClick={() => toggleGroup('studio')}
+                className="flex w-full items-center justify-between px-2.5 py-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500 hover:text-zinc-300"
+              >
+                <span>Studio</span>
+                {openGroups.studio ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                )}
+              </button>
+            ) : (
+              <div className="my-2 border-t border-zinc-800" />
+            )}
+
+            {(openGroups.studio || !sidebarOpen) && (
+              <div className="mt-0.5 space-y-1">
+                <button
+                  type="button"
+                  onClick={() => selectTab('compiler')}
+                  className={`flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
+                    activeTab === 'compiler'
+                      ? 'bg-white text-black'
+                      : 'text-zinc-400 hover:bg-zinc-900 hover:text-white'
+                  }`}
+                >
+                  <Terminal className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>Roslyn Compiler</span>}
+                </button>
               </div>
-              <span className="font-mono text-xs text-zinc-500">{scripts.length}</span>
+            )}
+          </div>
+        </nav>
+
+        {/* Sidebar Footer */}
+        <div className="border-t border-zinc-800 p-3">
+          <div className="flex items-center gap-2 font-mono text-[11px] text-zinc-400">
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                status ? 'bg-white' : 'border border-zinc-500 bg-transparent'
+              }`}
+            />
+            {sidebarOpen && (
+              <span className="truncate">
+                {status ? status.status.toUpperCase() : loading ? 'CONNECTING' : 'OFFLINE'}
+              </span>
+            )}
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top Bar */}
+        <header className="flex h-14 items-center justify-between border-b border-zinc-800 bg-zinc-950 px-5">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="rounded p-1.5 text-zinc-400 hover:bg-zinc-900 hover:text-white lg:hidden"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <h1 className="text-sm font-medium text-white">{tabTitle[activeTab]}</h1>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void fetchAll()}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded border border-zinc-700 bg-black px-3 py-1.5 text-xs font-medium text-white transition hover:border-white disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </header>
+
+        <main className="flex-1 p-6">
+          {apiError && (
+            <div className="mb-6 rounded border border-zinc-700 bg-zinc-950 px-4 py-3 font-mono text-xs text-zinc-300">
+              API unreachable: {apiError}
             </div>
-            <div className="divide-y divide-[#1E242C]">
-              {scripts.length === 0 ? (
-                <div className="px-4 py-6 font-mono text-xs text-zinc-500">
-                  No DnsScript types discovered yet.
+          )}
+
+          {/* TAB: OVERVIEW */}
+          {activeTab === 'overview' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div className="rounded border border-zinc-800 bg-zinc-950 p-5">
+                  <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                    Service Status
+                  </div>
+                  <div className="mt-2 font-mono text-2xl font-semibold text-white">
+                    {status ? status.status.toUpperCase() : 'OFFLINE'}
+                  </div>
+                </div>
+
+                <div className="rounded border border-zinc-800 bg-zinc-950 p-5">
+                  <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                    Pipeline Nodes
+                  </div>
+                  <div className="mt-2 font-mono text-2xl font-semibold text-white">
+                    {status?.pipelineNodeCount ?? pipeline.length}
+                  </div>
+                </div>
+
+                <div className="rounded border border-zinc-800 bg-zinc-950 p-5">
+                  <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                    Discovered Scripts
+                  </div>
+                  <div className="mt-2 font-mono text-2xl font-semibold text-white">
+                    {status?.discoveredScriptCount ?? scripts.length}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded border border-zinc-800 bg-zinc-950 p-5">
+                <div className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+                  Active Listeners
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {(status?.transports ?? ['UDP :53', 'TCP :53', 'DoH /dns-query']).map((t) => (
+                    <span
+                      key={t}
+                      className="rounded border border-zinc-700 bg-black px-3 py-1 font-mono text-xs text-white"
+                    >
+                      {t}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: PIPELINE */}
+          {activeTab === 'pipeline' && (
+            <div className="space-y-4">
+              {pipeline.length === 0 ? (
+                <div className="rounded border border-dashed border-zinc-800 p-8 text-center font-mono text-xs text-zinc-500">
+                  No pipeline nodes loaded.
                 </div>
               ) : (
-                scripts.map((script) => (
-                  <div key={script} className="px-4 py-2.5">
-                    <div className="font-mono text-xs text-zinc-200">
-                      {script.split('.').pop()}
+                pipeline.map((node, index) => (
+                  <div
+                    key={node.id}
+                    className="rounded border border-zinc-800 bg-zinc-950 p-5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
+                      <div>
+                        <div className="font-mono text-sm font-semibold text-white">
+                          #{index + 1} {node.name.split('.').pop()}
+                        </div>
+                        <div className="font-mono text-xs text-zinc-500">{node.name}</div>
+                      </div>
+                      <span className="rounded border border-zinc-800 bg-black px-2 py-0.5 font-mono text-[11px] text-zinc-400">
+                        {node.id}
+                      </span>
                     </div>
-                    <div className="truncate font-mono text-[11px] text-zinc-500">{script}</div>
+
+                    {node.properties.length > 0 && (
+                      <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {node.properties.map((prop) => (
+                          <div
+                            key={prop.key}
+                            className="flex items-center justify-between rounded border border-zinc-800 bg-black px-3 py-2 text-xs"
+                          >
+                            <span className="text-zinc-400" title={prop.description}>
+                              {prop.label}
+                            </span>
+                            <code className="font-mono text-white">{prop.value ?? 'null'}</code>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ))
               )}
             </div>
-          </div>
+          )}
 
-          {/* Roslyn Compiler Studio */}
-          <div className="rounded border border-[#1E242C] bg-[#111419] lg:col-span-8">
-            <div className="flex items-center justify-between border-b border-[#1E242C] px-4 py-3">
-              <div className="flex items-center gap-2">
-                <Terminal className="h-4 w-4 text-emerald-400" />
-                <h2 className="text-sm font-medium text-white">Roslyn Script Compiler</h2>
+          {/* TAB: SCRIPTS */}
+          {activeTab === 'scripts' && (
+            <div className="rounded border border-zinc-800 bg-zinc-950">
+              <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3">
+                <div className="flex items-center gap-2 text-xs font-medium text-white">
+                  <Cpu className="h-4 w-4 text-zinc-400" />
+                  Registered DnsScript Types
+                </div>
+                <span className="font-mono text-xs text-zinc-500">{scripts.length}</span>
               </div>
-              <button
-                type="button"
-                onClick={() => void handleCompile()}
-                disabled={compiling}
-                className="inline-flex items-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-emerald-500 disabled:opacity-50"
-              >
-                <Play className="h-3.5 w-3.5" />
-                {compiling ? 'Compiling...' : 'Compile & Load'}
-              </button>
+              <div className="divide-y divide-zinc-800">
+                {scripts.length === 0 ? (
+                  <div className="p-6 font-mono text-xs text-zinc-500">
+                    No DnsScript types discovered.
+                  </div>
+                ) : (
+                  scripts.map((script) => (
+                    <div key={script} className="px-4 py-3">
+                      <div className="font-mono text-xs font-medium text-white">
+                        {script.split('.').pop()}
+                      </div>
+                      <div className="font-mono text-[11px] text-zinc-500">{script}</div>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
+          )}
 
-            <div className="p-4 space-y-3">
+          {/* TAB: COMPILER */}
+          {activeTab === 'compiler' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-xs text-zinc-400">
+                  Target base class: <code className="text-white">DnsScript</code>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCompile()}
+                  disabled={compiling}
+                  className="inline-flex items-center gap-1.5 rounded bg-white px-4 py-1.5 text-xs font-semibold text-black transition hover:bg-zinc-200 disabled:opacity-50"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  {compiling ? 'Compiling...' : 'Compile & Load'}
+                </button>
+              </div>
+
               <textarea
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
                 spellCheck={false}
-                rows={16}
-                className="w-full rounded border border-[#242B35] bg-[#0B0D10] p-3 font-mono text-xs leading-relaxed text-zinc-200 focus:border-emerald-500/60 focus:outline-none"
+                rows={18}
+                className="w-full rounded border border-zinc-800 bg-zinc-950 p-4 font-mono text-xs leading-relaxed text-white focus:border-white focus:outline-none"
               />
 
               {compileResult && (
-                <div
-                  className={`rounded border px-3.5 py-2.5 font-mono text-xs ${
-                    compileResult.success
-                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                      : 'border-red-500/30 bg-red-500/10 text-red-300'
-                  }`}
-                >
+                <div className="rounded border border-zinc-700 bg-zinc-950 p-4 font-mono text-xs">
                   {compileResult.success ? (
-                    <div className="flex items-start gap-2">
-                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-                      <div>
-                        <div>Compiled and loaded into AppDomain:</div>
-                        <div className="mt-1 text-emerald-200">
-                          {compileResult.compiledTypes?.join(', ') || 'No DnsScript types found'}
-                        </div>
+                    <div>
+                      <div className="font-semibold text-white">
+                        Compiled &amp; loaded into AppDomain:
+                      </div>
+                      <div className="mt-1 text-zinc-300">
+                        {compileResult.compiledTypes?.join(', ') || 'No DnsScript types found'}
                       </div>
                     </div>
                   ) : (
-                    <pre className="whitespace-pre-wrap break-words">{compileResult.error}</pre>
+                    <pre className="whitespace-pre-wrap break-words text-zinc-300">
+                      {compileResult.error}
+                    </pre>
                   )}
                 </div>
               )}
             </div>
-          </div>
-        </section>
-      </main>
+          )}
+        </main>
+      </div>
     </div>
   );
 }
