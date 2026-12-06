@@ -16,8 +16,6 @@ builder.Configuration.AddEnvironmentVariables();
 builder.Configuration.AddCommandLine(args);
 
 // Add services to the container.
-builder.Services.AddRazorPages();
-
 builder.Services.AddSingleton<ScriptCompiler>();
 builder.Services.AddSingleton<ScriptManager<DnsScript>>();
 builder.Services.AddSingleton<DnsRequestPipeline>();
@@ -37,26 +35,10 @@ await using (var scope = app.Services.CreateAsyncScope())
     await db.Database.MigrateAsync().ConfigureAwait(false);
 }
 
-    // Configure the HTTP request pipeline.
-    if (!app.Environment.IsDevelopment())
-    {
-        app.UseExceptionHandler("/Error");
-        // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
-        app.UseHsts();
-    }
-
-app.UseHttpsRedirection();
-
 app.UseRouting();
-
-
-app.UseAuthorization();
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
-app.MapStaticAssets();
-app.MapRazorPages()
-   .WithStaticAssets();
 
 app.MapApi();
 app.MapDoH();
