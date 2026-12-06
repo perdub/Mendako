@@ -8,7 +8,7 @@
     <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
     <DockerfileContext>..</DockerfileContext>
     <DockerfileFile>..\Dockerfile</DockerfileFile>
-    <DockerfileTag>ghcr.io/perdub/mendako:latest-master</DockerfileTag>
+    <DockerfileTag>ghcr.io/perdub/mendako:latest-dev</DockerfileTag>
 	  <PreserveCompilationContext>true</PreserveCompilationContext>
 	  <SatelliteResourceLanguages>none</SatelliteResourceLanguages>
   </PropertyGroup>

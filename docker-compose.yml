@@ -1,6 +1,6 @@
 services:
   mendako:
-    image: ghcr.io/perdub/mendako:latest-master
+    image: ghcr.io/perdub/mendako:latest-dev
     pull_policy: always
     ports:
       - "53:53/udp"

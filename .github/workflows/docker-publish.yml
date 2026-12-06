@@ -61,3 +61,34 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Send Telegram notification
+        if: always()
+        env:
+          TG_API_URL: ${{ secrets.TG_API_URL }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          if [ -z "$TG_BOT_TOKEN" ] || [ -z "$TG_CHAT_ID" ] || [ -z "$TG_API_URL" ]; then
+            echo "Telegram secrets are not configured, skipping notification."
+            exit 0
+          fi
+
+          BASE_URL="${TG_API_URL%/}"
+          STATUS="${{ job.status }}"
+          if [ "$STATUS" = "success" ]; then
+            ICON="✅"
+          else
+            ICON="❌"
+          fi
+
+          TEXT="${ICON} <b>${{ github.repository }}</b> (${{ github.ref_name }})
+          Status: <code>${STATUS}</code>
+          Commit: <code>${{ github.sha }}</code>
+          Actor: ${{ github.actor }}
+          Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+          curl -fsS -X POST "${BASE_URL}/bot${TG_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TG_CHAT_ID}" \
+            --data-urlencode "parse_mode=HTML" \
+            --data-urlencode "text=${TEXT}"
