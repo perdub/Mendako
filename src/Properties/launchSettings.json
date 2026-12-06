@@ -29,10 +29,10 @@
       "publishAllPorts": true,
       "useSSL": true
     },
-    "GHCR (latest-dev)": {
+    "GHCR (latest-dev-debug)": {
       "commandName": "Executable",
       "executablePath": "docker",
-      "commandLineArgs": "run --rm --pull=always -p 8080:8080 -p 8081:8081 -p 53:53/udp -p 53:53/tcp ghcr.io/perdub/mendako:latest-dev",
+      "commandLineArgs": "run --rm --pull=always -p 8080:8080 -p 8081:8081 -p 53:53/udp -p 53:53/tcp ghcr.io/perdub/mendako:latest-dev-debug",
       "launchBrowser": true,
       "launchUrl": "https://localhost:8081"
     }

@@ -9,7 +9,7 @@
     <DockerfileContext>..</DockerfileContext>
     <DockerfileFile>..\Dockerfile</DockerfileFile>
     <DockerfileFastModeStage>base</DockerfileFastModeStage>
-    <DockerfileTag>ghcr.io/perdub/mendako:latest-dev</DockerfileTag>
+    <DockerfileTag>ghcr.io/perdub/mendako:latest-dev-debug</DockerfileTag>
 	  <PreserveCompilationContext>true</PreserveCompilationContext>
 	  <SatelliteResourceLanguages>none</SatelliteResourceLanguages>
   </PropertyGroup>
