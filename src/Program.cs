@@ -35,6 +35,8 @@ await using (var scope = app.Services.CreateAsyncScope())
     await db.Database.MigrateAsync().ConfigureAwait(false);
 }
 
+app.UseHttpsRedirection();
+
 app.UseRouting();
 
 app.UseDefaultFiles();

@@ -6,6 +6,12 @@ services:
       - "53:53/udp"
       - "53:53/tcp"
       - "8080:8080/tcp"
+      - "8081:8081/tcp"
       - "8443:8443/tcp"
       - "8443:8443/udp"
+    volumes:
+      - mendako_keys:/root/.aspnet/DataProtection-Keys
     restart: unless-stopped
+
+volumes:
+  mendako_keys:

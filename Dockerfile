@@ -1,5 +1,9 @@
 # syntax=docker/dockerfile:1
 
+# Generate self-signed HTTPS dev certificate for Kestrel inside container
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS cert-gen
+RUN mkdir -p /https && dotnet dev-certs https -ep /https/aspnetapp.pfx -p mendako
+
 # Base runtime stage (also used by Visual Studio Fast Mode debugging)
 FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS base
 WORKDIR /app
@@ -16,6 +20,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=cert-gen /https/aspnetapp.pfx /https/aspnetapp.pfx
+
+ENV ASPNETCORE_URLS="https://+:8081;http://+:8080"
+ENV ASPNETCORE_HTTPS_PORT=8081
+ENV ASPNETCORE_Kestrel__Certificates__Default__Path=/https/aspnetapp.pfx
+ENV ASPNETCORE_Kestrel__Certificates__Default__Password=mendako
+
 EXPOSE 53/udp
 EXPOSE 53/tcp
 EXPOSE 8080/tcp
@@ -27,9 +38,9 @@ EXPOSE 8443/udp
 FROM node:24-alpine AS frontend-build
 WORKDIR /frontend
 
-COPY frontend/package*.json ./
+COPY frontend/package.json ./
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci
+    npm install
 
 COPY frontend/ ./
 RUN npm run build
@@ -53,7 +64,5 @@ WORKDIR /app
 
 COPY --from=backend-build /app/publish ./
 COPY --from=frontend-build /frontend/dist ./wwwroot
-
-ENV ASPNETCORE_URLS=http://+:8080
 
 ENTRYPOINT ["dotnet", "Mendako.dll"]

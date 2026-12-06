@@ -21,19 +21,20 @@
     "Container (Dockerfile)": {
       "commandName": "Docker",
       "launchBrowser": true,
-      "launchUrl": "http://{ServiceHost}:{ServicePort}",
+      "launchUrl": "{Scheme}://{ServiceHost}:{ServicePort}",
       "environmentVariables": {
+        "ASPNETCORE_HTTPS_PORTS": "8081",
         "ASPNETCORE_HTTP_PORTS": "8080"
       },
       "publishAllPorts": true,
-      "useSSL": false
+      "useSSL": true
     },
     "GHCR (latest-dev)": {
       "commandName": "Executable",
       "executablePath": "docker",
-      "commandLineArgs": "run --rm --pull=always -p 8080:8080 -p 53:53/udp -p 53:53/tcp ghcr.io/perdub/mendako:latest-dev",
+      "commandLineArgs": "run --rm --pull=always -p 8080:8080 -p 8081:8081 -p 53:53/udp -p 53:53/tcp ghcr.io/perdub/mendako:latest-dev",
       "launchBrowser": true,
-      "launchUrl": "http://localhost:8080"
+      "launchUrl": "https://localhost:8081"
     }
   },
   "$schema": "https://json.schemastore.org/launchsettings.json"
