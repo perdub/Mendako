@@ -47,6 +47,7 @@ RUN npm run build
 
 # Stage 2: Build & publish .NET 11 backend
 FROM mcr.microsoft.com/dotnet/sdk:11.0 AS backend-build
+ARG BUILD_CONFIGURATION=Release
 WORKDIR /build
 
 COPY Mendako.slnx ./
@@ -56,7 +57,7 @@ RUN --mount=type=cache,target=/root/.nuget/packages \
 
 COPY src/ ./src/
 RUN --mount=type=cache,target=/root/.nuget/packages \
-    dotnet publish ./src/Mendako.csproj -c Release -o /app/publish --no-restore
+    dotnet publish ./src/Mendako.csproj -c ${BUILD_CONFIGURATION} -o /app/publish
 
 # Stage 3: Final image
 FROM base AS final

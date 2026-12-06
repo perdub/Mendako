@@ -20,6 +20,14 @@ jobs:
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - configuration: Release
+            suffix: ''
+          - configuration: Debug
+            suffix: '-debug'
 
     steps:
       - name: Checkout repository
@@ -45,11 +53,11 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=ref,event=branch,prefix=latest-
-            type=ref,event=pr
-            type=semver,pattern={{version}}
-            type=sha,prefix=sha-
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch,prefix=latest-,suffix=${{ matrix.suffix }}
+            type=ref,event=pr,suffix=${{ matrix.suffix }}
+            type=semver,pattern={{version}},suffix=${{ matrix.suffix }}
+            type=sha,prefix=sha-,suffix=${{ matrix.suffix }}
+            type=raw,value=latest${{ matrix.suffix }},enable={{is_default_branch}}
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
@@ -57,6 +65,8 @@ jobs:
           context: .
           file: ./Dockerfile
           push: ${{ github.event_name != 'pull_request' }}
+          build-args: |
+            BUILD_CONFIGURATION=${{ matrix.configuration }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
@@ -82,7 +92,7 @@ jobs:
             ICON="❌"
           fi
 
-          TEXT="${ICON} <b>${{ github.repository }}</b> (${{ github.ref_name }})
+          TEXT="${ICON} <b>${{ github.repository }}</b> (${{ github.ref_name }} | ${{ matrix.configuration }})
           Status: <code>${STATUS}</code>
           Commit: <code>${{ github.sha }}</code>
           Actor: ${{ github.actor }}

@@ -2,6 +2,8 @@ using Mendako.Dns;
 using Mendako.Scripts;
 using Mendako.Scripts.Attributes;
 using Mendako.Scripts.Interfaces;
+using Microsoft.EntityFrameworkCore;
+using System.Data;
 using System.Reflection;
 
 namespace Mendako.Endpoints
@@ -9,6 +11,15 @@ namespace Mendako.Endpoints
     public static class ApiEndpoints
     {
         public sealed record CompileScriptRequest(string Code);
+
+        private static bool IsDebugMode(IWebHostEnvironment env)
+        {
+#if DEBUG
+            return true;
+#else
+            return env.IsDevelopment();
+#endif
+        }
 
         public static IEndpointRouteBuilder MapApi(this IEndpointRouteBuilder app)
         {
@@ -92,6 +103,72 @@ namespace Mendako.Endpoints
                         error = ex.Message
                     });
                 }
+            });
+
+            api.MapGet("/debug/info", (IWebHostEnvironment env) =>
+            {
+                return Results.Ok(new { isDebug = IsDebugMode(env) });
+            });
+
+            api.MapGet("/debug/db", async (AppContext db, IWebHostEnvironment env, CancellationToken cancellationToken) =>
+            {
+                if (!IsDebugMode(env))
+                {
+                    return Results.NotFound();
+                }
+
+                var connection = db.Database.GetDbConnection();
+                if (connection.State != ConnectionState.Open)
+                {
+                    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                var tableNames = new List<string>();
+                await using (var cmd = connection.CreateCommand())
+                {
+                    cmd.CommandText = "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name;";
+                    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        tableNames.Add(reader.GetString(0));
+                    }
+                }
+
+                var tables = new List<object>();
+                foreach (var tableName in tableNames)
+                {
+                    var escaped = tableName.Replace("\"", "\"\"", StringComparison.Ordinal);
+                    await using var cmd = connection.CreateCommand();
+                    cmd.CommandText = $"SELECT * FROM \"{escaped}\";";
+                    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+                    var columns = new List<string>();
+                    for (int i = 0; i < reader.FieldCount; i++)
+                    {
+                        columns.Add(reader.GetName(i));
+                    }
+
+                    var rows = new List<Dictionary<string, object?>>();
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        var row = new Dictionary<string, object?>(StringComparer.Ordinal);
+                        for (int i = 0; i < reader.FieldCount; i++)
+                        {
+                            var val = reader.IsDBNull(i) ? null : reader.GetValue(i);
+                            row[columns[i]] = val;
+                        }
+                        rows.Add(row);
+                    }
+
+                    tables.Add(new
+                    {
+                        name = tableName,
+                        columns,
+                        rows
+                    });
+                }
+
+                return Results.Ok(new { tables });
             });
 
             return app;

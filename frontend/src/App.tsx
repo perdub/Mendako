@@ -1,12 +1,25 @@
 import { useCallback, useEffect, useState } from 'react';
 import Editor from '@monaco-editor/react';
 import {
+  addEdge,
+  Background,
+  Controls,
+  ReactFlow,
+  useEdgesState,
+  useNodesState,
+  type Connection,
+  type Edge,
+  type Node,
+} from '@xyflow/react';
+import '@xyflow/react/dist/style.css';
+import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Database,
   FileCode2,
+  Home,
   Layers,
-  LayoutDashboard,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
@@ -16,15 +29,6 @@ import {
   Server,
   Terminal,
 } from 'lucide-react';
-
-interface ServerStatus {
-  service: string;
-  status: string;
-  transports: string[];
-  pipelineNodeCount: number;
-  discoveredScriptCount: number;
-  utcTime: string;
-}
 
 interface NodeProperty {
   key: string;
@@ -47,7 +51,13 @@ interface CompileResult {
   error?: string;
 }
 
-type TabId = 'overview' | 'pipeline' | 'scripts';
+interface DbTable {
+  name: string;
+  columns: string[];
+  rows: Record<string, unknown>[];
+}
+
+type TabId = 'home' | 'pipeline' | 'scripts' | 'database';
 
 const DEFAULT_SCRIPT_TEMPLATE = `public class DomainFilterScript : DnsScript
 {
@@ -73,55 +83,119 @@ const DEFAULT_SCRIPT_TEMPLATE = `public class DomainFilterScript : DnsScript
 }`;
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<TabId>('overview');
+  const [activeTab, setActiveTab] = useState<TabId>('home');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [dnsGroupOpen, setDnsGroupOpen] = useState(true);
 
-  const [status, setStatus] = useState<ServerStatus | null>(null);
-  const [pipeline, setPipeline] = useState<PipelineNode[]>([]);
+  const [isDebug, setIsDebug] = useState(false);
   const [scripts, setScripts] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [apiError, setApiError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
+  // React Flow state
+  const [rfNodes, setRfNodes, onNodesChange] = useNodesState<Node>([]);
+  const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<Edge>([]);
+
+  // Monaco / Scripts state
   const [selectedScriptName, setSelectedScriptName] = useState<string>('DomainFilterScript.cs');
   const [code, setCode] = useState(DEFAULT_SCRIPT_TEMPLATE);
   const [compiling, setCompiling] = useState(false);
   const [compileResult, setCompileResult] = useState<CompileResult | null>(null);
 
+  // Debug DB state
+  const [dbTables, setDbTables] = useState<DbTable[]>([]);
+  const [selectedTable, setSelectedTable] = useState<string | null>(null);
+
   const fetchAll = useCallback(async () => {
     setLoading(true);
-    setApiError(null);
     try {
-      const [statusRes, pipelineRes, scriptsRes] = await Promise.all([
-        fetch('/api/status'),
+      const [pipelineRes, scriptsRes, debugInfoRes] = await Promise.all([
         fetch('/api/pipeline'),
         fetch('/api/scripts'),
+        fetch('/api/debug/info'),
       ]);
 
-      if (!statusRes.ok || !pipelineRes.ok || !scriptsRes.ok) {
-        throw new Error('Backend API returned a non-OK status.');
+      if (pipelineRes.ok) {
+        const pipelineData = (await pipelineRes.json()) as PipelineNode[];
+        const nextNodes: Node[] = pipelineData.map((node, index) => {
+          const shortName = node.name.split('.').pop() ?? node.name;
+          const propSummary = node.properties
+            .filter((p) => p.key !== 'NextId')
+            .map((p) => `${p.label}: ${p.value ?? 'null'}`)
+            .join('\n');
+
+          return {
+            id: node.id,
+            position: { x: 80 + index * 320, y: 140 },
+            data: {
+              label: propSummary ? `${shortName}\n${propSummary}` : shortName,
+            },
+            style: {
+              background: '#181818',
+              color: '#ffffff',
+              border: '1px solid #3c3c3c',
+              borderRadius: '6px',
+              padding: '10px 14px',
+              fontSize: '12px',
+              whiteSpace: 'pre-line',
+              minWidth: '200px',
+            },
+          };
+        });
+
+        const nextEdges: Edge[] = pipelineData
+          .filter((node) => node.nextId)
+          .map((node) => ({
+            id: `${node.id}->${node.nextId}`,
+            source: node.id,
+            target: node.nextId!,
+            animated: true,
+            style: { stroke: '#ffffff' },
+          }));
+
+        setRfNodes(nextNodes);
+        setRfEdges(nextEdges);
       }
 
-      const [statusData, pipelineData, scriptsData] = await Promise.all([
-        statusRes.json() as Promise<ServerStatus>,
-        pipelineRes.json() as Promise<PipelineNode[]>,
-        scriptsRes.json() as Promise<string[]>,
-      ]);
+      if (scriptsRes.ok) {
+        const scriptsData = (await scriptsRes.json()) as string[];
+        setScripts(scriptsData);
+      }
 
-      setStatus(statusData);
-      setPipeline(pipelineData);
-      setScripts(scriptsData);
-    } catch (err) {
-      setApiError(err instanceof Error ? err.message : 'Unable to reach Mendako API');
+      if (debugInfoRes.ok) {
+        const debugInfo = (await debugInfoRes.json()) as { isDebug: boolean };
+        setIsDebug(debugInfo.isDebug);
+
+        if (debugInfo.isDebug) {
+          const dbRes = await fetch('/api/debug/db');
+          if (dbRes.ok) {
+            const dbData = (await dbRes.json()) as { tables: DbTable[] };
+            setDbTables(dbData.tables);
+            setSelectedTable((prev) =>
+              prev && dbData.tables.some((t) => t.name === prev)
+                ? prev
+                : (dbData.tables[0]?.name ?? null),
+            );
+          }
+        }
+      }
+    } catch {
+      // Ignore network errors when backend is offline
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [setRfEdges, setRfNodes]);
 
   useEffect(() => {
     void fetchAll();
   }, [fetchAll]);
+
+  const onConnect = useCallback(
+    (connection: Connection) => {
+      setRfEdges((eds) => addEdge({ ...connection, animated: true, style: { stroke: '#ffffff' } }, eds));
+    },
+    [setRfEdges],
+  );
 
   const handleCompile = async () => {
     setCompiling(true);
@@ -159,10 +233,13 @@ export default function App() {
   };
 
   const tabTitle: Record<TabId, string> = {
-    overview: 'Overview',
+    home: 'Home',
     pipeline: 'Pipeline',
     scripts: 'Scripts',
+    database: 'Database',
   };
+
+  const activeDbTable = dbTables.find((t) => t.name === selectedTable) ?? null;
 
   return (
     <div className="flex h-screen overflow-hidden bg-[#1e1e1e] text-[#cccccc]">
@@ -187,9 +264,7 @@ export default function App() {
               <div className="flex h-6 w-6 items-center justify-center rounded bg-white text-black">
                 <Server className="h-3.5 w-3.5" />
               </div>
-              <span className="font-mono text-xs font-semibold tracking-wider text-white">
-                MENDAKO
-              </span>
+              <span className="text-sm font-semibold text-white">Mendako</span>
             </div>
           )}
           <button
@@ -210,15 +285,15 @@ export default function App() {
         <nav className="flex-1 space-y-1 overflow-y-auto p-2">
           <button
             type="button"
-            onClick={() => selectTab('overview')}
+            onClick={() => selectTab('home')}
             className={`flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
-              activeTab === 'overview'
+              activeTab === 'home'
                 ? 'bg-white text-black'
                 : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
             }`}
           >
-            <LayoutDashboard className="h-4 w-4 shrink-0" />
-            {sidebarOpen && <span>Overview</span>}
+            <Home className="h-4 w-4 shrink-0" />
+            {sidebarOpen && <span>Home</span>}
           </button>
 
           {/* Dropdown Group: DNS Engine */}
@@ -227,7 +302,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setDnsGroupOpen((v) => !v)}
-                className="flex w-full items-center justify-between px-2.5 py-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500 hover:text-zinc-300"
+                className="flex w-full items-center justify-between px-2.5 py-1.5 text-xs font-medium text-zinc-500 hover:text-zinc-300"
               >
                 <span>DNS Engine</span>
                 {dnsGroupOpen ? (
@@ -252,12 +327,7 @@ export default function App() {
                   }`}
                 >
                   <Layers className="h-4 w-4 shrink-0" />
-                  {sidebarOpen && (
-                    <span className="flex flex-1 items-center justify-between">
-                      <span>Pipeline</span>
-                      <span className="font-mono text-[10px] opacity-70">{pipeline.length}</span>
-                    </span>
-                  )}
+                  {sidebarOpen && <span>Pipeline</span>}
                 </button>
 
                 <button
@@ -270,33 +340,31 @@ export default function App() {
                   }`}
                 >
                   <Code2 className="h-4 w-4 shrink-0" />
-                  {sidebarOpen && (
-                    <span className="flex flex-1 items-center justify-between">
-                      <span>Scripts</span>
-                      <span className="font-mono text-[10px] opacity-70">{scripts.length}</span>
-                    </span>
-                  )}
+                  {sidebarOpen && <span>Scripts</span>}
                 </button>
               </div>
             )}
           </div>
-        </nav>
 
-        {/* Sidebar Footer */}
-        <div className="border-t border-[#2b2b2b] p-3">
-          <div className="flex items-center gap-2 font-mono text-[11px] text-zinc-400">
-            <span
-              className={`h-2 w-2 shrink-0 rounded-full ${
-                status ? 'bg-white' : 'border border-zinc-500 bg-transparent'
-              }`}
-            />
-            {sidebarOpen && (
-              <span className="truncate">
-                {status ? status.status.toUpperCase() : loading ? 'CONNECTING' : 'OFFLINE'}
-              </span>
-            )}
-          </div>
-        </div>
+          {/* Debug-only Database Tab */}
+          {isDebug && (
+            <div className="pt-2">
+              <div className="my-2 border-t border-[#2b2b2b]" />
+              <button
+                type="button"
+                onClick={() => selectTab('database')}
+                className={`flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
+                  activeTab === 'database'
+                    ? 'bg-white text-black'
+                    : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
+                }`}
+              >
+                <Database className="h-4 w-4 shrink-0" />
+                {sidebarOpen && <span>Database</span>}
+              </button>
+            </div>
+          )}
+        </nav>
       </aside>
 
       {/* Main Content */}
@@ -311,9 +379,7 @@ export default function App() {
             >
               <Menu className="h-4 w-4" />
             </button>
-            <h1 className="text-xs font-medium uppercase tracking-wider text-white">
-              {tabTitle[activeTab]}
-            </h1>
+            <h1 className="text-sm font-medium text-white">{tabTitle[activeTab]}</h1>
           </div>
 
           <button
@@ -327,120 +393,33 @@ export default function App() {
           </button>
         </header>
 
-        {/* OVERVIEW & PIPELINE */}
-        {activeTab !== 'scripts' && (
-          <main className="flex-1 overflow-y-auto bg-[#1e1e1e] p-6">
-            {apiError && (
-              <div className="mb-6 rounded border border-[#3c3c3c] bg-[#181818] px-4 py-3 font-mono text-xs text-zinc-300">
-                API unreachable: {apiError}
-              </div>
-            )}
+        {/* TAB: HOME (Empty) */}
+        {activeTab === 'home' && <main className="flex-1 bg-[#1e1e1e]" />}
 
-            {activeTab === 'overview' && (
-              <div className="space-y-6">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <div className="rounded border border-[#2b2b2b] bg-[#181818] p-5">
-                    <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
-                      Service Status
-                    </div>
-                    <div className="mt-2 font-mono text-2xl font-semibold text-white">
-                      {status ? status.status.toUpperCase() : 'OFFLINE'}
-                    </div>
-                  </div>
-
-                  <div className="rounded border border-[#2b2b2b] bg-[#181818] p-5">
-                    <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
-                      Pipeline Nodes
-                    </div>
-                    <div className="mt-2 font-mono text-2xl font-semibold text-white">
-                      {status?.pipelineNodeCount ?? pipeline.length}
-                    </div>
-                  </div>
-
-                  <div className="rounded border border-[#2b2b2b] bg-[#181818] p-5">
-                    <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
-                      Discovered Scripts
-                    </div>
-                    <div className="mt-2 font-mono text-2xl font-semibold text-white">
-                      {status?.discoveredScriptCount ?? scripts.length}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="rounded border border-[#2b2b2b] bg-[#181818] p-5">
-                  <div className="text-xs font-medium uppercase tracking-wider text-zinc-400">
-                    Active Listeners
-                  </div>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {(status?.transports ?? ['UDP :53', 'TCP :53', 'DoH /dns-query']).map((t) => (
-                      <span
-                        key={t}
-                        className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-3 py-1 font-mono text-xs text-white"
-                      >
-                        {t}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {activeTab === 'pipeline' && (
-              <div className="space-y-4">
-                {pipeline.length === 0 ? (
-                  <div className="rounded border border-dashed border-[#3c3c3c] p-8 text-center font-mono text-xs text-zinc-500">
-                    No pipeline nodes loaded.
-                  </div>
-                ) : (
-                  pipeline.map((node, index) => (
-                    <div
-                      key={node.id}
-                      className="rounded border border-[#2b2b2b] bg-[#181818] p-5"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2b2b2b] pb-3">
-                        <div>
-                          <div className="font-mono text-sm font-semibold text-white">
-                            #{index + 1} {node.name.split('.').pop()}
-                          </div>
-                          <div className="font-mono text-xs text-zinc-500">{node.name}</div>
-                        </div>
-                        <span className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-0.5 font-mono text-[11px] text-zinc-400">
-                          {node.id}
-                        </span>
-                      </div>
-
-                      {node.properties.length > 0 && (
-                        <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                          {node.properties.map((prop) => (
-                            <div
-                              key={prop.key}
-                              className="flex items-center justify-between rounded border border-[#2b2b2b] bg-[#1e1e1e] px-3 py-2 text-xs"
-                            >
-                              <span className="text-zinc-400" title={prop.description}>
-                                {prop.label}
-                              </span>
-                              <code className="font-mono text-white">{prop.value ?? 'null'}</code>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-          </main>
+        {/* TAB: PIPELINE (React Flow) */}
+        {activeTab === 'pipeline' && (
+          <div className="min-h-0 flex-1 bg-[#1e1e1e]">
+            <ReactFlow
+              nodes={rfNodes}
+              edges={rfEdges}
+              onNodesChange={onNodesChange}
+              onEdgesChange={onEdgesChange}
+              onConnect={onConnect}
+              fitView
+            >
+              <Background color="#2b2b2b" gap={20} />
+              <Controls />
+            </ReactFlow>
+          </div>
         )}
 
-        {/* TAB: SCRIPTS (VS Code + Monaco Editor layout) */}
+        {/* TAB: SCRIPTS (VS Code + Monaco Editor) */}
         {activeTab === 'scripts' && (
           <div className="flex min-h-0 flex-1 bg-[#1e1e1e]">
             {/* Explorer Pane */}
             <div className="hidden w-60 shrink-0 flex-col border-r border-[#2b2b2b] bg-[#181818] md:flex">
               <div className="flex items-center justify-between border-b border-[#2b2b2b] px-3 py-2">
-                <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
-                  Scripts
-                </span>
+                <span className="text-xs font-medium text-zinc-400">Scripts</span>
                 <button
                   type="button"
                   onClick={resetToTemplate}
@@ -455,13 +434,13 @@ export default function App() {
                 <button
                   type="button"
                   onClick={resetToTemplate}
-                  className="flex w-full items-center gap-2 bg-[#2a2d2e] px-3 py-1.5 text-left font-mono text-xs text-white"
+                  className="flex w-full items-center gap-2 bg-[#2a2d2e] px-3 py-1.5 text-left text-xs text-white"
                 >
                   <FileCode2 className="h-3.5 w-3.5 shrink-0 text-zinc-300" />
                   <span className="truncate">{selectedScriptName}</span>
                 </button>
 
-                <div className="mt-3 px-3 pb-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+                <div className="mt-3 px-3 pb-1 text-[11px] font-medium text-zinc-500">
                   Loaded Types ({scripts.length})
                 </div>
 
@@ -469,7 +448,7 @@ export default function App() {
                   <div
                     key={script}
                     title={script}
-                    className="flex items-center gap-2 px-3 py-1.5 font-mono text-xs text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
+                    className="flex items-center gap-2 px-3 py-1.5 text-xs text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
                   >
                     <Code2 className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
                     <span className="truncate">{script.split('.').pop()}</span>
@@ -482,7 +461,7 @@ export default function App() {
             <div className="flex min-w-0 flex-1 flex-col">
               {/* Editor Tab Bar */}
               <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#2b2b2b] bg-[#181818] pr-3">
-                <div className="flex h-full items-center border-r border-[#2b2b2b] border-t-2 border-t-white bg-[#1e1e1e] px-3 font-mono text-xs text-white">
+                <div className="flex h-full items-center border-r border-[#2b2b2b] border-t-2 border-t-white bg-[#1e1e1e] px-3 text-xs text-white">
                   <FileCode2 className="mr-2 h-3.5 w-3.5 text-zinc-400" />
                   {selectedScriptName}
                 </div>
@@ -520,13 +499,13 @@ export default function App() {
 
               {/* Output / Diagnostics Panel */}
               <div className="h-36 shrink-0 overflow-y-auto border-t border-[#2b2b2b] bg-[#181818] p-3">
-                <div className="mb-2 flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                <div className="mb-2 flex items-center gap-2 text-xs font-medium text-zinc-400">
                   <Terminal className="h-3.5 w-3.5" />
                   Output
                 </div>
 
                 {!compileResult ? (
-                  <div className="font-mono text-xs text-zinc-500">
+                  <div className="text-xs text-zinc-500">
                     Ready. Edit C# DnsScript and click Compile &amp; Load.
                   </div>
                 ) : compileResult.success ? (
@@ -540,6 +519,80 @@ export default function App() {
                   </pre>
                 )}
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB: DATABASE (Debug only) */}
+        {activeTab === 'database' && isDebug && (
+          <div className="flex min-h-0 flex-1 bg-[#1e1e1e]">
+            {/* Table List */}
+            <div className="w-56 shrink-0 border-r border-[#2b2b2b] bg-[#181818] p-2">
+              <div className="px-2 py-1.5 text-xs font-medium text-zinc-400">
+                Tables ({dbTables.length})
+              </div>
+              <div className="mt-1 space-y-1">
+                {dbTables.map((t) => (
+                  <button
+                    key={t.name}
+                    type="button"
+                    onClick={() => setSelectedTable(t.name)}
+                    className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs transition ${
+                      selectedTable === t.name
+                        ? 'bg-white text-black font-medium'
+                        : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
+                    }`}
+                  >
+                    <span className="truncate">{t.name}</span>
+                    <span className="text-[11px] opacity-70">{t.rows.length}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Table Rows */}
+            <div className="min-w-0 flex-1 overflow-auto p-4">
+              {!activeDbTable ? (
+                <div className="text-xs text-zinc-500">Select a table to inspect rows.</div>
+              ) : (
+                <div className="overflow-x-auto rounded border border-[#2b2b2b]">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead className="border-b border-[#2b2b2b] bg-[#181818] text-zinc-300">
+                      <tr>
+                        {activeDbTable.columns.map((col) => (
+                          <th key={col} className="px-3 py-2 font-medium">
+                            {col}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#2b2b2b]">
+                      {activeDbTable.rows.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={Math.max(activeDbTable.columns.length, 1)}
+                            className="px-3 py-4 text-center text-zinc-500"
+                          >
+                            No rows
+                          </td>
+                        </tr>
+                      ) : (
+                        activeDbTable.rows.map((row, idx) => (
+                          <tr key={idx} className="hover:bg-[#252526]">
+                            {activeDbTable.columns.map((col) => (
+                              <td key={col} className="px-3 py-2 font-mono text-zinc-200">
+                                {row[col] === null || row[col] === undefined
+                                  ? 'null'
+                                  : String(row[col])}
+                              </td>
+                            ))}
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
         )}
