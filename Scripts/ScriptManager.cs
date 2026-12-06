@@ -7,7 +7,7 @@ using System.Text.Json.Nodes;
 
 namespace Mendako.Scripts
 {
-    public class ScriptManager<T>(IServiceProvider provider, ILogger<ScriptManager<T>> logger) where T : IScript
+    public class ScriptManager<T>(IServiceProvider provider, ILogger<ScriptManager<T>> logger) where T : Interfaces.Script
     {
         private Dictionary<string, Type> _scripts = new Dictionary<string, Type>();
 

@@ -2,7 +2,7 @@
 
 namespace Mendako.Scripts
 {
-    public class Script
+    public class ScriptInstance
     {
         public ScriptSource? Source { get; set; }
         public Type? Type { get; set; }
