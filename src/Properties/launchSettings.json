@@ -28,6 +28,13 @@
       },
       "publishAllPorts": true,
       "useSSL": true
+    },
+    "GHCR (latest-dev)": {
+      "commandName": "Executable",
+      "executablePath": "docker",
+      "commandLineArgs": "run --rm --pull=always -p 8080:8080 -p 53:53/udp -p 53:53/tcp ghcr.io/perdub/mendako:latest-dev",
+      "launchBrowser": true,
+      "launchUrl": "http://localhost:8080"
     }
   },
   "$schema": "https://json.schemastore.org/launchsettings.json"

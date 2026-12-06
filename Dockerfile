@@ -1,5 +1,28 @@
 # syntax=docker/dockerfile:1
 
+# Base runtime stage (also used by Visual Studio Fast Mode debugging)
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS base
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        wget \
+        ca-certificates \
+    && . /etc/os-release \
+    && wget -q "https://packages.microsoft.com/config/${ID}/${VERSION_ID}/packages-microsoft-prod.deb" -O /tmp/packages-microsoft-prod.deb \
+    && dpkg -i /tmp/packages-microsoft-prod.deb \
+    && rm -f /tmp/packages-microsoft-prod.deb \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends libmsquic \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+EXPOSE 53/udp
+EXPOSE 53/tcp
+EXPOSE 8080/tcp
+EXPOSE 8081/tcp
+EXPOSE 8443/tcp
+EXPOSE 8443/udp
+
 # Stage 1: Build React + Tailwind frontend
 FROM node:24-alpine AS frontend-build
 WORKDIR /frontend
@@ -24,30 +47,12 @@ COPY src/ ./src/
 RUN --mount=type=cache,target=/root/.nuget/packages \
     dotnet publish ./src/Mendako.csproj -c Release -o /app/publish --no-restore
 
-# Stage 3: Final ASP.NET runtime with libmsquic
-FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS final
+# Stage 3: Final image
+FROM base AS final
 WORKDIR /app
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        wget \
-        ca-certificates \
-    && . /etc/os-release \
-    && wget -q "https://packages.microsoft.com/config/${ID}/${VERSION_ID}/packages-microsoft-prod.deb" -O /tmp/packages-microsoft-prod.deb \
-    && dpkg -i /tmp/packages-microsoft-prod.deb \
-    && rm -f /tmp/packages-microsoft-prod.deb \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends libmsquic \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=backend-build /app/publish ./
 COPY --from=frontend-build /frontend/dist ./wwwroot
-
-EXPOSE 53/udp
-EXPOSE 53/tcp
-EXPOSE 8080/tcp
-EXPOSE 8443/tcp
-EXPOSE 8443/udp
 
 ENV ASPNETCORE_URLS=http://+:8080
 

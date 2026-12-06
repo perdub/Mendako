@@ -86,6 +86,8 @@ jobs:
           Status: <code>${STATUS}</code>
           Commit: <code>${{ github.sha }}</code>
           Actor: ${{ github.actor }}
+          Tags:
+          <pre>${{ steps.meta.outputs.tags }}</pre>
           Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
           curl -fsS -X POST "${BASE_URL}/bot${TG_BOT_TOKEN}/sendMessage" \
