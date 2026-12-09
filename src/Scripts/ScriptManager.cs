@@ -32,7 +32,7 @@ namespace Mendako.Scripts
                 logger.LogDebug("Found {0} plugins..", targetPlugins.Length);
 
                 foreach (var type in targetPlugins) {
-                    newScriptDictionary.Add(type.FullName!, type);
+                    newScriptDictionary[type.FullName!] = type;
                 }
             }
             logger.LogInformation("Discovered {0} plugins, starting swap...", newScriptDictionary.Count);
@@ -56,6 +56,8 @@ namespace Mendako.Scripts
         {
             return _scripts.Keys.AsEnumerable();
         }
+
+        public bool HasScript(string fullName) => _scripts.ContainsKey(fullName);
         public T DeserializeScript(string fullName, string value)
         {
             T instance = GetScriptInstance(fullName);
@@ -143,7 +145,7 @@ namespace Mendako.Scripts
                         DrainSerializationQueue(queue, visited, graph.Enter, existingById, result);
                     }
                 }
-                else if (visited.Add(existing.Id))
+                else if (HasScript(existing.FullName) && visited.Add(existing.Id))
                 {
                     existing.IsEnter = false;
                     result.Add(existing);
@@ -205,6 +207,12 @@ namespace Mendako.Scripts
             {
                 if (!seenIds.Add(instance.Id))
                 {
+                    continue;
+                }
+
+                if (!HasScript(instance.FullName))
+                {
+                    logger.LogDebug("Skipping script instance {ScriptId} with unregistered type {FullName}.", instance.Id, instance.FullName);
                     continue;
                 }
 

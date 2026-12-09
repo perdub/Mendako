@@ -62,18 +62,11 @@ namespace Mendako.Scripts
         /// </summary>
         public IReadOnlyList<T> GetAllNodes()
         {
-            var seen = new HashSet<Guid>();
-            var nodes = new List<T>();
-
-            foreach (var instance in Instances)
-            {
-                if (instance.Script is T script && seen.Add(script.Id))
-                {
-                    nodes.Add(script);
-                }
-            }
-
-            return nodes;
+            return Instances
+                .Select(instance => instance.Script)
+                .OfType<T>()
+                .DistinctBy(script => script.Id)
+                .ToList();
         }
     }
 }

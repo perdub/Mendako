@@ -22,6 +22,7 @@ namespace Mendako.Scripts.Default.Dns
 
             var qName = dnsContext.Request.Questions.FirstOrDefault()?.Name ?? DomainName.Root;
             response.AnswerRecords.Add(new TxtRecord(qName, 0, Message));
+            dnsContext.Response = response;
 
             return ValueTask.CompletedTask;
         }

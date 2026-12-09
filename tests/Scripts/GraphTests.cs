@@ -179,6 +179,108 @@ namespace tests.Scripts
             }
         }
 
+        [Fact]
+        public async Task GraphManager_FiltersByScriptType_AndPreservesOtherScriptInstancesInDb()
+        {
+            var tempDbPath = Path.Combine(Path.GetTempPath(), $"mendako-graph-tests-{Guid.NewGuid():N}.db");
+
+            try
+            {
+                var dnsNode = new DnsGraphNotConfigured { Message = "InitialDnsMessage" };
+                var otherNode = new OtherScript { Note = "PreserveMe" };
+                var otherInstance = new ScriptInstance(otherNode)
+                {
+                    SerializedValues = "{\"Note\":\"PreserveMe\"}",
+                    graphObject = new GraphObject
+                    {
+                        VisibleName = "Other Node",
+                        Position = new Position { X = 42, Y = 84 },
+                    },
+                };
+
+                using (var provider = CreateServiceProvider(tempDbPath))
+                {
+                    var scriptManager = CreateScriptManager(provider);
+                    var dnsInstance = new ScriptInstance(dnsNode)
+                    {
+                        SerializedValues = scriptManager.SerializeScript(dnsNode),
+                    };
+
+                    await using (var scope = provider.CreateAsyncScope())
+                    {
+                        var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                        await db.Database.EnsureCreatedAsync();
+                        db.ScriptInstances.AddRange(dnsInstance, otherInstance);
+                        await db.SaveChangesAsync();
+                    }
+
+                    var graphManager = provider.GetRequiredService<GraphManager<DnsScript>>();
+                    await graphManager.LoadFromDb();
+
+                    var loadedInstance = Assert.Single(graphManager.CurrentGraph.Instances);
+                    Assert.Equal(dnsInstance.Id, loadedInstance.Id);
+                    var loadedDns = Assert.IsType<DnsGraphNotConfigured>(loadedInstance.Script);
+                    Assert.Equal("InitialDnsMessage", loadedDns.Message);
+
+                    var newEnter = new DnsEnter();
+                    var updatedGraph = new ScriptGraph<DnsScript>(newEnter, [new ScriptInstance(newEnter)]);
+                    await graphManager.SaveGraphAsync(updatedGraph);
+
+                    await using (var verifyScope = provider.CreateAsyncScope())
+                    {
+                        var db = verifyScope.ServiceProvider.GetRequiredService<AppContext>();
+                        var rows = await db.ScriptInstances.AsNoTracking().ToListAsync();
+
+                        Assert.Equal(2, rows.Count);
+                        var preservedOther = Assert.Single(rows, row => row.Id == otherInstance.Id);
+                        Assert.Equal(typeof(OtherScript).FullName, preservedOther.FullName);
+                        Assert.Equal("{\"Note\":\"PreserveMe\"}", preservedOther.SerializedValues);
+                        Assert.Equal("Other Node", preservedOther.graphObject.VisibleName);
+                        Assert.Equal(42, preservedOther.graphObject.Position.X);
+                        Assert.Equal(84, preservedOther.graphObject.Position.Y);
+
+                        var savedEnter = Assert.Single(rows, row => row.Id == newEnter.Id);
+                        Assert.Equal(typeof(DnsEnter).FullName, savedEnter.FullName);
+                        Assert.True(savedEnter.IsEnter);
+                    }
+                }
+            }
+            finally
+            {
+                SqliteConnection.ClearAllPools();
+                if (File.Exists(tempDbPath))
+                {
+                    File.Delete(tempDbPath);
+                }
+            }
+        }
+
+        [Fact]
+        public void DeserializeGraph_SkipsNonMatchingScriptInstances()
+        {
+            using var provider = CreateServiceProvider();
+            var scriptManager = CreateScriptManager(provider);
+
+            var enter = new DnsEnter();
+            var dnsInstance = new ScriptInstance(enter)
+            {
+                IsEnter = true,
+                SerializedValues = scriptManager.SerializeScript(enter),
+            };
+            var otherNode = new OtherScript { Note = "SkipMe" };
+            var otherInstance = new ScriptInstance(otherNode)
+            {
+                SerializedValues = "{\"Note\":\"SkipMe\"}",
+            };
+
+            var graph = scriptManager.DeserializeGraph([dnsInstance, otherInstance]);
+
+            var loaded = Assert.Single(graph.Instances);
+            Assert.Equal(dnsInstance.Id, loaded.Id);
+            var restoredEnter = Assert.IsType<DnsEnter>(graph.Enter);
+            Assert.Equal(enter.Id, restoredEnter.Id);
+        }
+
         private static ServiceProvider CreateServiceProvider(string? dbPath = null)
         {
             var services = new ServiceCollection();
@@ -221,5 +323,11 @@ namespace tests.Scripts
         {
             return ValueTask.CompletedTask;
         }
+    }
+
+    internal sealed class OtherScript : Script
+    {
+        [Property(Name = "note", Description = "Note for non-DNS script.")]
+        public string Note { get; set; } = string.Empty;
     }
 }

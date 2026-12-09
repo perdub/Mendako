@@ -20,8 +20,11 @@ namespace Mendako.Scripts
             {
                 var db = scope.ServiceProvider.GetRequiredService<AppContext>();
 
+                var knownScripts = scriptManager.GetScripts().ToList();
+
                 var instances = await db.ScriptInstances
                     .AsNoTracking()
+                    .Where(instance => knownScripts.Contains(instance.FullName))
                     .ToListAsync(cancellationToken)
                     .ConfigureAwait(false);
 
@@ -68,7 +71,10 @@ namespace Mendako.Scripts
             {
                 var db = scope.ServiceProvider.GetRequiredService<AppContext>();
 
+                var knownScripts = scriptManager.GetScripts().ToList();
+
                 var existingRows = await db.ScriptInstances
+                    .Where(instance => knownScripts.Contains(instance.FullName))
                     .ToListAsync(cancellationToken)
                     .ConfigureAwait(false);
 
