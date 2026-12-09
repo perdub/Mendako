@@ -10,8 +10,9 @@ namespace Mendako.Scripts.Interfaces
         /// <summary>
         /// Represent base default node.
         /// </summary>
-        public DnsScript? Next { get; set; }
         [Property(Name = "next-node", Description = "Default link to the next node.")]
+        public DnsScript? Next { get; set; }
+
         public Guid? NextId => Next?.Id;
     }
 }

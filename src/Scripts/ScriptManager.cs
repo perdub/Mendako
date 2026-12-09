@@ -11,7 +11,7 @@ namespace Mendako.Scripts
     {
         private Dictionary<string, Type> _scripts = new Dictionary<string, Type>();
 
-        private readonly JsonSerializerOptions serializerOptions = new JsonSerializerOptions { WriteIndented = false};
+        private readonly static JsonSerializerOptions serializerOptions = new JsonSerializerOptions { WriteIndented = false};
         public void FindAllPlugins()
         {
             logger.LogInformation("Init plugin finding.");
@@ -56,55 +56,224 @@ namespace Mendako.Scripts
         {
             return _scripts.Keys.AsEnumerable();
         }
-
+        public T DeserializeScript(string fullName, string value)
+        {
+            T instance = GetScriptInstance(fullName);
+            DeserializeScript(instance, value);
+            return instance;
+        }
         public void DeserializeScript(T instance, string value)
         {
-            var json = JsonObject.Parse(value).AsObject();
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return;
+            }
+
+            if (JsonNode.Parse(value) is not JsonObject json)
+            {
+                return;
+            }
 
             var type = instance.GetType();
-            var fields = getFields(type);
+            var properties = GetScriptProperties(type);
 
-            foreach (var field in fields)
+            foreach (var prop in properties.Where(p => p.CanWrite && !IsScriptLinkProperty(p)))
             {
-                if (!field.Key.CanWrite)
+                if (json.TryGetPropertyValue(prop.Name, out JsonNode? val))
                 {
-                    continue;
-                }
-
-                var name = field.Key.Name;
-
-                if (json.TryGetPropertyValue(name, out JsonNode? val))
-                {
-                    var parced = val.Deserialize(field.Key.PropertyType);
-                    field.Key.SetValue(instance, parced);
+                    var parsed = val.Deserialize(prop.PropertyType, serializerOptions);
+                    prop.SetValue(instance, parsed);
                 }
             }
         }
+
         public string SerializeScript(T instance)
         {
-            //its called fields but actually its properties 
             var type = instance.GetType();
-            var fields = getFields(type);
+            var properties = GetScriptProperties(type);
 
             JsonObject serialize = new JsonObject();
 
-            foreach (var field in fields) {
-                var name = field.Key.Name;
-                
-                var value = field.Key.GetValue(instance);
+            foreach (var prop in properties)
+            {
+                var value = prop.GetValue(instance);
 
-                serialize.Add(name, JsonSerializer.SerializeToNode(value, field.Key.PropertyType, serializerOptions));
+                JsonNode? node = IsScriptLinkProperty(prop)
+                    ? JsonSerializer.SerializeToNode((value as Script)?.Id, typeof(Guid?), serializerOptions)
+                    : JsonSerializer.SerializeToNode(value, prop.PropertyType, serializerOptions);
+
+                serialize.Add(prop.Name, node);
             }
 
             return serialize.ToJsonString(serializerOptions);
         }
 
-        private IEnumerable<KeyValuePair<PropertyInfo, PropertyAttribute>> getFields(Type type)
+        /// <summary>
+        /// Serializes all reachable nodes from <see cref="ScriptGraph{T}.Enter"/> and any additional
+        /// instances in <see cref="ScriptGraph{T}.Instances"/>, preserving existing instance metadata.
+        /// </summary>
+        public IReadOnlyList<ScriptInstance> SerializeGraph(ScriptGraph<T> graph)
+        {
+            ArgumentNullException.ThrowIfNull(graph);
+
+            var existingById = new Dictionary<Guid, ScriptInstance>();
+            foreach (var existing in graph.Instances)
+            {
+                var key = existing.Script?.Id ?? existing.Id;
+                existingById.TryAdd(key, existing);
+            }
+
+            var visited = new HashSet<Guid>();
+            var queue = new Queue<T>();
+            var result = new List<ScriptInstance>();
+
+            if (graph.Enter is not null && visited.Add(graph.Enter.Id))
+            {
+                queue.Enqueue(graph.Enter);
+                DrainSerializationQueue(queue, visited, graph.Enter, existingById, result);
+            }
+
+            foreach (var existing in graph.Instances)
+            {
+                if (existing.Script is T extraScript)
+                {
+                    if (visited.Add(extraScript.Id))
+                    {
+                        queue.Enqueue(extraScript);
+                        DrainSerializationQueue(queue, visited, graph.Enter, existingById, result);
+                    }
+                }
+                else if (visited.Add(existing.Id))
+                {
+                    existing.IsEnter = false;
+                    result.Add(existing);
+                }
+            }
+
+            graph.Instances = result;
+            return result;
+        }
+
+        private void DrainSerializationQueue(
+            Queue<T> queue,
+            HashSet<Guid> visited,
+            T? enter,
+            Dictionary<Guid, ScriptInstance> existingById,
+            List<ScriptInstance> result)
+        {
+            while (queue.Count > 0)
+            {
+                var script = queue.Dequeue();
+
+                if (!existingById.TryGetValue(script.Id, out var instance))
+                {
+                    instance = new ScriptInstance(script);
+                }
+
+                instance.Id = script.Id;
+                instance.FullName = script.GetType().FullName!;
+                instance.IsEnter = ReferenceEquals(script, enter);
+                instance.Script = script;
+                instance.SerializedValues = SerializeScript(script);
+
+                result.Add(instance);
+
+                foreach (var prop in GetScriptProperties(script.GetType()).Where(IsScriptLinkProperty))
+                {
+                    if (prop.GetValue(script) is T next && visited.Add(next.Id))
+                    {
+                        queue.Enqueue(next);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Deserializes a collection of <see cref="ScriptInstance"/> records into a <see cref="ScriptGraph{T}"/>
+        /// and resolves all script-typed property links across the graph.
+        /// </summary>
+        public ScriptGraph<T> DeserializeGraph(IEnumerable<ScriptInstance> instances)
+        {
+            ArgumentNullException.ThrowIfNull(instances);
+
+            var instanceList = new List<ScriptInstance>();
+            var nodesById = new Dictionary<Guid, T>();
+            var seenIds = new HashSet<Guid>();
+            T? enter = null;
+
+            foreach (var instance in instances)
+            {
+                if (!seenIds.Add(instance.Id))
+                {
+                    continue;
+                }
+
+                var script = DeserializeScript(instance.FullName, instance.SerializedValues);
+                script.Id = instance.Id;
+                instance.Script = script;
+
+                nodesById[instance.Id] = script;
+                instanceList.Add(instance);
+
+                if (instance.IsEnter && enter is null)
+                {
+                    enter = script;
+                }
+            }
+
+            foreach (var instance in instanceList)
+            {
+                if (instance.Script is T script)
+                {
+                    ResolveLinks(instance, script, nodesById);
+                }
+            }
+
+            return new ScriptGraph<T>(enter, instanceList);
+        }
+
+        internal static IEnumerable<PropertyInfo> GetScriptProperties(Type type)
         {
             return type
                 .GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-                .Where(b => b.GetCustomAttribute<PropertyAttribute>() is not null)
-                .Select(c => KeyValuePair.Create(c, c.GetCustomAttribute<PropertyAttribute>()));
+                .Where(property => property.GetCustomAttribute<PropertyAttribute>() is not null);
+        }
+
+        internal static bool IsScriptLinkProperty(PropertyInfo property)
+        {
+            return typeof(Script).IsAssignableFrom(property.PropertyType);
+        }
+
+        private static void ResolveLinks(ScriptInstance instance, T script, Dictionary<Guid, T> nodesById)
+        {
+            if (string.IsNullOrWhiteSpace(instance.SerializedValues))
+            {
+                return;
+            }
+
+            if (JsonNode.Parse(instance.SerializedValues) is not JsonObject json)
+            {
+                return;
+            }
+
+            foreach (var prop in GetScriptProperties(script.GetType()).Where(p => p.CanWrite && IsScriptLinkProperty(p)))
+            {
+                if (!json.TryGetPropertyValue(prop.Name, out JsonNode? val) || val is null)
+                {
+                    prop.SetValue(script, null);
+                    continue;
+                }
+
+                var targetId = val.Deserialize<Guid?>(serializerOptions);
+                if (targetId is Guid id && nodesById.TryGetValue(id, out var targetNode) && prop.PropertyType.IsInstanceOfType(targetNode))
+                {
+                    prop.SetValue(script, targetNode);
+                }
+                else
+                {
+                    prop.SetValue(script, null);
+                }
+            }
         }
     }
 }

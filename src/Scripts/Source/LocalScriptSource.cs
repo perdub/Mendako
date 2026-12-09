@@ -2,5 +2,7 @@
 {
     public class LocalScriptSource : ScriptSource
     {
+        public string SourceCode { get; set; }
+        
     }
 }

@@ -13,5 +13,7 @@ namespace Mendako.Scripts.Interfaces
         public virtual string ScriptName() {
             return this.GetType().FullName;
         }       
+
+
     }
 }

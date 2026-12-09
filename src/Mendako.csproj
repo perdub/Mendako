@@ -15,8 +15,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Content Remove="D:\NugetCache\perdub.arsoft.tools.net.doq\3.6.1-doq-1\contentFiles\any\net9.0\LICENSE" />
-    <Content Remove="D:\NugetCache\perdub.arsoft.tools.net.doq\3.6.1-doq-1\contentFiles\any\net9.0\NOTICE" />
+    <Content Remove="D:\NugetCache\perdub.arsoft.tools.net.doq\3.6.1-doq-2\contentFiles\any\net11.0\LICENSE" />
+    <Content Remove="D:\NugetCache\perdub.arsoft.tools.net.doq\3.6.1-doq-2\contentFiles\any\net11.0\NOTICE" />
   </ItemGroup>
 
 

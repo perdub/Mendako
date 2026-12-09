@@ -1,10 +1,12 @@
 ﻿using ARSoft.Tools.Net.Dns;
 using Mendako.Dns;
+using Mendako.Scripts;
+using Mendako.Scripts.Interfaces;
 using System.Net;
 
 namespace Mendako.Services
 {
-    public class DnsListenService(DnsRequestPipeline requestPipeline) : IHostedService
+    public class DnsListenService(GraphManager<DnsScript> graphManager) : IHostedService
     {
         private DnsServer dnsServer;
         public async Task StartAsync(CancellationToken cancellationToken)
@@ -24,9 +26,10 @@ namespace Mendako.Services
         private async Task NewQuery(object sender, QueryReceivedEventArgs eventArgs)
         {
             DnsContext dnsContext = new DnsContext(eventArgs);
-            if (requestPipeline.PipelineEnter is not null)
+            var enter = graphManager.CurrentGraph.Enter;
+            if (enter is not null)
             {
-                await requestPipeline.PipelineEnter.Process(dnsContext);
+                await enter.Process(dnsContext).ConfigureAwait(false);
             }
             eventArgs.Response = dnsContext.Response;
         }

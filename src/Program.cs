@@ -1,7 +1,6 @@
 global using AppContext = Mendako.AppContext;
 
 using Mendako;
-using Mendako.Dns;
 using Mendako.Endpoints;
 using Mendako.Repositories;
 using Mendako.Scripts;
@@ -19,7 +18,7 @@ builder.Configuration.AddCommandLine(args);
 builder.Services.AddControllers();
 builder.Services.AddSingleton<ScriptCompiler>();
 builder.Services.AddSingleton<ScriptManager<DnsScript>>();
-builder.Services.AddSingleton<DnsRequestPipeline>();
+builder.Services.AddSingleton<GraphManager<DnsScript>>();
 builder.Services.AddScoped<SettingsRepository>();
 
 builder.Services.AddDbContext<AppContext>();
@@ -35,6 +34,8 @@ await using (var scope = app.Services.CreateAsyncScope())
     var db = scope.ServiceProvider.GetService<AppContext>();
     await db.Database.MigrateAsync().ConfigureAwait(false);
 }
+
+await app.Services.GetRequiredService<GraphManager<DnsScript>>().LoadFromDb().ConfigureAwait(false);
 
 app.UseHttpsRedirection();
 

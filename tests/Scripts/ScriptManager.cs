@@ -12,7 +12,7 @@ using Xunit.Abstractions;
 
 namespace tests.Scripts
 {
-    public class ScriptManager(ITestOutputHelper  helper)
+    public class ScriptManagerTests(ITestOutputHelper  helper)
     {
         [Fact]
         public void TrySerializationAndDeserialization()
@@ -31,7 +31,11 @@ namespace tests.Scripts
 
             var scripts  = manager.GetScripts();
 
-            foreach (var script in scripts) { 
+            
+
+            foreach (var script in scripts) {
+
+                helper.WriteLine($"script full name: {script}");
                 var instance = manager.GetScriptInstance(script);
 
                 if (instance is not TestScript test)
