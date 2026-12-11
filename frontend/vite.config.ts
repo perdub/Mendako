@@ -6,8 +6,14 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     proxy: {
-      '/api': 'http://localhost:5000',
-      '/dns-query': 'http://localhost:5000'
+      '/api': {
+        target: 'https://localhost:8081',
+        secure: false
+      },
+      '/dns-query': {
+        target: 'https://localhost:8081',
+        secure: false
+      }
     }
   }
 });

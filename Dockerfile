@@ -7,6 +7,8 @@ RUN mkdir -p /https && dotnet dev-certs https -ep /https/aspnetapp.pfx -p mendak
 # Base runtime stage (also used by Visual Studio Fast Mode debugging)
 FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS base
 WORKDIR /app
+RUN mkdir -p /data
+VOLUME ["/data"]
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         wget \
@@ -22,14 +24,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=cert-gen /https/aspnetapp.pfx /https/aspnetapp.pfx
 
-ENV ASPNETCORE_URLS="https://+:8081;http://+:8080"
+ENV ASPNETCORE_URLS="https://+:8081"
 ENV ASPNETCORE_HTTPS_PORT=8081
 ENV ASPNETCORE_Kestrel__Certificates__Default__Path=/https/aspnetapp.pfx
 ENV ASPNETCORE_Kestrel__Certificates__Default__Password=mendako
 
 EXPOSE 53/udp
 EXPOSE 53/tcp
-EXPOSE 8080/tcp
 EXPOSE 8081/tcp
 EXPOSE 8443/tcp
 EXPOSE 8443/udp

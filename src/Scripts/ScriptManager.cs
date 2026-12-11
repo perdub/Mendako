@@ -132,7 +132,7 @@ namespace Mendako.Scripts
             if (graph.Enter is not null && visited.Add(graph.Enter.Id))
             {
                 queue.Enqueue(graph.Enter);
-                DrainSerializationQueue(queue, visited, graph.Enter, existingById, result);
+                DrainSerializationQueue(queue, visited, graph.Enter, graph.Id, existingById, result);
             }
 
             foreach (var existing in graph.Instances)
@@ -142,12 +142,16 @@ namespace Mendako.Scripts
                     if (visited.Add(extraScript.Id))
                     {
                         queue.Enqueue(extraScript);
-                        DrainSerializationQueue(queue, visited, graph.Enter, existingById, result);
+                        DrainSerializationQueue(queue, visited, graph.Enter, graph.Id, existingById, result);
                     }
                 }
                 else if (HasScript(existing.FullName) && visited.Add(existing.Id))
                 {
                     existing.IsEnter = false;
+                    if (graph.Id != Guid.Empty)
+                    {
+                        existing.PipelineGraphId = graph.Id;
+                    }
                     result.Add(existing);
                 }
             }
@@ -160,6 +164,7 @@ namespace Mendako.Scripts
             Queue<T> queue,
             HashSet<Guid> visited,
             T? enter,
+            Guid pipelineGraphId,
             Dictionary<Guid, ScriptInstance> existingById,
             List<ScriptInstance> result)
         {
@@ -173,6 +178,10 @@ namespace Mendako.Scripts
                 }
 
                 instance.Id = script.Id;
+                if (pipelineGraphId != Guid.Empty)
+                {
+                    instance.PipelineGraphId = pipelineGraphId;
+                }
                 instance.FullName = script.GetType().FullName!;
                 instance.IsEnter = ReferenceEquals(script, enter);
                 instance.Script = script;

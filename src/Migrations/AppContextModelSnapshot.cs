@@ -16,7 +16,7 @@ partial class AppContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261209163640_AddScriptInstances";
+    public override string LastMigrationId => "20261211191941_AddGraphObjectColor";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -45,6 +45,34 @@ partial class AppContextModelSnapshot : ModelSnapshot
                 b.ToTable("Settings");
             });
 
+        modelBuilder.Entity("Mendako.Models.PipelineGraph", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("ScriptType")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Name")
+                    .IsUnique();
+
+                b.ToTable("PipelineGraphs");
+            });
+
         modelBuilder.Entity("Mendako.Scripts.ScriptInstance", b =>
             {
                 b.Property<Guid>("Id")
@@ -61,6 +89,9 @@ partial class AppContextModelSnapshot : ModelSnapshot
                 b.Property<bool>("IsEnter")
                     .HasColumnType("INTEGER");
 
+                b.Property<Guid>("PipelineGraphId")
+                    .HasColumnType("TEXT");
+
                 b.Property<string>("SerializedValues")
                     .IsRequired()
                     .HasColumnType("TEXT");
@@ -71,6 +102,9 @@ partial class AppContextModelSnapshot : ModelSnapshot
                 b.ComplexProperty(typeof(Dictionary<string, object>), "graphObject", "Mendako.Scripts.ScriptInstance.graphObject#GraphObject", b1 =>
                     {
                         b1.IsRequired();
+
+                        b1.Property<int?>("Color")
+                            .HasColumnType("INTEGER");
 
                         b1.Property<string>("VisibleName")
                             .HasColumnType("TEXT");
@@ -89,7 +123,25 @@ partial class AppContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
+                b.HasIndex("PipelineGraphId");
+
                 b.ToTable("ScriptInstances");
+            });
+
+        modelBuilder.Entity("Mendako.Scripts.ScriptInstance", b =>
+            {
+                b.HasOne("Mendako.Models.PipelineGraph", "PipelineGraph")
+                    .WithMany("ScriptInstances")
+                    .HasForeignKey("PipelineGraphId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("PipelineGraph");
+            });
+
+        modelBuilder.Entity("Mendako.Models.PipelineGraph", b =>
+            {
+                b.Navigation("ScriptInstances");
             });
 #pragma warning restore 612, 618
     }

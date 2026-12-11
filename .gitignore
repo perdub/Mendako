@@ -365,3 +365,6 @@ FodyWeavers.xsd
 # Frontend
 node_modules/
 dist/
+
+# Persistent app data (mounted into container /data)
+data/

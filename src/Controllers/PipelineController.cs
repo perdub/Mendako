@@ -1,57 +1,72 @@
+using Mendako.DTOs;
 using Mendako.Scripts;
-using Mendako.Scripts.Attributes;
 using Mendako.Scripts.Interfaces;
 using Microsoft.AspNetCore.Mvc;
-using System.Reflection;
 
 namespace Mendako.Controllers
 {
     [ApiController]
-    [Route("api/[controller]")]
-    public class PipelineController(GraphManager<DnsScript> graphManager) : ControllerBase
+    [Route("api/pipeline")]
+    public class PipelineController(
+        GraphManager<DnsScript> graphManager,
+        ScriptManager<DnsScript> scriptManager) : ControllerBase
     {
         [HttpGet]
-        public IActionResult Get()
+        public ActionResult<PipelineGraphDetailsDto> Get([FromQuery] string graph = "dns")
         {
-            var currentGraph = graphManager.CurrentGraph;
-            var nodes = currentGraph.GetAllNodes().Select(node =>
+            var currentGraph = graphManager.GetGraph(graph);
+            if (currentGraph is null)
             {
-                var scriptProperties = ScriptManager<DnsScript>.GetScriptProperties(node.GetType())
-                    .Select(prop => new
-                    {
-                        Prop = prop,
-                        Attr = prop.GetCustomAttribute<PropertyAttribute>()!
-                    })
-                    .ToList();
-
-                return new
+                if (!string.Equals(graph, GraphManager<DnsScript>.DefaultGraphName, StringComparison.Ordinal))
                 {
-                    id = node.Id,
-                    name = node.ScriptName(),
-                    isEnter = ReferenceEquals(node, currentGraph.Enter),
-                    nextId = node.NextId,
-                    properties = scriptProperties.Select(x => new
-                    {
-                        key = x.Prop.Name,
-                        label = x.Attr.Name ?? x.Prop.Name,
-                        description = x.Attr.Description,
-                        readOnly = x.Attr.ReadOnly,
-                        value = ScriptManager<DnsScript>.IsScriptLinkProperty(x.Prop)
-                            ? (x.Prop.GetValue(node) as Script)?.Id.ToString()
-                            : x.Prop.GetValue(node)?.ToString()
-                    }),
-                    links = scriptProperties
-                        .Where(x => ScriptManager<DnsScript>.IsScriptLinkProperty(x.Prop))
-                        .Select(x => new
-                        {
-                            key = x.Prop.Name,
-                            label = x.Attr.Name ?? x.Prop.Name,
-                            targetId = (x.Prop.GetValue(node) as Script)?.Id
-                        })
-                };
-            });
+                    return NotFound();
+                }
 
-            return Ok(nodes);
+                currentGraph = graphManager.CurrentGraph;
+            }
+
+            return Ok(PipelineGraphMapper.ToGraphDto(currentGraph));
+        }
+
+        [HttpPut]
+        public async Task<ActionResult<PipelineGraphDetailsDto>> Save(
+            [FromBody] SavePipelineGraphRequest request,
+            [FromQuery] string graph = "dns",
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(graph))
+            {
+                return BadRequest(new ApiErrorDto("Graph name cannot be empty."));
+            }
+
+            var existing = graphManager.GetGraph(graph);
+
+            try
+            {
+                var nextGraph = PipelineGraphMapper.FromSaveRequest(
+                    graph,
+                    existing?.Id,
+                    request,
+                    scriptManager);
+
+                await graphManager.SaveGraphAsync(nextGraph, cancellationToken).ConfigureAwait(false);
+                return Ok(PipelineGraphMapper.ToGraphDto(nextGraph));
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpGet("graphs")]
+        public async Task<ActionResult<IReadOnlyList<PipelineGraphDto>>> GetGraphs(CancellationToken cancellationToken)
+        {
+            var graphs = await graphManager.GetAllGraphsAsync(cancellationToken).ConfigureAwait(false);
+            var result = graphs
+                .Select(g => new PipelineGraphDto(g.Id, g.Name, g.ScriptType, g.NodeCount, g.UpdatedAtUtc))
+                .ToList();
+
+            return Ok(result);
         }
     }
 }

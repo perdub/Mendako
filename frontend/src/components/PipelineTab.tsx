@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  addEdge,
   Background,
   Controls,
+  MarkerType,
   Panel,
   ReactFlow,
   ReactFlowProvider,
@@ -11,17 +11,27 @@ import {
   useReactFlow,
   type Connection,
   type Edge,
+  type FinalConnectionState,
   type Node,
+  type OnConnectStartParams,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { RotateCcw, Search } from 'lucide-react';
-import type { PipelineNode } from '../api/client';
+import { Check, ChevronRight, Plus, RotateCcw, Search } from 'lucide-react';
+import {
+  api,
+  type PipelineGraphDetails,
+  type PipelineNode,
+  type SavePipelineGraphPayload,
+  type ScriptDescriptor,
+} from '../api/client';
 import type { FrontendSettings } from '../settings/storage';
+import { PipelineEdge } from './PipelineEdge';
+import { PipelineInspector } from './PipelineInspector';
+import { PipelineNodeCard } from './PipelineNodeCard';
 
-interface SavedLayout {
-  positions: Record<string, { x: number; y: number }>;
-  customNodes: Node[];
-  edges: Edge[];
+interface PendingConnection {
+  source: string;
+  sourceHandle: string;
 }
 
 interface ContextMenuState {
@@ -29,158 +39,275 @@ interface ContextMenuState {
   clientY: number;
   flowX: number;
   flowY: number;
+  directAddSubmenu: boolean;
+  pendingConnection?: PendingConnection;
 }
 
-const STORAGE_KEY = 'mendako.pipeline.layout.v1';
-
-const NODE_STYLE = {
-  background: '#181818',
-  color: '#ffffff',
-  border: '1px solid #3c3c3c',
-  borderRadius: '6px',
-  padding: '10px 14px',
-  fontSize: '12px',
-  whiteSpace: 'pre-line' as const,
-  minWidth: '200px',
+const NODE_TYPES = {
+  pipelineNode: PipelineNodeCard,
 };
 
-function loadLayout(): SavedLayout | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw) as SavedLayout;
-  } catch {
-    return null;
-  }
+const EDGE_TYPES = {
+  pipeline: PipelineEdge,
+};
+
+function clonePipelineNode(node: PipelineNode): PipelineNode {
+  return {
+    ...node,
+    graphObject: { ...node.graphObject },
+    properties: node.properties.map((p) => ({
+      ...p,
+      value: Array.isArray(p.value) ? [...p.value] : p.value,
+    })),
+    links: node.links.map((l) => ({ ...l })),
+  };
 }
 
-function saveLayout(layout: SavedLayout) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(layout));
-  } catch {
-    // Ignore storage quota errors
+function getPointerClientPosition(event: MouseEvent | TouchEvent): { x: number; y: number } {
+  if ('touches' in event && event.changedTouches.length > 0) {
+    return {
+      x: event.changedTouches[0].clientX,
+      y: event.changedTouches[0].clientY,
+    };
   }
+  const mouse = event as MouseEvent;
+  return { x: mouse.clientX, y: mouse.clientY };
 }
 
 interface PipelineCanvasProps {
-  pipeline: PipelineNode[];
-  scripts: string[];
+  graph: PipelineGraphDetails | null;
+  catalog: ScriptDescriptor[];
   settings: FrontendSettings;
+  onApplied: (updated: PipelineGraphDetails) => void;
 }
 
-function PipelineCanvas({ pipeline, scripts, settings }: PipelineCanvasProps) {
-  const { screenToFlowPosition } = useReactFlow();
+function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasProps) {
+  const { screenToFlowPosition, fitView } = useReactFlow();
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<Node>([]);
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<Edge>([]);
 
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [applyStatus, setApplyStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const [submenuOpen, setSubmenuOpen] = useState(false);
   const [search, setSearch] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const connectStartRef = useRef<OnConnectStartParams | null>(null);
+
+  const handleDeleteEdgeById = useCallback(
+    (edgeId: string) => {
+      setRfEdges((eds) => eds.filter((e) => e.id !== edgeId));
+      setDirty(true);
+    },
+    [setRfEdges],
+  );
+
+  const buildFlowStateFromGraph = useCallback(
+    (sourceGraph: PipelineGraphDetails | null) => {
+      if (!sourceGraph) {
+        setRfNodes([]);
+        setRfEdges([]);
+        return;
+      }
+
+      const nextNodes: Node[] = sourceGraph.nodes.map((node, index) => {
+        const cloned = clonePipelineNode(node);
+        const pos =
+          cloned.graphObject.x === 0 && cloned.graphObject.y === 0 && index > 0
+            ? { x: 80 + index * 320, y: 140 }
+            : { x: cloned.graphObject.x, y: cloned.graphObject.y };
+
+        return {
+          id: cloned.id,
+          type: 'pipelineNode',
+          position: pos,
+          deletable: !cloned.isEnter,
+          data: { node: cloned },
+        };
+      });
+
+      const nextEdges: Edge[] = [];
+      for (const node of sourceGraph.nodes) {
+        for (const link of node.links) {
+          if (!link.targetId) continue;
+          nextEdges.push({
+            id: `${node.id}:${link.key}->${link.targetId}`,
+            source: node.id,
+            sourceHandle: link.key,
+            target: link.targetId,
+            type: 'pipeline',
+            animated: settings.animatedEdges,
+            markerEnd: {
+              type: MarkerType.ArrowClosed,
+              color: '#ffffff',
+              width: 18,
+              height: 18,
+            },
+            data: {
+              edgeKind: settings.edgeType,
+              onDeleteEdge: handleDeleteEdgeById,
+            },
+          });
+        }
+      }
+
+      setRfNodes(nextNodes);
+      setRfEdges(nextEdges);
+      setDirty(false);
+    },
+    [handleDeleteEdgeById, setRfEdges, setRfNodes, settings.animatedEdges, settings.edgeType],
+  );
 
   useEffect(() => {
-    if (menu) {
-      setSearch('');
+    buildFlowStateFromGraph(graph);
+  }, [graph, buildFlowStateFromGraph]);
+
+  useEffect(() => {
+    setRfEdges((eds) =>
+      eds.map((e) => ({
+        ...e,
+        animated: settings.animatedEdges,
+        data: {
+          ...e.data,
+          edgeKind: settings.edgeType,
+          onDeleteEdge: handleDeleteEdgeById,
+        },
+      })),
+    );
+  }, [settings.animatedEdges, settings.edgeType, handleDeleteEdgeById, setRfEdges]);
+
+  useEffect(() => {
+    if (menu && (menu.directAddSubmenu || submenuOpen)) {
       setTimeout(() => searchInputRef.current?.focus(), 0);
     }
-  }, [menu]);
+  }, [menu, submenuOpen]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setMenu(null);
+        setSubmenuOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  useEffect(() => {
-    const currentSaved = loadLayout();
-    const positions = currentSaved?.positions ?? {};
+  const selectedPipelineNode = useMemo(() => {
+    if (!selectedNodeId) return null;
+    const rfNode = rfNodes.find((n) => n.id === selectedNodeId);
+    return (rfNode?.data?.node as PipelineNode | undefined) ?? null;
+  }, [rfNodes, selectedNodeId]);
 
-    const apiNodes: Node[] = pipeline.map((node, index) => {
-      const shortName = node.name.split('.').pop() ?? node.name;
-      const propSummary = node.properties
-        .filter((p) => p.key !== 'NextId')
-        .map((p) => `${p.label}: ${p.value ?? 'null'}`)
-        .join('\n');
-
-      return {
-        id: node.id,
-        position: positions[node.id] ?? { x: 80 + index * 320, y: 140 },
-        data: {
-          label: propSummary ? `${shortName}\n${propSummary}` : shortName,
-        },
-        style: NODE_STYLE,
-      };
-    });
-
-    const customNodes = (currentSaved?.customNodes ?? []).filter(
-      (cn) => !apiNodes.some((an) => an.id === cn.id),
-    );
-
-    const defaultEdges: Edge[] = pipeline
-      .filter((node) => node.nextId)
-      .map((node) => ({
-        id: `${node.id}->${node.nextId}`,
-        source: node.id,
-        target: node.nextId!,
-        type: settings.edgeType,
-        animated: settings.animatedEdges,
-        style: { stroke: '#ffffff' },
-      }));
-
-    const mergedEdges = (
-      currentSaved?.edges && currentSaved.edges.length > 0 ? currentSaved.edges : defaultEdges
-    ).map((e) => ({
-      ...e,
-      type: settings.edgeType,
-      animated: settings.animatedEdges,
-    }));
-
-    setRfNodes([...apiNodes, ...customNodes]);
-    setRfEdges(mergedEdges);
-  }, [pipeline, settings.edgeType, settings.animatedEdges, setRfEdges, setRfNodes]);
-
-  const persistCurrent = useCallback(
-    (nodes: Node[], edges: Edge[]) => {
-      const positions: Record<string, { x: number; y: number }> = {};
-      for (const n of nodes) {
-        positions[n.id] = n.position;
-      }
-      const apiIds = new Set(pipeline.map((p) => p.id));
-      const customNodes = nodes.filter((n) => !apiIds.has(n.id));
-
-      saveLayout({
-        positions,
-        customNodes,
-        edges,
-      });
+  const handleUpdatePipelineNode = useCallback(
+    (updatedNode: PipelineNode) => {
+      setRfNodes((nds) =>
+        nds.map((n) =>
+          n.id === updatedNode.id
+            ? {
+                ...n,
+                data: { ...n.data, node: updatedNode },
+              }
+            : n,
+        ),
+      );
+      setDirty(true);
     },
-    [pipeline],
+    [setRfNodes],
   );
 
-  const handleNodeDragStop = useCallback(() => {
-    persistCurrent(rfNodes, rfEdges);
-  }, [rfNodes, rfEdges, persistCurrent]);
+  const handleDeleteNodeById = useCallback(
+    (nodeId: string) => {
+      setRfNodes((nds) =>
+        nds.filter((n) => {
+          const pNode = n.data?.node as PipelineNode | undefined;
+          if (n.id === nodeId && pNode?.isEnter) return true;
+          return n.id !== nodeId;
+        }),
+      );
+      setRfEdges((eds) => eds.filter((e) => e.source !== nodeId && e.target !== nodeId));
+      setSelectedNodeId((prev) => (prev === nodeId ? null : prev));
+      setDirty(true);
+    },
+    [setRfEdges, setRfNodes],
+  );
+
+  const createEdgeObject = useCallback(
+    (source: string, sourceHandle: string, target: string): Edge => ({
+      id: `${source}:${sourceHandle}->${target}`,
+      source,
+      sourceHandle,
+      target,
+      type: 'pipeline',
+      animated: settings.animatedEdges,
+      markerEnd: {
+        type: MarkerType.ArrowClosed,
+        color: '#ffffff',
+        width: 18,
+        height: 18,
+      },
+      data: {
+        edgeKind: settings.edgeType,
+        onDeleteEdge: handleDeleteEdgeById,
+      },
+    }),
+    [handleDeleteEdgeById, settings.animatedEdges, settings.edgeType],
+  );
 
   const handleConnect = useCallback(
     (connection: Connection) => {
+      if (!connection.source || !connection.target) return;
+      const sourceHandle = connection.sourceHandle ?? 'Next';
       setRfEdges((eds) => {
-        const nextEdges = addEdge(
-          {
-            ...connection,
-            type: settings.edgeType,
-            animated: settings.animatedEdges,
-            style: { stroke: '#ffffff' },
-          },
-          eds,
+        const filtered = eds.filter(
+          (e) => !(e.source === connection.source && (e.sourceHandle ?? 'Next') === sourceHandle),
         );
-        persistCurrent(rfNodes, nextEdges);
-        return nextEdges;
+        return [...filtered, createEdgeObject(connection.source, sourceHandle, connection.target)];
+      });
+      setDirty(true);
+    },
+    [createEdgeObject, setRfEdges],
+  );
+
+  const handleConnectStart = useCallback((_: unknown, params: OnConnectStartParams) => {
+    connectStartRef.current = params;
+  }, []);
+
+  const handleConnectEnd = useCallback(
+    (event: MouseEvent | TouchEvent, connectionState: FinalConnectionState) => {
+      const start = connectStartRef.current;
+      connectStartRef.current = null;
+
+      if (
+        connectionState.isValid ||
+        !start ||
+        start.handleType !== 'source' ||
+        !start.nodeId
+      ) {
+        return;
+      }
+
+      const clientPos = getPointerClientPosition(event);
+      const flowPos = screenToFlowPosition(clientPos);
+
+      setSearch('');
+      setSubmenuOpen(true);
+      setMenu({
+        clientX: clientPos.x,
+        clientY: clientPos.y,
+        flowX: flowPos.x,
+        flowY: flowPos.y,
+        directAddSubmenu: true,
+        pendingConnection: {
+          source: start.nodeId,
+          sourceHandle: start.handleId ?? 'Next',
+        },
       });
     },
-    [settings.edgeType, settings.animatedEdges, rfNodes, setRfEdges, persistCurrent],
+    [screenToFlowPosition],
   );
 
   const handlePaneContextMenu = useCallback(
@@ -190,172 +317,343 @@ function PipelineCanvas({ pipeline, scripts, settings }: PipelineCanvasProps) {
         x: event.clientX,
         y: event.clientY,
       });
+      setSearch('');
+      setSubmenuOpen(false);
       setMenu({
         clientX: event.clientX,
         clientY: event.clientY,
         flowX: flowPos.x,
         flowY: flowPos.y,
+        directAddSubmenu: false,
       });
     },
     [screenToFlowPosition],
   );
 
-  const handleAddScriptNode = (fullScriptName: string) => {
+  const handleAddScriptNode = (descriptor: ScriptDescriptor) => {
     if (!menu) return;
-    const shortName = fullScriptName.split('.').pop() ?? fullScriptName;
-    const newNode: Node = {
-      id: `custom-${crypto.randomUUID()}`,
-      position: { x: menu.flowX, y: menu.flowY },
-      data: { label: shortName },
-      style: NODE_STYLE,
+
+    const newId = crypto.randomUUID();
+    const newPipelineNode: PipelineNode = {
+      id: newId,
+      scriptFullName: descriptor.fullName,
+      isEnter: false,
+      graphObject: {
+        visibleName: null,
+        x: Math.round(menu.flowX),
+        y: Math.round(menu.flowY),
+        color: null,
+      },
+      properties: descriptor.properties.map((p) => ({
+        ...p,
+        value: Array.isArray(p.value) ? [...p.value] : p.value,
+      })),
+      links: descriptor.links.map((l) => ({ ...l, targetId: null })),
     };
-    const nextNodes = [...rfNodes, newNode];
-    setRfNodes(nextNodes);
-    persistCurrent(nextNodes, rfEdges);
+
+    const newRfNode: Node = {
+      id: newId,
+      type: 'pipelineNode',
+      position: { x: Math.round(menu.flowX), y: Math.round(menu.flowY) },
+      deletable: true,
+      data: { node: newPipelineNode },
+    };
+
+    setRfNodes((nds) => [...nds, newRfNode]);
+
+    if (menu.pendingConnection) {
+      const { source, sourceHandle } = menu.pendingConnection;
+      setRfEdges((eds) => {
+        const filtered = eds.filter(
+          (e) => !(e.source === source && (e.sourceHandle ?? 'Next') === sourceHandle),
+        );
+        return [...filtered, createEdgeObject(source, sourceHandle, newId)];
+      });
+    }
+
+    setSelectedNodeId(newId);
+    setDirty(true);
     setMenu(null);
+    setSubmenuOpen(false);
+  };
+
+  const handleApply = async () => {
+    setApplying(true);
+    setApplyStatus(null);
+    try {
+      const enterRfNode = rfNodes.find((n) => (n.data?.node as PipelineNode | undefined)?.isEnter);
+      const payload: SavePipelineGraphPayload = {
+        enterId: enterRfNode?.id ?? graph?.enterId ?? null,
+        nodes: rfNodes.map((rfNode) => {
+          const pNode = rfNode.data.node as PipelineNode;
+          const properties: Record<string, unknown> = {};
+          for (const prop of pNode.properties) {
+            if (!prop.readOnly) {
+              properties[prop.key] = prop.value ?? null;
+            }
+          }
+
+          const links: Record<string, string | null> = {};
+          for (const link of pNode.links) {
+            const matchingEdge = rfEdges.find(
+              (e) => e.source === rfNode.id && (e.sourceHandle ?? 'Next') === link.key,
+            );
+            links[link.key] = matchingEdge?.target ?? null;
+          }
+
+          return {
+            id: pNode.id,
+            scriptFullName: pNode.scriptFullName,
+            graphObject: {
+              visibleName: pNode.graphObject.visibleName?.trim() || null,
+              x: Math.round(rfNode.position.x),
+              y: Math.round(rfNode.position.y),
+              color: pNode.graphObject.color || null,
+            },
+            properties,
+            links,
+          };
+        }),
+      };
+
+      const saved = await api.savePipeline(payload, graph?.name ?? 'dns');
+      setApplyStatus({ ok: true, text: `Applied [${saved.hash}]` });
+      setDirty(false);
+      onApplied(saved);
+    } catch (err) {
+      setApplyStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to apply pipeline.',
+      });
+    } finally {
+      setApplying(false);
+    }
   };
 
   const handleReset = () => {
-    localStorage.removeItem(STORAGE_KEY);
-    const resetNodes: Node[] = pipeline.map((node, index) => {
-      const shortName = node.name.split('.').pop() ?? node.name;
-      const propSummary = node.properties
-        .filter((p) => p.key !== 'NextId')
-        .map((p) => `${p.label}: ${p.value ?? 'null'}`)
-        .join('\n');
-
-      return {
-        id: node.id,
-        position: { x: 80 + index * 320, y: 140 },
-        data: {
-          label: propSummary ? `${shortName}\n${propSummary}` : shortName,
-        },
-        style: NODE_STYLE,
-      };
-    });
-    const resetEdges: Edge[] = pipeline
-      .filter((node) => node.nextId)
-      .map((node) => ({
-        id: `${node.id}->${node.nextId}`,
-        source: node.id,
-        target: node.nextId!,
-        type: settings.edgeType,
-        animated: settings.animatedEdges,
-        style: { stroke: '#ffffff' },
-      }));
-    setRfNodes(resetNodes);
-    setRfEdges(resetEdges);
+    buildFlowStateFromGraph(graph);
+    setSelectedNodeId(null);
+    setApplyStatus(null);
     setMenu(null);
   };
 
-  const filteredScripts = useMemo(() => {
+  const filteredCatalog = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return scripts;
-    return scripts.filter((s) => s.toLowerCase().includes(q));
-  }, [scripts, search]);
+    const available = catalog.filter(
+      (item) => item.fullName !== 'Mendako.Scripts.Default.Dns.DnsEnter',
+    );
+    if (!q) return available;
+    return available.filter(
+      (s) =>
+        s.shortName.toLowerCase().includes(q) || s.fullName.toLowerCase().includes(q),
+    );
+  }, [catalog, search]);
 
   return (
-    <div className="relative min-h-0 flex-1 bg-[#1e1e1e]">
-      <ReactFlow
-        nodes={rfNodes}
-        edges={rfEdges}
-        onNodesChange={onNodesChange}
-        onEdgesChange={onEdgesChange}
-        onNodeDragStop={handleNodeDragStop}
-        onConnect={handleConnect}
-        onPaneContextMenu={handlePaneContextMenu}
-        onPaneClick={() => setMenu(null)}
-        onEdgesDelete={(deleted) => {
-          const deletedIds = new Set(deleted.map((d) => d.id));
-          persistCurrent(
-            rfNodes,
-            rfEdges.filter((e) => !deletedIds.has(e.id)),
-          );
-        }}
-        onNodesDelete={(deleted) => {
-          const deletedIds = new Set(deleted.map((d) => d.id));
-          persistCurrent(
-            rfNodes.filter((n) => !deletedIds.has(n.id)),
-            rfEdges,
-          );
-        }}
-        fitView
-      >
-        <Background color="#2b2b2b" gap={20} />
-        <Controls />
-
-        <Panel position="top-right">
-          <button
-            type="button"
-            onClick={handleReset}
-            title="Reset layout"
-            className="inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#181818] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-white hover:text-white"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Reset
-          </button>
-        </Panel>
-      </ReactFlow>
-
-      {/* Right-click Add Node Menu */}
-      {menu && (
-        <div
-          style={{ left: menu.clientX, top: menu.clientY }}
-          className="fixed z-50 w-72 overflow-hidden rounded border border-[#3c3c3c] bg-[#181818] shadow-2xl"
+    <div className="flex min-h-0 flex-1 bg-[#1e1e1e]">
+      <div className="relative min-w-0 flex-1">
+        <ReactFlow
+          nodes={rfNodes}
+          edges={rfEdges}
+          nodeTypes={NODE_TYPES}
+          edgeTypes={EDGE_TYPES}
+          deleteKeyCode={['Backspace', 'Delete']}
+          onNodesChange={onNodesChange}
+          onNodeDragStop={() => setDirty(true)}
+          onEdgesChange={onEdgesChange}
+          onConnect={handleConnect}
+          onConnectStart={handleConnectStart}
+          onConnectEnd={handleConnectEnd}
+          onNodeClick={(_, node) => {
+            setSelectedNodeId(node.id);
+            setMenu(null);
+          }}
+          onPaneClick={() => {
+            setSelectedNodeId(null);
+            setMenu(null);
+            setSubmenuOpen(false);
+          }}
+          onPaneContextMenu={handlePaneContextMenu}
+          onEdgesDelete={() => setDirty(true)}
+          onNodesDelete={(deleted) => {
+            if (selectedNodeId && deleted.some((d) => d.id === selectedNodeId)) {
+              setSelectedNodeId(null);
+            }
+            setDirty(true);
+          }}
+          fitView
         >
-          <div className="border-b border-[#2b2b2b] px-3 py-2 text-xs font-medium text-white">
-            Add Node
-          </div>
+          <Background color="#2b2b2b" gap={20} />
+          <Controls />
 
-          <div className="border-b border-[#2b2b2b] p-2">
-            <div className="flex items-center gap-2 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5">
-              <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search scripts..."
-                className="w-full bg-transparent text-xs text-white placeholder-zinc-500 focus:outline-none"
-              />
-            </div>
-          </div>
+          <Panel position="top-left">
+            {graph?.hash && (
+              <div className="rounded border border-[#2b2b2b] bg-[#181818] px-2.5 py-1 font-mono text-[11px] text-zinc-400">
+                {graph.name} · #{graph.hash}
+              </div>
+            )}
+          </Panel>
 
-          <div className="max-h-60 overflow-y-auto py-1">
-            {filteredScripts.length === 0 ? (
-              <div className="px-3 py-3 text-xs text-zinc-500">No matching scripts</div>
-            ) : (
-              filteredScripts.map((script) => (
-                <button
-                  key={script}
-                  type="button"
-                  onClick={() => handleAddScriptNode(script)}
-                  className="block w-full px-3 py-2 text-left transition hover:bg-[#2a2d2e]"
+          <Panel position="top-right">
+            <div className="flex items-center gap-2">
+              {applyStatus && (
+                <div
+                  className={`rounded border px-2.5 py-1.5 font-mono text-xs ${
+                    applyStatus.ok
+                      ? 'border-[#3c3c3c] bg-[#181818] text-white'
+                      : 'border-zinc-500 bg-[#181818] text-zinc-300'
+                  }`}
                 >
-                  <div className="text-xs font-medium text-white">
-                    {script.split('.').pop()}
-                  </div>
-                  <div className="truncate text-[11px] text-zinc-500">{script}</div>
+                  {applyStatus.ok ? '[OK] ' : '[ERR] '}
+                  {applyStatus.text}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={handleReset}
+                title="Discard unsaved edits"
+                className="inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#181818] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-white hover:text-white"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleApply()}
+                disabled={applying}
+                className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
+                  dirty
+                    ? 'bg-white text-black hover:bg-zinc-200'
+                    : 'border border-[#3c3c3c] bg-[#181818] text-white hover:border-white'
+                }`}
+              >
+                <Check className="h-3.5 w-3.5" />
+                {applying ? 'Applying...' : dirty ? 'Apply *' : 'Apply'}
+              </button>
+            </div>
+          </Panel>
+        </ReactFlow>
+
+        {menu && (
+          <div
+            style={{ left: menu.clientX, top: menu.clientY }}
+            className="fixed z-50 flex items-start"
+          >
+            {!menu.directAddSubmenu && (
+              <div className="w-44 overflow-hidden rounded border border-[#3c3c3c] bg-[#181818] py-1 shadow-2xl">
+                <button
+                  type="button"
+                  onMouseEnter={() => setSubmenuOpen(true)}
+                  onClick={() => setSubmenuOpen(true)}
+                  className={`flex w-full items-center justify-between px-3 py-2 text-left text-xs transition ${
+                    submenuOpen
+                      ? 'bg-[#2a2d2e] text-white'
+                      : 'text-zinc-200 hover:bg-[#2a2d2e] hover:text-white'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Plus className="h-3.5 w-3.5" />
+                    Add Node
+                  </span>
+                  <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
                 </button>
-              ))
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void fitView({ duration: 200 });
+                    setMenu(null);
+                  }}
+                  className="block w-full px-3 py-2 text-left text-xs text-zinc-400 transition hover:bg-[#2a2d2e] hover:text-white"
+                >
+                  Fit View
+                </button>
+              </div>
+            )}
+
+            {(menu.directAddSubmenu || submenuOpen) && (
+              <div
+                className={`${
+                  menu.directAddSubmenu ? '' : 'ml-1'
+                } w-72 overflow-hidden rounded border border-[#3c3c3c] bg-[#181818] shadow-2xl`}
+              >
+                <div className="border-b border-[#2b2b2b] px-3 py-2 text-xs font-medium text-white">
+                  {menu.pendingConnection ? 'Connect to New Node' : 'Select Script Node'}
+                </div>
+
+                <div className="border-b border-[#2b2b2b] p-2">
+                  <div className="flex items-center gap-2 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5">
+                    <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                    <input
+                      ref={searchInputRef}
+                      type="text"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="Search scripts..."
+                      className="w-full bg-transparent text-xs text-white placeholder-zinc-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="max-h-60 overflow-y-auto py-1">
+                  {filteredCatalog.length === 0 ? (
+                    <div className="px-3 py-3 text-xs text-zinc-500">
+                      No matching scripts
+                    </div>
+                  ) : (
+                    filteredCatalog.map((descriptor) => (
+                      <button
+                        key={descriptor.fullName}
+                        type="button"
+                        onClick={() => handleAddScriptNode(descriptor)}
+                        className="block w-full px-3 py-2 text-left transition hover:bg-[#2a2d2e]"
+                      >
+                        <div className="text-xs font-medium text-white">
+                          {descriptor.shortName}
+                        </div>
+                        <div className="truncate text-[11px] text-zinc-500">
+                          {descriptor.fullName}
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
             )}
           </div>
-        </div>
+        )}
+      </div>
+
+      {selectedPipelineNode && (
+        <PipelineInspector
+          node={selectedPipelineNode}
+          onClose={() => setSelectedNodeId(null)}
+          onUpdateNode={handleUpdatePipelineNode}
+          onDeleteNode={handleDeleteNodeById}
+        />
       )}
     </div>
   );
 }
 
 interface PipelineTabProps {
-  pipeline: PipelineNode[];
-  scripts: string[];
+  graph: PipelineGraphDetails | null;
+  catalog: ScriptDescriptor[];
   settings: FrontendSettings;
+  onApplied: (updated: PipelineGraphDetails) => void;
 }
 
-export function PipelineTab({ pipeline, scripts, settings }: PipelineTabProps) {
+export function PipelineTab({ graph, catalog, settings, onApplied }: PipelineTabProps) {
   return (
     <ReactFlowProvider>
-      <PipelineCanvas pipeline={pipeline} scripts={scripts} settings={settings} />
+      <PipelineCanvas
+        graph={graph}
+        catalog={catalog}
+        settings={settings}
+        onApplied={onApplied}
+      />
     </ReactFlowProvider>
   );
 }

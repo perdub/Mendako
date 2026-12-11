@@ -10,9 +10,10 @@ import {
   PanelLeftOpen,
   Server,
   Settings,
+  SlidersHorizontal,
 } from 'lucide-react';
 
-export type TabId = 'home' | 'pipeline' | 'scripts' | 'settings' | 'database';
+export type TabId = 'home' | 'pipeline' | 'scripts' | 'settings' | 'serverSettings' | 'database';
 
 interface SidebarProps {
   activeTab: TabId;
@@ -153,6 +154,19 @@ export function Sidebar({
             >
               <Settings className="h-4 w-4 shrink-0" />
               {sidebarOpen && <span>Settings</span>}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelect('serverSettings')}
+              className={`mt-1 flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
+                activeTab === 'serverSettings'
+                  ? 'bg-white text-black'
+                  : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
+              }`}
+            >
+              <SlidersHorizontal className="h-4 w-4 shrink-0" />
+              {sidebarOpen && <span>Server Settings</span>}
             </button>
 
             {isDebug && (

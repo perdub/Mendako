@@ -1,0 +1,341 @@
+import { useState } from 'react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Minus,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { NodeProperty, PipelineNode } from '../api/client';
+import { ColorWheelPicker } from './ColorWheelPicker';
+
+interface ArrayPropertyEditorProps {
+  prop: NodeProperty;
+  onChange: (nextValue: unknown[]) => void;
+}
+
+function ArrayPropertyEditor({ prop, onChange }: ArrayPropertyEditorProps) {
+  const [expanded, setExpanded] = useState(true);
+  const items = Array.isArray(prop.value) ? (prop.value as unknown[]) : [];
+  const elemKind = prop.elementKind ?? 'string';
+
+  const handleAdd = () => {
+    const defaultItem =
+      elemKind === 'number' ? 0 : elemKind === 'boolean' ? false : '';
+    onChange([...items, defaultItem]);
+    setExpanded(true);
+  };
+
+  const handleUpdate = (index: number, raw: unknown) => {
+    const next = [...items];
+    next[index] = raw;
+    onChange(next);
+  };
+
+  const handleRemove = (index: number) => {
+    onChange(items.filter((_, idx) => idx !== index));
+  };
+
+  return (
+    <div className="rounded border border-[#2b2b2b] bg-[#1e1e1e]">
+      <div className="flex items-center justify-between px-2.5 py-1.5">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs font-medium text-zinc-200"
+        >
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+          )}
+          <span className="truncate">{prop.label}</span>
+          <span className="ml-auto rounded bg-[#2a2d2e] px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+            {items.length}
+          </span>
+        </button>
+
+        {!prop.readOnly && (
+          <button
+            type="button"
+            onClick={handleAdd}
+            title="Add element"
+            className="ml-2 rounded p-1 text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+
+      {prop.description && (
+        <div className="border-t border-[#252526] px-2.5 py-1 text-[11px] text-zinc-500">
+          {prop.description}
+        </div>
+      )}
+
+      {expanded && (
+        <div className="space-y-1.5 border-t border-[#2b2b2b] p-2">
+          {items.length === 0 ? (
+            <div className="py-1 text-center text-[11px] text-zinc-500">List is Empty</div>
+          ) : (
+            items.map((item, index) => (
+              <div key={index} className="flex items-center gap-1.5">
+                <span className="w-14 shrink-0 truncate font-mono text-[10px] text-zinc-500">
+                  Element {index}
+                </span>
+
+                {elemKind === 'boolean' ? (
+                  <button
+                    type="button"
+                    disabled={prop.readOnly}
+                    onClick={() => handleUpdate(index, !Boolean(item))}
+                    className={`flex-1 rounded border px-2 py-1 text-left font-mono text-xs ${
+                      item
+                        ? 'border-white bg-white text-black'
+                        : 'border-[#3c3c3c] bg-[#181818] text-zinc-300'
+                    }`}
+                  >
+                    {item ? 'True' : 'False'}
+                  </button>
+                ) : (
+                  <input
+                    type={elemKind === 'number' ? 'number' : 'text'}
+                    disabled={prop.readOnly}
+                    value={item === null || item === undefined ? '' : String(item)}
+                    onChange={(e) => {
+                      if (elemKind === 'number') {
+                        const parsed = e.target.value === '' ? 0 : Number(e.target.value);
+                        handleUpdate(index, Number.isNaN(parsed) ? 0 : parsed);
+                      } else {
+                        handleUpdate(index, e.target.value);
+                      }
+                    }}
+                    className="min-w-0 flex-1 rounded border border-[#3c3c3c] bg-[#181818] px-2 py-1 font-mono text-xs text-white focus:border-white focus:outline-none disabled:opacity-50"
+                  />
+                )}
+
+                {!prop.readOnly && (
+                  <button
+                    type="button"
+                    onClick={() => handleRemove(index)}
+                    title="Remove element"
+                    className="rounded p-1 text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface PipelineInspectorProps {
+  node: PipelineNode;
+  onClose: () => void;
+  onUpdateNode: (updated: PipelineNode) => void;
+  onDeleteNode: (nodeId: string) => void;
+}
+
+export function PipelineInspector({
+  node,
+  onClose,
+  onUpdateNode,
+  onDeleteNode,
+}: PipelineInspectorProps) {
+  const shortName = node.scriptFullName.split('.').pop() ?? node.scriptFullName;
+  const [colorExpanded, setColorExpanded] = useState(Boolean(node.graphObject.color));
+
+  const updateGraphObject = (patch: Partial<PipelineNode['graphObject']>) => {
+    onUpdateNode({
+      ...node,
+      graphObject: {
+        ...node.graphObject,
+        ...patch,
+      },
+    });
+  };
+
+  const updatePropertyValue = (key: string, nextValue: unknown) => {
+    onUpdateNode({
+      ...node,
+      properties: node.properties.map((p) =>
+        p.key === key ? { ...p, value: nextValue } : p,
+      ),
+    });
+  };
+
+  return (
+    <aside className="flex w-80 shrink-0 flex-col border-l border-[#2b2b2b] bg-[#181818]">
+      <div className="flex items-center justify-between border-b border-[#2b2b2b] px-3 py-2.5">
+        <div className="min-w-0">
+          <div className="truncate text-xs font-semibold text-white">
+            {node.graphObject.visibleName?.trim() || shortName}
+          </div>
+          <div className="truncate text-[11px] text-zinc-500">{node.scriptFullName}</div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded p-1 text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      <div className="flex-1 space-y-4 overflow-y-auto p-3">
+        <div>
+          <label className="block text-[11px] font-medium text-zinc-300">
+            Visible Name
+          </label>
+          <input
+            type="text"
+            value={node.graphObject.visibleName ?? ''}
+            onChange={(e) => updateGraphObject({ visibleName: e.target.value })}
+            placeholder={shortName}
+            className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-white focus:outline-none"
+          />
+        </div>
+
+        <div>
+          <button
+            type="button"
+            onClick={() => setColorExpanded((v) => !v)}
+            className="flex w-full items-center justify-between text-[11px] font-medium text-zinc-300"
+          >
+            <span className="flex items-center gap-2">
+              {colorExpanded ? (
+                <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
+              )}
+              Node Color
+            </span>
+            <span
+              className="h-3.5 w-3.5 rounded-sm border border-[#3c3c3c]"
+              style={{ backgroundColor: node.graphObject.color ?? '#181818' }}
+            />
+          </button>
+
+          {colorExpanded && (
+            <div className="mt-2">
+              <ColorWheelPicker
+                value={node.graphObject.color}
+                onChange={(hex) => updateGraphObject({ color: hex })}
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="border-t border-[#2b2b2b] pt-3">
+          <div className="mb-2 text-[11px] font-medium text-zinc-400">
+            Script Properties ({node.properties.length})
+          </div>
+
+          {node.properties.length === 0 ? (
+            <div className="text-xs text-zinc-500">No configurable properties.</div>
+          ) : (
+            <div className="space-y-3">
+              {node.properties.map((prop) => {
+                if (prop.kind === 'array') {
+                  return (
+                    <ArrayPropertyEditor
+                      key={prop.key}
+                      prop={prop}
+                      onChange={(nextArr) => updatePropertyValue(prop.key, nextArr)}
+                    />
+                  );
+                }
+
+                if (prop.kind === 'boolean') {
+                  const boolVal = Boolean(prop.value);
+                  return (
+                    <div
+                      key={prop.key}
+                      className="flex items-center justify-between gap-2 rounded border border-[#2b2b2b] bg-[#1e1e1e] px-2.5 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-medium text-zinc-200">
+                          {prop.label}
+                        </div>
+                        {prop.description && (
+                          <div className="text-[11px] text-zinc-500">
+                            {prop.description}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={prop.readOnly}
+                        onClick={() => updatePropertyValue(prop.key, !boolVal)}
+                        className={`shrink-0 rounded border px-2.5 py-1 text-xs font-medium transition ${
+                          boolVal
+                            ? 'border-white bg-white text-black'
+                            : 'border-[#3c3c3c] bg-[#181818] text-zinc-400'
+                        } disabled:opacity-50`}
+                      >
+                        {boolVal ? 'On' : 'Off'}
+                      </button>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div key={prop.key}>
+                    <label className="block text-xs font-medium text-zinc-300">
+                      {prop.label}
+                    </label>
+                    {prop.description && (
+                      <div className="mt-0.5 text-[11px] text-zinc-500">
+                        {prop.description}
+                      </div>
+                    )}
+                    <input
+                      type={prop.kind === 'number' ? 'number' : 'text'}
+                      disabled={prop.readOnly}
+                      value={
+                        prop.value === null || prop.value === undefined
+                          ? ''
+                          : String(prop.value)
+                      }
+                      onChange={(e) => {
+                        if (prop.kind === 'number') {
+                          const raw = e.target.value;
+                          updatePropertyValue(
+                            prop.key,
+                            raw === '' ? null : Number(raw),
+                          );
+                        } else {
+                          updatePropertyValue(prop.key, e.target.value);
+                        }
+                      }}
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white focus:border-white focus:outline-none disabled:opacity-50"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {!node.isEnter && (
+        <div className="border-t border-[#2b2b2b] p-3">
+          <button
+            type="button"
+            onClick={() => onDeleteNode(node.id)}
+            className="flex w-full items-center justify-center gap-1.5 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-white hover:text-white"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Delete Node
+          </button>
+        </div>
+      )}
+    </aside>
+  );
+}

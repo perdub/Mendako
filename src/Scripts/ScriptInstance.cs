@@ -1,12 +1,15 @@
 ﻿using Mendako.Models;
 using Mendako.Scripts.Interfaces;
-using Mendako.Scripts.Source;
 using System.ComponentModel.DataAnnotations.Schema;
 
 namespace Mendako.Scripts
 {
     public class ScriptInstance : Item
     {
+        public Guid PipelineGraphId { get; set; }
+
+        public PipelineGraph? PipelineGraph { get; set; }
+
         public GraphObject graphObject { get; set; } = new GraphObject();
 
         public string SerializedValues { get; set; } = "";

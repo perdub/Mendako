@@ -1,3 +1,4 @@
+using Mendako.DTOs;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Data;
@@ -5,7 +6,7 @@ using System.Data;
 namespace Mendako.Controllers
 {
     [ApiController]
-    [Route("api/[controller]")]
+    [Route("api/debug")]
     public class DebugController(AppContext db, IWebHostEnvironment env) : ControllerBase
     {
         private bool IsDebugMode()
@@ -18,13 +19,13 @@ namespace Mendako.Controllers
         }
 
         [HttpGet("info")]
-        public IActionResult GetInfo()
+        public ActionResult<DebugInfoDto> GetInfo()
         {
-            return Ok(new { isDebug = IsDebugMode() });
+            return Ok(new DebugInfoDto(IsDebugMode()));
         }
 
         [HttpGet("db")]
-        public async Task<IActionResult> GetDatabase(CancellationToken cancellationToken)
+        public async Task<ActionResult<DebugDatabaseDto>> GetDatabase(CancellationToken cancellationToken)
         {
             if (!IsDebugMode())
             {
@@ -48,7 +49,7 @@ namespace Mendako.Controllers
                 }
             }
 
-            var tables = new List<object>();
+            var tables = new List<DebugTableDto>();
             foreach (var tableName in tableNames)
             {
                 var escaped = tableName.Replace("\"", "\"\"", StringComparison.Ordinal);
@@ -73,15 +74,10 @@ namespace Mendako.Controllers
                     rows.Add(row);
                 }
 
-                tables.Add(new
-                {
-                    name = tableName,
-                    columns,
-                    rows
-                });
+                tables.Add(new DebugTableDto(tableName, columns, rows));
             }
 
-            return Ok(new { tables });
+            return Ok(new DebugDatabaseDto(tables));
         }
     }
 }

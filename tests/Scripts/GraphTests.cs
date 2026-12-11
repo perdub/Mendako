@@ -93,9 +93,9 @@ namespace tests.Scripts
         }
 
         [Fact]
-        public async Task DnsEnter_WhenNextIsNull_ReturnsNxDomainAndTxt()
+        public async Task DnsEnter_WithDefaultNotConfiguredNext_ReturnsNxDomainAndTxt()
         {
-            var enter = new DnsEnter { Next = null };
+            var enter = new DnsEnter { Next = new DnsGraphNotConfigured() };
             var context = CreateQueryContext("example.com", RecordType.A, RecordClass.INet);
 
             await enter.Process(context);
@@ -123,7 +123,7 @@ namespace tests.Scripts
         }
 
         [Fact]
-        public async Task GraphManager_LoadFromDb_CreatesOnlyDnsEnter_And_SaveGraphAsync_Persists()
+        public async Task GraphManager_LoadFromDb_CreatesDefaultTwoNodes_And_SaveGraphAsync_Persists()
         {
             var tempDbPath = Path.Combine(Path.GetTempPath(), $"mendako-graph-tests-{Guid.NewGuid():N}.db");
 
@@ -142,18 +142,16 @@ namespace tests.Scripts
 
                     await graphManager.LoadFromDb();
 
-                    Assert.Single(graphManager.CurrentGraph.Instances);
+                    Assert.Equal("dns", graphManager.CurrentGraph.Name);
+                    Assert.Equal(2, graphManager.CurrentGraph.Instances.Count);
                     var enter = Assert.IsType<DnsEnter>(graphManager.CurrentGraph.Enter);
-                    Assert.True(graphManager.CurrentGraph.Instances[0].IsEnter);
+                    var defaultFallback = Assert.IsType<DnsGraphNotConfigured>(enter.Next);
+                    Assert.Equal("GraphNotConfiguredYet", defaultFallback.Message);
+                    Assert.Single(graphManager.CurrentGraph.Instances, i => i.IsEnter);
 
-                    var fallback = new DnsGraphNotConfigured { Message = "PersistedCustomMessage" };
-                    enter.Next = fallback;
+                    defaultFallback.Message = "PersistedCustomMessage";
 
-                    var updatedGraph = new ScriptGraph<DnsScript>(
-                        enter,
-                        [.. graphManager.CurrentGraph.Instances, new ScriptInstance(fallback)]);
-
-                    await graphManager.SaveGraphAsync(updatedGraph);
+                    await graphManager.SaveGraphAsync(graphManager.CurrentGraph);
                 }
 
                 using (var reloadProvider = CreateServiceProvider(tempDbPath))
@@ -163,6 +161,7 @@ namespace tests.Scripts
 
                     await reloadedGraphManager.LoadFromDb();
 
+                    Assert.Equal("dns", reloadedGraphManager.CurrentGraph.Name);
                     Assert.Equal(2, reloadedGraphManager.CurrentGraph.Instances.Count);
                     var reloadedEnter = Assert.IsType<DnsEnter>(reloadedGraphManager.CurrentGraph.Enter);
                     var reloadedFallback = Assert.IsType<DnsGraphNotConfigured>(reloadedEnter.Next);
@@ -180,16 +179,28 @@ namespace tests.Scripts
         }
 
         [Fact]
-        public async Task GraphManager_FiltersByScriptType_AndPreservesOtherScriptInstancesInDb()
+        public async Task GraphManager_IsolatesByPipelineGraph_AndPreservesOtherGraphsInDb()
         {
             var tempDbPath = Path.Combine(Path.GetTempPath(), $"mendako-graph-tests-{Guid.NewGuid():N}.db");
 
             try
             {
+                var dnsGraphEntity = new PipelineGraph
+                {
+                    Name = "dns",
+                    ScriptType = typeof(DnsScript).FullName!,
+                };
+                var otherGraphEntity = new PipelineGraph
+                {
+                    Name = "other",
+                    ScriptType = typeof(OtherScript).FullName!,
+                };
+
                 var dnsNode = new DnsGraphNotConfigured { Message = "InitialDnsMessage" };
                 var otherNode = new OtherScript { Note = "PreserveMe" };
                 var otherInstance = new ScriptInstance(otherNode)
                 {
+                    PipelineGraphId = otherGraphEntity.Id,
                     SerializedValues = "{\"Note\":\"PreserveMe\"}",
                     graphObject = new GraphObject
                     {
@@ -203,6 +214,7 @@ namespace tests.Scripts
                     var scriptManager = CreateScriptManager(provider);
                     var dnsInstance = new ScriptInstance(dnsNode)
                     {
+                        PipelineGraphId = dnsGraphEntity.Id,
                         SerializedValues = scriptManager.SerializeScript(dnsNode),
                     };
 
@@ -210,29 +222,34 @@ namespace tests.Scripts
                     {
                         var db = scope.ServiceProvider.GetRequiredService<AppContext>();
                         await db.Database.EnsureCreatedAsync();
+                        db.PipelineGraphs.AddRange(dnsGraphEntity, otherGraphEntity);
                         db.ScriptInstances.AddRange(dnsInstance, otherInstance);
                         await db.SaveChangesAsync();
                     }
 
                     var graphManager = provider.GetRequiredService<GraphManager<DnsScript>>();
-                    await graphManager.LoadFromDb();
+                    await graphManager.LoadFromDb("dns");
 
                     var loadedInstance = Assert.Single(graphManager.CurrentGraph.Instances);
                     Assert.Equal(dnsInstance.Id, loadedInstance.Id);
+                    Assert.Equal(dnsGraphEntity.Id, loadedInstance.PipelineGraphId);
                     var loadedDns = Assert.IsType<DnsGraphNotConfigured>(loadedInstance.Script);
                     Assert.Equal("InitialDnsMessage", loadedDns.Message);
 
                     var newEnter = new DnsEnter();
-                    var updatedGraph = new ScriptGraph<DnsScript>(newEnter, [new ScriptInstance(newEnter)]);
+                    var updatedGraph = new ScriptGraph<DnsScript>("dns", newEnter, [new ScriptInstance(newEnter)]);
                     await graphManager.SaveGraphAsync(updatedGraph);
 
                     await using (var verifyScope = provider.CreateAsyncScope())
                     {
                         var db = verifyScope.ServiceProvider.GetRequiredService<AppContext>();
+                        var graphs = await db.PipelineGraphs.AsNoTracking().ToListAsync();
                         var rows = await db.ScriptInstances.AsNoTracking().ToListAsync();
 
+                        Assert.Equal(2, graphs.Count);
                         Assert.Equal(2, rows.Count);
                         var preservedOther = Assert.Single(rows, row => row.Id == otherInstance.Id);
+                        Assert.Equal(otherGraphEntity.Id, preservedOther.PipelineGraphId);
                         Assert.Equal(typeof(OtherScript).FullName, preservedOther.FullName);
                         Assert.Equal("{\"Note\":\"PreserveMe\"}", preservedOther.SerializedValues);
                         Assert.Equal("Other Node", preservedOther.graphObject.VisibleName);
@@ -240,10 +257,55 @@ namespace tests.Scripts
                         Assert.Equal(84, preservedOther.graphObject.Position.Y);
 
                         var savedEnter = Assert.Single(rows, row => row.Id == newEnter.Id);
+                        Assert.Equal(dnsGraphEntity.Id, savedEnter.PipelineGraphId);
                         Assert.Equal(typeof(DnsEnter).FullName, savedEnter.FullName);
                         Assert.True(savedEnter.IsEnter);
                     }
                 }
+            }
+            finally
+            {
+                SqliteConnection.ClearAllPools();
+                if (File.Exists(tempDbPath))
+                {
+                    File.Delete(tempDbPath);
+                }
+            }
+        }
+
+        [Fact]
+        public async Task GraphManager_SupportsMultipleNamedGraphsOfSameScriptType()
+        {
+            var tempDbPath = Path.Combine(Path.GetTempPath(), $"mendako-graph-tests-{Guid.NewGuid():N}.db");
+
+            try
+            {
+                using var provider = CreateServiceProvider(tempDbPath);
+                await using (var scope = provider.CreateAsyncScope())
+                {
+                    var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                    await db.Database.EnsureCreatedAsync();
+                }
+
+                CreateScriptManager(provider);
+                var graphManager = provider.GetRequiredService<GraphManager<DnsScript>>();
+
+                var primaryEnter = new DnsEnter();
+                var primaryFallback = new DnsGraphNotConfigured { Message = "PrimaryDns" };
+                primaryEnter.Next = primaryFallback;
+                await graphManager.SaveGraphAsync(new ScriptGraph<DnsScript>("dns", primaryEnter, [new ScriptInstance(primaryEnter), new ScriptInstance(primaryFallback)]));
+
+                var guestEnter = new DnsEnter();
+                var guestFallback = new DnsGraphNotConfigured { Message = "GuestDns" };
+                guestEnter.Next = guestFallback;
+                await graphManager.SaveGraphAsync(new ScriptGraph<DnsScript>("dns-guest", guestEnter, [new ScriptInstance(guestEnter), new ScriptInstance(guestFallback)]));
+
+                var loadedPrimary = await graphManager.LoadFromDb("dns");
+                var loadedGuest = await graphManager.LoadFromDb("dns-guest");
+
+                Assert.NotEqual(loadedPrimary.Id, loadedGuest.Id);
+                Assert.Equal("PrimaryDns", Assert.IsType<DnsGraphNotConfigured>(Assert.IsType<DnsEnter>(loadedPrimary.Enter).Next).Message);
+                Assert.Equal("GuestDns", Assert.IsType<DnsGraphNotConfigured>(Assert.IsType<DnsEnter>(loadedGuest.Enter).Next).Message);
             }
             finally
             {

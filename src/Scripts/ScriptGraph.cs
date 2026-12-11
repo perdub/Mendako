@@ -4,6 +4,12 @@ namespace Mendako.Scripts
 {
     public class ScriptGraph<T> where T : Script
     {
+        public Guid Id { get; set; } = Guid.NewGuid();
+
+        public string Name { get; set; } = string.Empty;
+
+        public string Hash { get; set; } = string.Empty;
+
         public T? Enter { get; set; }
 
         public List<ScriptInstance> Instances { get; set; } = new List<ScriptInstance>();
@@ -18,6 +24,16 @@ namespace Mendako.Scripts
             if (instances is not null)
             {
                 Instances = instances.ToList();
+            }
+        }
+
+        public ScriptGraph(string name, T? enter = null, IEnumerable<ScriptInstance>? instances = null, Guid? id = null)
+            : this(enter, instances)
+        {
+            Name = name;
+            if (id.HasValue)
+            {
+                Id = id.Value;
             }
         }
 

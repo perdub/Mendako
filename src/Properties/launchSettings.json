@@ -1,30 +1,21 @@
 {
   "profiles": {
-    "http": {
-      "commandName": "Project",
-      "launchBrowser": true,
-      "environmentVariables": {
-        "ASPNETCORE_ENVIRONMENT": "Development"
-      },
-      "dotnetRunMessages": true,
-      "applicationUrl": "http://localhost:5269"
-    },
     "https": {
       "commandName": "Project",
       "launchBrowser": true,
       "environmentVariables": {
-        "ASPNETCORE_ENVIRONMENT": "Development"
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "ASPNETCORE_HTTPS_PORT": "8081"
       },
       "dotnetRunMessages": true,
-      "applicationUrl": "https://localhost:7203;http://localhost:5269"
+      "applicationUrl": "https://localhost:8081"
     },
     "Container (Dockerfile)": {
       "commandName": "Docker",
       "launchBrowser": true,
       "launchUrl": "{Scheme}://{ServiceHost}:{ServicePort}",
       "environmentVariables": {
-        "ASPNETCORE_HTTPS_PORTS": "8081",
-        "ASPNETCORE_HTTP_PORTS": "8080"
+        "ASPNETCORE_HTTPS_PORTS": "8081"
       },
       "publishAllPorts": true,
       "useSSL": true
@@ -32,7 +23,7 @@
     "GHCR (latest-dev-debug)": {
       "commandName": "Executable",
       "executablePath": "docker",
-      "commandLineArgs": "run --rm --pull=always -p 8080:8080 -p 8081:8081 -p 53:53/udp -p 53:53/tcp ghcr.io/perdub/mendako:latest-dev-debug",
+      "commandLineArgs": "run --rm --pull=always -p 8081:8081 -p 53:53/udp -p 53:53/tcp ghcr.io/perdub/mendako:latest-dev-debug",
       "launchBrowser": true,
       "launchUrl": "https://localhost:8081"
     }

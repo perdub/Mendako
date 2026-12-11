@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Menu, RefreshCw } from 'lucide-react';
-import { api, type DbTable, type PipelineNode } from './api/client';
+import {
+  api,
+  type DbTable,
+  type PipelineGraphDetails,
+  type ScriptDescriptor,
+  type ServerSetting,
+} from './api/client';
 import { DatabaseTab } from './components/DatabaseTab';
 import { PipelineTab } from './components/PipelineTab';
 import { ScriptsTab } from './components/ScriptsTab';
+import { ServerSettingsTab } from './components/ServerSettingsTab';
 import { SettingsTab } from './components/SettingsTab';
 import { Sidebar, type TabId } from './components/Sidebar';
 import { loadSettings, saveSettings, type FrontendSettings } from './settings/storage';
@@ -13,6 +20,7 @@ const TAB_TITLE: Record<TabId, string> = {
   pipeline: 'Pipeline',
   scripts: 'Scripts',
   settings: 'Settings',
+  serverSettings: 'Server Settings',
   database: 'Database',
 };
 
@@ -23,8 +31,10 @@ export default function App() {
 
   const [settings, setSettings] = useState<FrontendSettings>(() => loadSettings());
   const [isDebug, setIsDebug] = useState(false);
-  const [pipeline, setPipeline] = useState<PipelineNode[]>([]);
+  const [pipelineGraph, setPipelineGraph] = useState<PipelineGraphDetails | null>(null);
   const [scripts, setScripts] = useState<string[]>([]);
+  const [scriptCatalog, setScriptCatalog] = useState<ScriptDescriptor[]>([]);
+  const [serverSettings, setServerSettings] = useState<ServerSetting[]>([]);
   const [dbTables, setDbTables] = useState<DbTable[]>([]);
   const [selectedTable, setSelectedTable] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -37,14 +47,19 @@ export default function App() {
   const fetchAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [pipelineData, scriptsData, debugInfo] = await Promise.all([
-        api.getPipeline(),
-        api.getScripts(),
-        api.getDebugInfo(),
-      ]);
+      const [pipelineData, scriptsData, catalogData, serverSettingsData, debugInfo] =
+        await Promise.all([
+          api.getPipeline(),
+          api.getScripts(),
+          api.getScriptCatalog(),
+          api.getServerSettings(),
+          api.getDebugInfo(),
+        ]);
 
-      setPipeline(pipelineData);
+      setPipelineGraph(pipelineData);
       setScripts(scriptsData);
+      setScriptCatalog(catalogData);
+      setServerSettings(serverSettingsData);
       setIsDebug(debugInfo.isDebug);
 
       if (debugInfo.isDebug) {
@@ -105,11 +120,22 @@ export default function App() {
 
         {activeTab === 'home' && <main className="flex-1 bg-[#1e1e1e]" />}
         {activeTab === 'pipeline' && (
-          <PipelineTab pipeline={pipeline} scripts={scripts} settings={settings} />
+          <PipelineTab
+            graph={pipelineGraph}
+            catalog={scriptCatalog}
+            settings={settings}
+            onApplied={(updated) => {
+              setPipelineGraph(updated);
+              void fetchAll();
+            }}
+          />
         )}
         {activeTab === 'scripts' && <ScriptsTab scripts={scripts} onCompiled={fetchAll} />}
         {activeTab === 'settings' && (
           <SettingsTab settings={settings} onChange={handleSettingsChange} />
+        )}
+        {activeTab === 'serverSettings' && (
+          <ServerSettingsTab settingsList={serverSettings} onChanged={fetchAll} />
         )}
         {activeTab === 'database' && isDebug && (
           <DatabaseTab

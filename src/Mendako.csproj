@@ -10,6 +10,7 @@
     <DockerfileFile>..\Dockerfile</DockerfileFile>
     <DockerfileFastModeStage>base</DockerfileFastModeStage>
     <DockerfileTag>ghcr.io/perdub/mendako:latest-dev-debug</DockerfileTag>
+    <DockerfileRunArguments>-v "$(MSBuildProjectDirectory)\..\data:/data"</DockerfileRunArguments>
 	  <PreserveCompilationContext>true</PreserveCompilationContext>
 	  <SatelliteResourceLanguages>none</SatelliteResourceLanguages>
   </PropertyGroup>

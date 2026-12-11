@@ -23,7 +23,24 @@ builder.Services.AddScoped<SettingsRepository>();
 
 builder.Services.AddDbContext<AppContext>();
 
+builder.Services.AddHostedServiceAsSingletone<CertificateService>();
 builder.Services.AddHostedServiceAsSingletone<DnsListenService>();
+
+builder.WebHost.ConfigureKestrel((context, serverOptions) =>
+{
+    var httpsPort = context.Configuration.GetValue<int?>("WebServer:HttpsPort")
+        ?? context.Configuration.GetValue<int?>("ASPNETCORE_HTTPS_PORT")
+        ?? 8081;
+
+    serverOptions.ListenAnyIP(httpsPort, listenOptions =>
+    {
+        listenOptions.UseHttps(httpsOptions =>
+        {
+            var certificateService = serverOptions.ApplicationServices.GetRequiredService<CertificateService>();
+            httpsOptions.ServerCertificateSelector = certificateService.SelectCertificate;
+        });
+    });
+});
 
 var app = builder.Build();
 
@@ -35,9 +52,8 @@ await using (var scope = app.Services.CreateAsyncScope())
     await db.Database.MigrateAsync().ConfigureAwait(false);
 }
 
+await app.Services.GetRequiredService<CertificateService>().LoadOrCreateCertificateAsync().ConfigureAwait(false);
 await app.Services.GetRequiredService<GraphManager<DnsScript>>().LoadFromDb().ConfigureAwait(false);
-
-app.UseHttpsRedirection();
 
 app.UseRouting();
 
