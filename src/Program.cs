@@ -28,6 +28,7 @@ builder.Services.AddScoped<SettingsRepository>();
 builder.Services.AddDbContext<AppContext>();
 
 builder.Services.AddHostedServiceAsSingletone<CertificateService>();
+builder.Services.AddHostedServiceAsSingletone<NetworkInterfaceMonitorService>();
 builder.Services.AddHostedServiceAsSingletone<DnsListenService>();
 
 builder.WebHost.ConfigureKestrel((context, serverOptions) =>

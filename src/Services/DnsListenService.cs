@@ -9,7 +9,7 @@ namespace Mendako.Services
     public class DnsListenService(GraphManager<DnsScript> graphManager, ILogger<DnsListenService> logger) : IHostedService
     {
         private DnsServer dnsServer;
-        public async Task StartAsync(CancellationToken cancellationToken)
+        public Task StartAsync(CancellationToken cancellationToken)
         {
             List<IServerTransport> transports = new List<IServerTransport>();
 
@@ -20,19 +20,43 @@ namespace Mendako.Services
             dnsServer = new DnsServer(transports.ToArray());
 
             dnsServer.QueryReceived += NewQuery;
-            dnsServer.Start();
+            try
+            {
+                dnsServer.Start();
+                logger.LogInformation("DNS server listening on {Endpoint} (UDP, TCP).", plainEndPoint);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to start DNS server on {Endpoint}.", plainEndPoint);
+                throw;
+            }
+
+            return Task.CompletedTask;
         }
 
         private async Task NewQuery(object sender, QueryReceivedEventArgs eventArgs)
         {
-            logger.LogDebug("New dns query!");
-            DnsContext dnsContext = new DnsContext(eventArgs);
-            var enter = graphManager.CurrentGraph.Enter;
-            if (enter is not null)
+            try
             {
-                await enter.Process(dnsContext).ConfigureAwait(false);
+                DnsContext dnsContext = new DnsContext(eventArgs);
+                var question = dnsContext.Request?.Questions.FirstOrDefault();
+                logger.LogInformation(
+                    "DNS query ({Protocol}) from {Remote}: {Question}",
+                    eventArgs.TransportProtocol,
+                    eventArgs.RemoteEndpoint,
+                    question?.Name.ToString() ?? "<none>");
+
+                var enter = graphManager.CurrentGraph.Enter;
+                if (enter is not null)
+                {
+                    await enter.Process(dnsContext).ConfigureAwait(false);
+                }
+                eventArgs.Response = dnsContext.Response;
             }
-            eventArgs.Response = dnsContext.Response;
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Error processing DNS query from {Remote}.", eventArgs.RemoteEndpoint);
+            }
         }
 
         public async Task<DnsMessageBase?> ProcessMessage(DnsMessageBase dnsMessage, IPEndPoint remoteClient)
