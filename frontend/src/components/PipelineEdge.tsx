@@ -1,70 +1,23 @@
 import {
   BaseEdge,
   EdgeLabelRenderer,
-  Position,
   getBezierPath,
   getSmoothStepPath,
   getStraightPath,
-  useInternalNode,
   type EdgeProps,
-  type InternalNode,
 } from '@xyflow/react';
 import { X } from 'lucide-react';
 import type { EdgeKind } from '../settings/storage';
 
 export interface PipelineEdgeData {
   edgeKind?: EdgeKind;
-  useFloatingSource?: boolean;
   linkLabel?: string;
   onDeleteEdge?: (edgeId: string) => void;
   [key: string]: unknown;
 }
 
-function getNodeIntersection(
-  intersectionNode: InternalNode,
-  targetNode: InternalNode,
-): { x: number; y: number } {
-  const w = (intersectionNode.measured?.width ?? 180) / 2;
-  const h = (intersectionNode.measured?.height ?? 44) / 2;
-  const tw = (targetNode.measured?.width ?? 180) / 2;
-  const th = (targetNode.measured?.height ?? 44) / 2;
-
-  const x2 = intersectionNode.internals.positionAbsolute.x + w;
-  const y2 = intersectionNode.internals.positionAbsolute.y + h;
-  const tx = targetNode.internals.positionAbsolute.x + tw;
-  const ty = targetNode.internals.positionAbsolute.y + th;
-
-  const xx1 = (tx - x2) / (2 * w) - (ty - y2) / (2 * h);
-  const yy1 = (tx - x2) / (2 * w) + (ty - y2) / (2 * h);
-  const a = 1 / (Math.abs(xx1) + Math.abs(yy1) || 1);
-  const xx3 = a * xx1;
-  const yy3 = a * yy1;
-
-  return {
-    x: w * (xx3 + yy3) + x2,
-    y: h * (-xx3 + yy3) + y2,
-  };
-}
-
-function getEdgePosition(node: InternalNode, point: { x: number; y: number }): Position {
-  const nx = Math.round(node.internals.positionAbsolute.x);
-  const ny = Math.round(node.internals.positionAbsolute.y);
-  const nw = node.measured?.width ?? 180;
-  const nh = node.measured?.height ?? 44;
-  const px = Math.round(point.x);
-  const py = Math.round(point.y);
-
-  if (px <= nx + 1) return Position.Left;
-  if (px >= nx + nw - 1) return Position.Right;
-  if (py <= ny + 1) return Position.Top;
-  if (py >= ny + nh - 1) return Position.Bottom;
-  return Position.Top;
-}
-
 export function PipelineEdge({
   id,
-  source,
-  target,
   sourceX,
   sourceY,
   targetX,
@@ -75,51 +28,28 @@ export function PipelineEdge({
   markerEnd,
   data,
 }: EdgeProps) {
-  const sourceNode = useInternalNode(source);
-  const targetNode = useInternalNode(target);
   const edgeData = data as PipelineEdgeData | undefined;
   const edgeKind = edgeData?.edgeKind ?? 'smoothstep';
 
-  let sx = sourceX;
-  let sy = sourceY;
-  let sPos = sourcePosition;
-  let tx = targetX;
-  let ty = targetY;
-  let tPos = targetPosition;
-
-  if (sourceNode && targetNode) {
-    const targetIntersection = getNodeIntersection(targetNode, sourceNode);
-    tx = targetIntersection.x;
-    ty = targetIntersection.y;
-    tPos = getEdgePosition(targetNode, targetIntersection);
-
-    if (edgeData?.useFloatingSource !== false) {
-      const sourceIntersection = getNodeIntersection(sourceNode, targetNode);
-      sx = sourceIntersection.x;
-      sy = sourceIntersection.y;
-      sPos = getEdgePosition(sourceNode, sourceIntersection);
-    }
-  }
-
   const [edgePath, labelX, labelY] =
     edgeKind === 'straight'
-      ? getStraightPath({ sourceX: sx, sourceY: sy, targetX: tx, targetY: ty })
+      ? getStraightPath({ sourceX, sourceY, targetX, targetY })
       : edgeKind === 'default'
         ? getBezierPath({
-            sourceX: sx,
-            sourceY: sy,
-            sourcePosition: sPos,
-            targetX: tx,
-            targetY: ty,
-            targetPosition: tPos,
+            sourceX,
+            sourceY,
+            sourcePosition,
+            targetX,
+            targetY,
+            targetPosition,
           })
         : getSmoothStepPath({
-            sourceX: sx,
-            sourceY: sy,
-            sourcePosition: sPos,
-            targetX: tx,
-            targetY: ty,
-            targetPosition: tPos,
+            sourceX,
+            sourceY,
+            sourcePosition,
+            targetX,
+            targetY,
+            targetPosition,
             borderRadius: edgeKind === 'step' ? 0 : 8,
           });
 

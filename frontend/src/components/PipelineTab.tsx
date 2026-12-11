@@ -24,7 +24,14 @@ import {
   type SavePipelineGraphPayload,
   type ScriptDescriptor,
 } from '../api/client';
-import type { FrontendSettings } from '../settings/storage';
+import {
+  loadNodeOrientations,
+  loadPipelineViewport,
+  saveNodeOrientation,
+  savePipelineViewport,
+  type FrontendSettings,
+  type NodeOrientation,
+} from '../settings/storage';
 import { PipelineEdge } from './PipelineEdge';
 import { PipelineInspector } from './PipelineInspector';
 import { PipelineNodeCard } from './PipelineNodeCard';
@@ -63,11 +70,6 @@ function clonePipelineNode(node: PipelineNode): PipelineNode {
   };
 }
 
-function normalizeHandleKey(handleId?: string | null): string {
-  if (!handleId) return 'Next';
-  return handleId.split('|')[0] || 'Next';
-}
-
 function getPointerClientPosition(event: MouseEvent | TouchEvent): { x: number; y: number } {
   if ('touches' in event && event.changedTouches.length > 0) {
     return {
@@ -88,6 +90,7 @@ interface PipelineCanvasProps {
 
 function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasProps) {
   const { screenToFlowPosition, fitView } = useReactFlow();
+  const [initialViewport] = useState(() => loadPipelineViewport());
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<Node>([]);
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<Edge>([]);
 
@@ -118,6 +121,8 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
         return;
       }
 
+      const savedOrientations = loadNodeOrientations();
+
       const nextNodes: Node[] = sourceGraph.nodes.map((node, index) => {
         const cloned = clonePipelineNode(node);
         const pos =
@@ -130,21 +135,23 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           type: 'pipelineNode',
           position: pos,
           deletable: !cloned.isEnter,
-          data: { node: cloned },
+          data: {
+            node: cloned,
+            orientation: savedOrientations[cloned.id] ?? 'horizontal',
+          },
         };
       });
 
       const nextEdges: Edge[] = [];
       for (const node of sourceGraph.nodes) {
-        const isSingleLink = node.links.length === 1;
+        const hasMultiLinks = node.links.length > 1;
         for (const link of node.links) {
           if (!link.targetId) continue;
           nextEdges.push({
             id: `${node.id}:${link.key}->${link.targetId}`,
             source: node.id,
-            sourceHandle: isSingleLink ? `${link.key}|right` : link.key,
+            sourceHandle: link.key,
             target: link.targetId,
-            targetHandle: 'target',
             type: 'pipeline',
             animated: settings.animatedEdges,
             markerEnd: {
@@ -155,8 +162,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
             },
             data: {
               edgeKind: settings.edgeType,
-              useFloatingSource: isSingleLink,
-              linkLabel: isSingleLink ? undefined : link.label,
+              linkLabel: hasMultiLinks ? link.label : undefined,
               onDeleteEdge: handleDeleteEdgeById,
             },
           });
@@ -205,11 +211,32 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const selectedPipelineNode = useMemo(() => {
+  const selectedNodeInfo = useMemo(() => {
     if (!selectedNodeId) return null;
     const rfNode = rfNodes.find((n) => n.id === selectedNodeId);
-    return (rfNode?.data?.node as PipelineNode | undefined) ?? null;
+    const node = rfNode?.data?.node as PipelineNode | undefined;
+    if (!node) return null;
+    const orientation =
+      (rfNode?.data?.orientation as NodeOrientation | undefined) ?? 'horizontal';
+    return { node, orientation };
   }, [rfNodes, selectedNodeId]);
+
+  const handleChangeNodeOrientation = useCallback(
+    (nodeId: string, orientation: NodeOrientation) => {
+      saveNodeOrientation(nodeId, orientation);
+      setRfNodes((nds) =>
+        nds.map((n) =>
+          n.id === nodeId
+            ? {
+                ...n,
+                data: { ...n.data, orientation },
+              }
+            : n,
+        ),
+      );
+    },
+    [setRfNodes],
+  );
 
   const handleUpdatePipelineNode = useCallback(
     (updatedNode: PipelineNode) => {
@@ -248,16 +275,14 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
     (source: string, sourceHandle: string, target: string): Edge => {
       const sourceRfNode = rfNodes.find((n) => n.id === source);
       const sourcePNode = sourceRfNode?.data?.node as PipelineNode | undefined;
-      const linkKey = normalizeHandleKey(sourceHandle);
-      const isSingleLink = (sourcePNode?.links.length ?? 1) <= 1;
-      const matchedLink = sourcePNode?.links.find((l) => l.key === linkKey);
+      const hasMultiLinks = (sourcePNode?.links.length ?? 0) > 1;
+      const matchedLink = sourcePNode?.links.find((l) => l.key === sourceHandle);
 
       return {
-        id: `${source}:${linkKey}->${target}`,
+        id: `${source}:${sourceHandle}->${target}`,
         source,
         sourceHandle,
         target,
-        targetHandle: 'target',
         type: 'pipeline',
         animated: settings.animatedEdges,
         markerEnd: {
@@ -268,8 +293,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
         },
         data: {
           edgeKind: settings.edgeType,
-          useFloatingSource: isSingleLink,
-          linkLabel: isSingleLink ? undefined : (matchedLink?.label ?? linkKey),
+          linkLabel: hasMultiLinks ? (matchedLink?.label ?? sourceHandle) : undefined,
           onDeleteEdge: handleDeleteEdgeById,
         },
       };
@@ -281,14 +305,9 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
     (connection: Connection) => {
       if (!connection.source || !connection.target) return;
       const sourceHandle = connection.sourceHandle ?? 'Next';
-      const linkKey = normalizeHandleKey(sourceHandle);
       setRfEdges((eds) => {
         const filtered = eds.filter(
-          (e) =>
-            !(
-              e.source === connection.source &&
-              normalizeHandleKey(e.sourceHandle) === linkKey
-            ),
+          (e) => !(e.source === connection.source && (e.sourceHandle ?? 'Next') === sourceHandle),
         );
         return [...filtered, createEdgeObject(connection.source, sourceHandle, connection.target)];
       });
@@ -381,17 +400,19 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       type: 'pipelineNode',
       position: { x: Math.round(menu.flowX), y: Math.round(menu.flowY) },
       deletable: true,
-      data: { node: newPipelineNode },
+      data: {
+        node: newPipelineNode,
+        orientation: 'horizontal',
+      },
     };
 
     setRfNodes((nds) => [...nds, newRfNode]);
 
     if (menu.pendingConnection) {
       const { source, sourceHandle } = menu.pendingConnection;
-      const linkKey = normalizeHandleKey(sourceHandle);
       setRfEdges((eds) => {
         const filtered = eds.filter(
-          (e) => !(e.source === source && normalizeHandleKey(e.sourceHandle) === linkKey),
+          (e) => !(e.source === source && (e.sourceHandle ?? 'Next') === sourceHandle),
         );
         return [...filtered, createEdgeObject(source, sourceHandle, newId)];
       });
@@ -422,7 +443,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           const links: Record<string, string | null> = {};
           for (const link of pNode.links) {
             const matchingEdge = rfEdges.find(
-              (e) => e.source === rfNode.id && normalizeHandleKey(e.sourceHandle) === link.key,
+              (e) => e.source === rfNode.id && (e.sourceHandle ?? 'Next') === link.key,
             );
             links[link.key] = matchingEdge?.target ?? null;
           }
@@ -507,7 +528,9 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
             }
             setDirty(true);
           }}
-          fitView
+          onMoveEnd={(_, viewport) => savePipelineViewport(viewport)}
+          defaultViewport={initialViewport ?? undefined}
+          fitView={!initialViewport}
         >
           <Background color="#2b2b2b" gap={20} />
           <Controls />
@@ -551,7 +574,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
                 disabled={applying}
                 className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
                   dirty
-                    ? 'bg-white text-black hover:bg-zinc-200'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]'
                     : 'border border-[#3c3c3c] bg-[#181818] text-white hover:border-white'
                 }`}
               >
@@ -652,9 +675,13 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
         )}
       </div>
 
-      {selectedPipelineNode && (
+      {selectedNodeInfo && (
         <PipelineInspector
-          node={selectedPipelineNode}
+          node={selectedNodeInfo.node}
+          orientation={selectedNodeInfo.orientation}
+          onChangeOrientation={(mode) =>
+            handleChangeNodeOrientation(selectedNodeInfo.node.id, mode)
+          }
           onClose={() => setSelectedNodeId(null)}
           onUpdateNode={handleUpdatePipelineNode}
           onDeleteNode={handleDeleteNodeById}

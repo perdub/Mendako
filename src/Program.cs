@@ -11,6 +11,10 @@ using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
+var inMemoryLogStore = new InMemoryLogStore();
+builder.Services.AddSingleton(inMemoryLogStore);
+builder.Logging.AddProvider(new InMemoryLoggerProvider(inMemoryLogStore));
+
 builder.Configuration.AddEnvironmentVariables();
 builder.Configuration.AddCommandLine(args);
 

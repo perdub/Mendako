@@ -115,7 +115,7 @@ export function ScriptsTab({ scripts, onCompiled }: ScriptsTabProps) {
             type="button"
             onClick={() => void handleCompile()}
             disabled={compiling}
-            className="inline-flex items-center gap-1.5 rounded bg-white px-3 py-1 text-xs font-semibold text-black transition hover:bg-zinc-200 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
           >
             <Play className="h-3 w-3" />
             {compiling ? 'Compiling...' : 'Compile & Load'}

@@ -9,6 +9,7 @@ import {
   Layers,
   PanelLeftClose,
   PanelLeftOpen,
+  ScrollText,
   Server,
   Settings,
 } from 'lucide-react';
@@ -32,7 +33,9 @@ export function Sidebar({
 
   const linkClass = ({ isActive }: { isActive: boolean }) =>
     `flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
-      isActive ? 'bg-white text-black' : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
+      isActive
+        ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+        : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
     }`;
 
   return (
@@ -52,7 +55,7 @@ export function Sidebar({
         <div className="flex h-12 items-center justify-between border-b border-[#2b2b2b] px-3">
           {sidebarOpen && (
             <div className="flex items-center gap-2.5">
-              <div className="flex h-6 w-6 items-center justify-center rounded bg-white text-black">
+              <div className="flex h-6 w-6 items-center justify-center rounded bg-[var(--accent)] text-[var(--accent-fg)]">
                 <Server className="h-3.5 w-3.5" />
               </div>
               <span className="text-sm font-semibold text-white">Mendako</span>
@@ -121,7 +124,16 @@ export function Sidebar({
 
           <div className="pt-2">
             <div className="my-2 border-t border-[#2b2b2b]" />
-            <NavLink to="/settings" onClick={onCloseMobileMenu} className={linkClass}>
+            <NavLink to="/logs" onClick={onCloseMobileMenu} className={linkClass}>
+              <ScrollText className="h-4 w-4 shrink-0" />
+              {sidebarOpen && <span>Logs</span>}
+            </NavLink>
+
+            <NavLink
+              to="/settings"
+              onClick={onCloseMobileMenu}
+              className={({ isActive }) => `mt-1 ${linkClass({ isActive })}`}
+            >
               <Settings className="h-4 w-4 shrink-0" />
               {sidebarOpen && <span>Settings</span>}
             </NavLink>

@@ -6,7 +6,7 @@ using System.Net;
 
 namespace Mendako.Services
 {
-    public class DnsListenService(GraphManager<DnsScript> graphManager) : IHostedService
+    public class DnsListenService(GraphManager<DnsScript> graphManager, ILogger<DnsListenService> logger) : IHostedService
     {
         private DnsServer dnsServer;
         public async Task StartAsync(CancellationToken cancellationToken)
@@ -25,6 +25,7 @@ namespace Mendako.Services
 
         private async Task NewQuery(object sender, QueryReceivedEventArgs eventArgs)
         {
+            logger.LogDebug("New dns query!");
             DnsContext dnsContext = new DnsContext(eventArgs);
             var enter = graphManager.CurrentGraph.Enter;
             if (enter is not null)

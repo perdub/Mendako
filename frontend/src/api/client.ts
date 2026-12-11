@@ -92,6 +92,23 @@ export interface ServiceStatus {
   utcTime: string;
 }
 
+export interface LogEntry {
+  id: number;
+  timestampUtc: string;
+  level: string;
+  category: string;
+  eventId: number;
+  message: string;
+  exception?: string | null;
+}
+
+export interface LogsResponse {
+  capacity: number;
+  totalCount: number;
+  latestId: number;
+  entries: LogEntry[];
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
   if (!response.ok) {
@@ -132,6 +149,26 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ value }),
     }),
+  getLogs: (params?: {
+    limit?: number;
+    level?: string;
+    search?: string;
+    afterId?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params?.level) qs.set('level', params.level);
+    if (params?.search) qs.set('search', params.search);
+    if (params?.afterId !== undefined) qs.set('afterId', String(params.afterId));
+    const query = qs.toString();
+    return requestJson<LogsResponse>(`/api/logs${query ? `?${query}` : ''}`);
+  },
+  clearLogs: async (): Promise<void> => {
+    const response = await fetch('/api/logs/clear', { method: 'POST' });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on /api/logs/clear`);
+    }
+  },
   compileScript: async (code: string): Promise<CompileResult> => {
     const response = await fetch('/api/scripts/compile', {
       method: 'POST',

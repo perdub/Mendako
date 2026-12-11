@@ -7,20 +7,26 @@ import {
   type PipelineGraphDetails,
   type ScriptDescriptor,
   type ServerSetting,
-  type ServiceStatus,
 } from './api/client';
 import { Sidebar } from './components/Sidebar';
 import { DatabasePage } from './pages/DatabasePage';
 import { DnsPipelinePage } from './pages/DnsPipelinePage';
+import { LogsPage } from './pages/LogsPage';
 import { MainPage } from './pages/MainPage';
 import { ScriptsPage } from './pages/ScriptsPage';
 import { SettingsPage } from './pages/SettingsPage';
-import { loadSettings, saveSettings, type FrontendSettings } from './settings/storage';
+import {
+  applyAccentTheme,
+  loadSettings,
+  saveSettings,
+  type FrontendSettings,
+} from './settings/storage';
 
 const ROUTE_TITLES: Record<string, string> = {
   '/main': 'Main',
   '/dnspipeline': 'DNS Pipeline',
   '/scripts': 'Scripts',
+  '/logs': 'Logs',
   '/settings': 'Settings',
   '/database': 'Database',
 };
@@ -32,7 +38,6 @@ export default function App() {
 
   const [settings, setSettings] = useState<FrontendSettings>(() => loadSettings());
   const [isDebug, setIsDebug] = useState(false);
-  const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [pipelineGraph, setPipelineGraph] = useState<PipelineGraphDetails | null>(null);
   const [scripts, setScripts] = useState<string[]>([]);
   const [scriptCatalog, setScriptCatalog] = useState<ScriptDescriptor[]>([]);
@@ -41,23 +46,26 @@ export default function App() {
   const [selectedTable, setSelectedTable] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  useEffect(() => {
+    applyAccentTheme(settings.accentTheme);
+  }, [settings.accentTheme]);
+
   const handleSettingsChange = (next: FrontendSettings) => {
     setSettings(next);
     saveSettings(next);
+    applyAccentTheme(next.accentTheme);
   };
 
   const fetchAll = useCallback(async () => {
     setLoading(true);
     try {
       const [
-        statusData,
         pipelineData,
         scriptsData,
         catalogData,
         serverSettingsData,
         debugInfo,
       ] = await Promise.all([
-        api.getStatus(),
         api.getPipeline(),
         api.getScripts(),
         api.getScriptCatalog(),
@@ -65,7 +73,6 @@ export default function App() {
         api.getDebugInfo(),
       ]);
 
-      setStatus(statusData);
       setPipelineGraph(pipelineData);
       setScripts(scriptsData);
       setScriptCatalog(catalogData);
@@ -121,7 +128,7 @@ export default function App() {
             type="button"
             onClick={() => void fetchAll()}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1 text-xs font-medium text-white transition hover:border-white disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1 text-xs font-medium text-white transition hover:border-[var(--accent)] disabled:opacity-50"
           >
             <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
             Refresh
@@ -130,7 +137,7 @@ export default function App() {
 
         <Routes>
           <Route path="/" element={<Navigate to="/main" replace />} />
-          <Route path="/main" element={<MainPage status={status} />} />
+          <Route path="/main" element={<MainPage />} />
           <Route
             path="/dnspipeline"
             element={
@@ -149,6 +156,7 @@ export default function App() {
             path="/scripts"
             element={<ScriptsPage scripts={scripts} onCompiled={fetchAll} />}
           />
+          <Route path="/logs" element={<LogsPage />} />
           <Route
             path="/settings"
             element={

@@ -1,38 +1,42 @@
+import { useEffect } from 'react';
 import {
   Handle,
   Position,
-  useConnection,
+  useUpdateNodeInternals,
   type NodeProps,
 } from '@xyflow/react';
 import type { PipelineNode } from '../api/client';
+import type { NodeOrientation } from '../settings/storage';
 
 export interface PipelineNodeCardData {
   node: PipelineNode;
+  orientation?: NodeOrientation;
   [key: string]: unknown;
 }
 
 export function PipelineNodeCard({ id, data, selected }: NodeProps) {
-  const { node } = data as PipelineNodeCardData;
+  const { node, orientation = 'horizontal' } = data as PipelineNodeCardData;
+  const updateNodeInternals = useUpdateNodeInternals();
+
   const shortName = node.scriptFullName.split('.').pop() ?? node.scriptFullName;
   const visibleName = node.graphObject.visibleName?.trim();
   const title = visibleName || shortName;
   const accentColor = node.graphObject.color;
+  const isVertical = orientation === 'vertical';
+  const hasMultiLinks = node.links.length > 1;
 
-  const isTargetable = useConnection(
-    (c) => c.inProgress && !node.isEnter && c.fromNode?.id !== id,
-  );
-
-  const singleLink = node.links.length === 1 ? node.links[0] : null;
-  const multiLinks = node.links.length > 1 ? node.links : [];
+  useEffect(() => {
+    updateNodeInternals(id);
+  }, [id, orientation, node.links.length, updateNodeInternals]);
 
   return (
     <div
       style={{
         borderColor: selected ? '#ffffff' : (accentColor ?? '#3c3c3c'),
       }}
-      className={`group relative min-w-[180px] max-w-[260px] rounded-md border bg-[#181818] text-xs text-white shadow-lg transition ${
+      className={`relative min-w-[170px] max-w-[260px] rounded-md border bg-[#181818] text-xs text-white shadow-lg transition ${
         selected ? 'ring-1 ring-white' : ''
-      } ${isTargetable ? 'ring-1 ring-white/50' : ''}`}
+      }`}
     >
       {accentColor && (
         <div
@@ -41,25 +45,11 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
         />
       )}
 
-      {/* Full-node drop target active while dragging a wire from another node */}
       {!node.isEnter && (
         <Handle
           type="target"
-          id="target"
-          position={Position.Left}
-          style={{
-            position: 'absolute',
-            inset: 0,
-            width: '100%',
-            height: '100%',
-            transform: 'none',
-            borderRadius: '6px',
-            border: 'none',
-            background: 'transparent',
-            opacity: 0,
-            pointerEvents: isTargetable ? 'all' : 'none',
-            zIndex: 10,
-          }}
+          position={isVertical ? Position.Top : Position.Left}
+          className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white"
         />
       )}
 
@@ -70,59 +60,55 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
         )}
       </div>
 
-      {/* Single-link nodes: allow dragging outgoing connection from any side */}
-      {singleLink && (
-        <>
-          <Handle
-            type="source"
-            id={`${singleLink.key}|top`}
-            position={Position.Top}
-            isConnectableEnd={false}
-            className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white !opacity-0 transition-opacity group-hover:!opacity-100"
-          />
-          <Handle
-            type="source"
-            id={`${singleLink.key}|right`}
-            position={Position.Right}
-            isConnectableEnd={false}
-            className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white !opacity-0 transition-opacity group-hover:!opacity-100"
-          />
-          <Handle
-            type="source"
-            id={`${singleLink.key}|bottom`}
-            position={Position.Bottom}
-            isConnectableEnd={false}
-            className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white !opacity-0 transition-opacity group-hover:!opacity-100"
-          />
-          <Handle
-            type="source"
-            id={`${singleLink.key}|left`}
-            position={Position.Left}
-            isConnectableEnd={false}
-            className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white !opacity-0 transition-opacity group-hover:!opacity-100"
-          />
-        </>
-      )}
-
-      {/* Multi-link nodes: expose distinct labeled output ports */}
-      {multiLinks.length > 0 && (
-        <div className="divide-y divide-[#252526] border-t border-[#2b2b2b]">
-          {multiLinks.map((link) => (
-            <div
-              key={link.key}
-              className="relative flex items-center justify-end px-3 py-1.5 text-[11px] text-zinc-300"
-            >
-              <span className="mr-1.5 truncate">{link.label}</span>
-              <Handle
-                type="source"
-                id={link.key}
-                position={Position.Right}
-                isConnectableEnd={false}
-                className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white"
-              />
-            </div>
-          ))}
-        </div>
+      {isVertical ? (
+        node.links.length > 0 && (
+          <div className="flex items-center justify-around border-t border-[#2b2b2b] px-2 py-1.5">
+            {node.links.map((link) => (
+              <div
+                key={link.key}
+                className="relative flex flex-col items-center px-2"
+              >
+                {hasMultiLinks && (
+                  <span className="mb-1 text-[10px] text-zinc-400">{link.label}</span>
+                )}
+                <Handle
+                  type="source"
+                  id={link.key}
+                  position={Position.Bottom}
+                  isConnectableEnd={false}
+                  style={{ position: 'relative', left: 'auto', bottom: 'auto', transform: 'none' }}
+                  className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white"
+                />
+              </div>
+            ))}
+          </div>
+        )
+      ) : (
+        node.links.length > 0 && (
+          <div className={hasMultiLinks ? 'divide-y divide-[#252526] border-t border-[#2b2b2b]' : ''}>
+            {node.links.map((link) => (
+              <div
+                key={link.key}
+                className={
+                  hasMultiLinks
+                    ? 'relative flex items-center justify-end px-3 py-1.5 text-[11px] text-zinc-300'
+                    : 'static'
+                }
+              >
+                {hasMultiLinks && (
+                  <span className="mr-1.5 truncate">{link.label}</span>
+                )}
+                <Handle
+                  type="source"
+                  id={link.key}
+                  position={Position.Right}
+                  isConnectableEnd={false}
+                  className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white"
+                />
+              </div>
+            ))}
+          </div>
+        )
       )}
     </div>
   );

@@ -118,7 +118,12 @@ jobs:
           ${{ steps.meta_debug.outputs.tags }}</pre>
           Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
-          curl -fsS -X POST "${BASE_URL}/bot${TG_BOT_TOKEN}/sendMessage" \
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${BASE_URL}/bot${TG_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${TG_CHAT_ID}" \
             --data-urlencode "parse_mode=HTML" \
-            --data-urlencode "text=${TEXT}"
+            --data-urlencode "text=${TEXT}") || true
+
+          echo "Telegram API HTTP status: ${HTTP_CODE:-000}"
+          if [ "${HTTP_CODE:-0}" -lt 200 ] || [ "${HTTP_CODE:-0}" -ge 300 ]; then
+            exit 1
+          fi

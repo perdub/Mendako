@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+:root {
+  --accent: #68b67b;
+  --accent-hover: #7bc48d;
+  --accent-fg: #0f1711;
+}
+
 @layer base {
   body {
     font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;

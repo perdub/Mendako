@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import type { NodeProperty, PipelineNode } from '../api/client';
+import type { NodeOrientation } from '../settings/storage';
 import { ColorWheelPicker } from './ColorWheelPicker';
 
 interface ArrayPropertyEditorProps {
@@ -136,6 +137,8 @@ function ArrayPropertyEditor({ prop, onChange }: ArrayPropertyEditorProps) {
 
 interface PipelineInspectorProps {
   node: PipelineNode;
+  orientation: NodeOrientation;
+  onChangeOrientation: (orientation: NodeOrientation) => void;
   onClose: () => void;
   onUpdateNode: (updated: PipelineNode) => void;
   onDeleteNode: (nodeId: string) => void;
@@ -143,6 +146,8 @@ interface PipelineInspectorProps {
 
 export function PipelineInspector({
   node,
+  orientation,
+  onChangeOrientation,
   onClose,
   onUpdateNode,
   onDeleteNode,
@@ -200,6 +205,31 @@ export function PipelineInspector({
             placeholder={shortName}
             className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-white focus:outline-none"
           />
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-medium text-zinc-300">
+            Layout
+          </label>
+          <div className="mt-1 grid grid-cols-2 gap-1.5">
+            {(['horizontal', 'vertical'] as const).map((mode) => {
+              const active = orientation === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => onChangeOrientation(mode)}
+                  className={`rounded border px-2.5 py-1.5 text-xs font-medium capitalize transition ${
+                    active
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-300 hover:border-zinc-500'
+                  }`}
+                >
+                  {mode}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div>
@@ -275,7 +305,7 @@ export function PipelineInspector({
                         onClick={() => updatePropertyValue(prop.key, !boolVal)}
                         className={`shrink-0 rounded border px-2.5 py-1 text-xs font-medium transition ${
                           boolVal
-                            ? 'border-white bg-white text-black'
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
                             : 'border-[#3c3c3c] bg-[#181818] text-zinc-400'
                         } disabled:opacity-50`}
                       >

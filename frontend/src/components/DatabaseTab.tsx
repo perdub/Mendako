@@ -23,7 +23,7 @@ export function DatabaseTab({ tables, selectedTable, onSelectTable }: DatabaseTa
               onClick={() => onSelectTable(t.name)}
               className={`flex w-full items-center justify-between rounded px-2.5 py-1.5 text-left text-xs transition ${
                 selectedTable === t.name
-                  ? 'bg-white font-medium text-black'
+                  ? 'bg-[var(--accent)] font-medium text-[var(--accent-fg)]'
                   : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
               }`}
             >
