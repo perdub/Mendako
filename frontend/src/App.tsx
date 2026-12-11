@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Menu, RefreshCw } from 'lucide-react';
 import {
   api,
@@ -6,31 +7,32 @@ import {
   type PipelineGraphDetails,
   type ScriptDescriptor,
   type ServerSetting,
+  type ServiceStatus,
 } from './api/client';
-import { DatabaseTab } from './components/DatabaseTab';
-import { PipelineTab } from './components/PipelineTab';
-import { ScriptsTab } from './components/ScriptsTab';
-import { ServerSettingsTab } from './components/ServerSettingsTab';
-import { SettingsTab } from './components/SettingsTab';
-import { Sidebar, type TabId } from './components/Sidebar';
+import { Sidebar } from './components/Sidebar';
+import { DatabasePage } from './pages/DatabasePage';
+import { DnsPipelinePage } from './pages/DnsPipelinePage';
+import { MainPage } from './pages/MainPage';
+import { ScriptsPage } from './pages/ScriptsPage';
+import { SettingsPage } from './pages/SettingsPage';
 import { loadSettings, saveSettings, type FrontendSettings } from './settings/storage';
 
-const TAB_TITLE: Record<TabId, string> = {
-  home: 'Home',
-  pipeline: 'Pipeline',
-  scripts: 'Scripts',
-  settings: 'Settings',
-  serverSettings: 'Server Settings',
-  database: 'Database',
+const ROUTE_TITLES: Record<string, string> = {
+  '/main': 'Main',
+  '/dnspipeline': 'DNS Pipeline',
+  '/scripts': 'Scripts',
+  '/settings': 'Settings',
+  '/database': 'Database',
 };
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<TabId>('home');
+  const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [settings, setSettings] = useState<FrontendSettings>(() => loadSettings());
   const [isDebug, setIsDebug] = useState(false);
+  const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [pipelineGraph, setPipelineGraph] = useState<PipelineGraphDetails | null>(null);
   const [scripts, setScripts] = useState<string[]>([]);
   const [scriptCatalog, setScriptCatalog] = useState<ScriptDescriptor[]>([]);
@@ -47,15 +49,23 @@ export default function App() {
   const fetchAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [pipelineData, scriptsData, catalogData, serverSettingsData, debugInfo] =
-        await Promise.all([
-          api.getPipeline(),
-          api.getScripts(),
-          api.getScriptCatalog(),
-          api.getServerSettings(),
-          api.getDebugInfo(),
-        ]);
+      const [
+        statusData,
+        pipelineData,
+        scriptsData,
+        catalogData,
+        serverSettingsData,
+        debugInfo,
+      ] = await Promise.all([
+        api.getStatus(),
+        api.getPipeline(),
+        api.getScripts(),
+        api.getScriptCatalog(),
+        api.getServerSettings(),
+        api.getDebugInfo(),
+      ]);
 
+      setStatus(statusData);
       setPipelineGraph(pipelineData);
       setScripts(scriptsData);
       setScriptCatalog(catalogData);
@@ -82,11 +92,11 @@ export default function App() {
     void fetchAll();
   }, [fetchAll]);
 
+  const pageTitle = ROUTE_TITLES[location.pathname] ?? 'Mendako';
+
   return (
     <div className="flex h-screen overflow-hidden bg-[#1e1e1e] text-[#cccccc]">
       <Sidebar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
         sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         mobileMenuOpen={mobileMenuOpen}
@@ -104,7 +114,7 @@ export default function App() {
             >
               <Menu className="h-4 w-4" />
             </button>
-            <h1 className="text-sm font-medium text-white">{TAB_TITLE[activeTab]}</h1>
+            <h1 className="text-sm font-medium text-white">{pageTitle}</h1>
           </div>
 
           <button
@@ -118,32 +128,52 @@ export default function App() {
           </button>
         </header>
 
-        {activeTab === 'home' && <main className="flex-1 bg-[#1e1e1e]" />}
-        {activeTab === 'pipeline' && (
-          <PipelineTab
-            graph={pipelineGraph}
-            catalog={scriptCatalog}
-            settings={settings}
-            onApplied={(updated) => {
-              setPipelineGraph(updated);
-              void fetchAll();
-            }}
+        <Routes>
+          <Route path="/" element={<Navigate to="/main" replace />} />
+          <Route path="/main" element={<MainPage status={status} />} />
+          <Route
+            path="/dnspipeline"
+            element={
+              <DnsPipelinePage
+                graph={pipelineGraph}
+                catalog={scriptCatalog}
+                settings={settings}
+                onApplied={(updated) => {
+                  setPipelineGraph(updated);
+                  void fetchAll();
+                }}
+              />
+            }
           />
-        )}
-        {activeTab === 'scripts' && <ScriptsTab scripts={scripts} onCompiled={fetchAll} />}
-        {activeTab === 'settings' && (
-          <SettingsTab settings={settings} onChange={handleSettingsChange} />
-        )}
-        {activeTab === 'serverSettings' && (
-          <ServerSettingsTab settingsList={serverSettings} onChanged={fetchAll} />
-        )}
-        {activeTab === 'database' && isDebug && (
-          <DatabaseTab
-            tables={dbTables}
-            selectedTable={selectedTable}
-            onSelectTable={setSelectedTable}
+          <Route
+            path="/scripts"
+            element={<ScriptsPage scripts={scripts} onCompiled={fetchAll} />}
           />
-        )}
+          <Route
+            path="/settings"
+            element={
+              <SettingsPage
+                visualSettings={settings}
+                onChangeVisual={handleSettingsChange}
+                serverSettings={serverSettings}
+                onServerSettingsChanged={fetchAll}
+              />
+            }
+          />
+          {isDebug && (
+            <Route
+              path="/database"
+              element={
+                <DatabasePage
+                  tables={dbTables}
+                  selectedTable={selectedTable}
+                  onSelectTable={setSelectedTable}
+                />
+              }
+            />
+          )}
+          <Route path="*" element={<Navigate to="/main" replace />} />
+        </Routes>
       </div>
     </div>
   );

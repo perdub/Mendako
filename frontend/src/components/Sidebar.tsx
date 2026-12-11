@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { NavLink } from 'react-router-dom';
 import {
   ChevronDown,
   ChevronRight,
@@ -10,14 +11,9 @@ import {
   PanelLeftOpen,
   Server,
   Settings,
-  SlidersHorizontal,
 } from 'lucide-react';
 
-export type TabId = 'home' | 'pipeline' | 'scripts' | 'settings' | 'serverSettings' | 'database';
-
 interface SidebarProps {
-  activeTab: TabId;
-  onSelectTab: (tab: TabId) => void;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   mobileMenuOpen: boolean;
@@ -26,8 +22,6 @@ interface SidebarProps {
 }
 
 export function Sidebar({
-  activeTab,
-  onSelectTab,
   sidebarOpen,
   onToggleSidebar,
   mobileMenuOpen,
@@ -36,10 +30,10 @@ export function Sidebar({
 }: SidebarProps) {
   const [dnsGroupOpen, setDnsGroupOpen] = useState(true);
 
-  const handleSelect = (tab: TabId) => {
-    onSelectTab(tab);
-    onCloseMobileMenu();
-  };
+  const linkClass = ({ isActive }: { isActive: boolean }) =>
+    `flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
+      isActive ? 'bg-white text-black' : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
+    }`;
 
   return (
     <>
@@ -79,18 +73,10 @@ export function Sidebar({
         </div>
 
         <nav className="flex-1 space-y-1 overflow-y-auto p-2">
-          <button
-            type="button"
-            onClick={() => handleSelect('home')}
-            className={`flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
-              activeTab === 'home'
-                ? 'bg-white text-black'
-                : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
-            }`}
-          >
+          <NavLink to="/main" onClick={onCloseMobileMenu} className={linkClass}>
             <Home className="h-4 w-4 shrink-0" />
-            {sidebarOpen && <span>Home</span>}
-          </button>
+            {sidebarOpen && <span>Main</span>}
+          </NavLink>
 
           <div className="pt-2">
             {sidebarOpen ? (
@@ -112,76 +98,43 @@ export function Sidebar({
 
             {(dnsGroupOpen || !sidebarOpen) && (
               <div className="mt-0.5 space-y-1">
-                <button
-                  type="button"
-                  onClick={() => handleSelect('pipeline')}
-                  className={`flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
-                    activeTab === 'pipeline'
-                      ? 'bg-white text-black'
-                      : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
-                  }`}
+                <NavLink
+                  to="/dnspipeline"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
                 >
                   <Layers className="h-4 w-4 shrink-0" />
-                  {sidebarOpen && <span>Pipeline</span>}
-                </button>
+                  {sidebarOpen && <span>DNS Pipeline</span>}
+                </NavLink>
 
-                <button
-                  type="button"
-                  onClick={() => handleSelect('scripts')}
-                  className={`flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
-                    activeTab === 'scripts'
-                      ? 'bg-white text-black'
-                      : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
-                  }`}
+                <NavLink
+                  to="/scripts"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
                 >
                   <Code2 className="h-4 w-4 shrink-0" />
                   {sidebarOpen && <span>Scripts</span>}
-                </button>
+                </NavLink>
               </div>
             )}
           </div>
 
           <div className="pt-2">
             <div className="my-2 border-t border-[#2b2b2b]" />
-            <button
-              type="button"
-              onClick={() => handleSelect('settings')}
-              className={`flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
-                activeTab === 'settings'
-                  ? 'bg-white text-black'
-                  : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
-              }`}
-            >
+            <NavLink to="/settings" onClick={onCloseMobileMenu} className={linkClass}>
               <Settings className="h-4 w-4 shrink-0" />
               {sidebarOpen && <span>Settings</span>}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleSelect('serverSettings')}
-              className={`mt-1 flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
-                activeTab === 'serverSettings'
-                  ? 'bg-white text-black'
-                  : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
-              }`}
-            >
-              <SlidersHorizontal className="h-4 w-4 shrink-0" />
-              {sidebarOpen && <span>Server Settings</span>}
-            </button>
+            </NavLink>
 
             {isDebug && (
-              <button
-                type="button"
-                onClick={() => handleSelect('database')}
-                className={`mt-1 flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
-                  activeTab === 'database'
-                    ? 'bg-white text-black'
-                    : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
-                }`}
+              <NavLink
+                to="/database"
+                onClick={onCloseMobileMenu}
+                className={({ isActive }) => `mt-1 ${linkClass({ isActive })}`}
               >
                 <Database className="h-4 w-4 shrink-0" />
                 {sidebarOpen && <span>Database</span>}
-              </button>
+              </NavLink>
             )}
           </div>
         </nav>

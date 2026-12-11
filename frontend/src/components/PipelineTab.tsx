@@ -63,6 +63,11 @@ function clonePipelineNode(node: PipelineNode): PipelineNode {
   };
 }
 
+function normalizeHandleKey(handleId?: string | null): string {
+  if (!handleId) return 'Next';
+  return handleId.split('|')[0] || 'Next';
+}
+
 function getPointerClientPosition(event: MouseEvent | TouchEvent): { x: number; y: number } {
   if ('touches' in event && event.changedTouches.length > 0) {
     return {
@@ -131,13 +136,15 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
 
       const nextEdges: Edge[] = [];
       for (const node of sourceGraph.nodes) {
+        const isSingleLink = node.links.length === 1;
         for (const link of node.links) {
           if (!link.targetId) continue;
           nextEdges.push({
             id: `${node.id}:${link.key}->${link.targetId}`,
             source: node.id,
-            sourceHandle: link.key,
+            sourceHandle: isSingleLink ? `${link.key}|right` : link.key,
             target: link.targetId,
+            targetHandle: 'target',
             type: 'pipeline',
             animated: settings.animatedEdges,
             markerEnd: {
@@ -148,6 +155,8 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
             },
             data: {
               edgeKind: settings.edgeType,
+              useFloatingSource: isSingleLink,
+              linkLabel: isSingleLink ? undefined : link.label,
               onDeleteEdge: handleDeleteEdgeById,
             },
           });
@@ -236,34 +245,50 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
   );
 
   const createEdgeObject = useCallback(
-    (source: string, sourceHandle: string, target: string): Edge => ({
-      id: `${source}:${sourceHandle}->${target}`,
-      source,
-      sourceHandle,
-      target,
-      type: 'pipeline',
-      animated: settings.animatedEdges,
-      markerEnd: {
-        type: MarkerType.ArrowClosed,
-        color: '#ffffff',
-        width: 18,
-        height: 18,
-      },
-      data: {
-        edgeKind: settings.edgeType,
-        onDeleteEdge: handleDeleteEdgeById,
-      },
-    }),
-    [handleDeleteEdgeById, settings.animatedEdges, settings.edgeType],
+    (source: string, sourceHandle: string, target: string): Edge => {
+      const sourceRfNode = rfNodes.find((n) => n.id === source);
+      const sourcePNode = sourceRfNode?.data?.node as PipelineNode | undefined;
+      const linkKey = normalizeHandleKey(sourceHandle);
+      const isSingleLink = (sourcePNode?.links.length ?? 1) <= 1;
+      const matchedLink = sourcePNode?.links.find((l) => l.key === linkKey);
+
+      return {
+        id: `${source}:${linkKey}->${target}`,
+        source,
+        sourceHandle,
+        target,
+        targetHandle: 'target',
+        type: 'pipeline',
+        animated: settings.animatedEdges,
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: '#ffffff',
+          width: 18,
+          height: 18,
+        },
+        data: {
+          edgeKind: settings.edgeType,
+          useFloatingSource: isSingleLink,
+          linkLabel: isSingleLink ? undefined : (matchedLink?.label ?? linkKey),
+          onDeleteEdge: handleDeleteEdgeById,
+        },
+      };
+    },
+    [handleDeleteEdgeById, rfNodes, settings.animatedEdges, settings.edgeType],
   );
 
   const handleConnect = useCallback(
     (connection: Connection) => {
       if (!connection.source || !connection.target) return;
       const sourceHandle = connection.sourceHandle ?? 'Next';
+      const linkKey = normalizeHandleKey(sourceHandle);
       setRfEdges((eds) => {
         const filtered = eds.filter(
-          (e) => !(e.source === connection.source && (e.sourceHandle ?? 'Next') === sourceHandle),
+          (e) =>
+            !(
+              e.source === connection.source &&
+              normalizeHandleKey(e.sourceHandle) === linkKey
+            ),
         );
         return [...filtered, createEdgeObject(connection.source, sourceHandle, connection.target)];
       });
@@ -363,9 +388,10 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
 
     if (menu.pendingConnection) {
       const { source, sourceHandle } = menu.pendingConnection;
+      const linkKey = normalizeHandleKey(sourceHandle);
       setRfEdges((eds) => {
         const filtered = eds.filter(
-          (e) => !(e.source === source && (e.sourceHandle ?? 'Next') === sourceHandle),
+          (e) => !(e.source === source && normalizeHandleKey(e.sourceHandle) === linkKey),
         );
         return [...filtered, createEdgeObject(source, sourceHandle, newId)];
       });
@@ -396,7 +422,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           const links: Record<string, string | null> = {};
           for (const link of pNode.links) {
             const matchingEdge = rfEdges.find(
-              (e) => e.source === rfNode.id && (e.sourceHandle ?? 'Next') === link.key,
+              (e) => e.source === rfNode.id && normalizeHandleKey(e.sourceHandle) === link.key,
             );
             links[link.key] = matchingEdge?.target ?? null;
           }

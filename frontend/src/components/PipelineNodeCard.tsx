@@ -1,4 +1,9 @@
-import { Handle, Position, type NodeProps } from '@xyflow/react';
+import {
+  Handle,
+  Position,
+  useConnection,
+  type NodeProps,
+} from '@xyflow/react';
 import type { PipelineNode } from '../api/client';
 
 export interface PipelineNodeCardData {
@@ -6,67 +11,103 @@ export interface PipelineNodeCardData {
   [key: string]: unknown;
 }
 
-function formatPropPreview(value: unknown, kind: string): string {
-  if (kind === 'array') {
-    const arr = Array.isArray(value) ? value : [];
-    return `[${arr.length} items]`;
-  }
-  if (value === null || value === undefined) return 'null';
-  if (typeof value === 'boolean') return value ? 'true' : 'false';
-  return String(value);
-}
-
-export function PipelineNodeCard({ data, selected }: NodeProps) {
+export function PipelineNodeCard({ id, data, selected }: NodeProps) {
   const { node } = data as PipelineNodeCardData;
   const shortName = node.scriptFullName.split('.').pop() ?? node.scriptFullName;
   const visibleName = node.graphObject.visibleName?.trim();
   const title = visibleName || shortName;
   const accentColor = node.graphObject.color;
 
+  const isTargetable = useConnection(
+    (c) => c.inProgress && !node.isEnter && c.fromNode?.id !== id,
+  );
+
+  const singleLink = node.links.length === 1 ? node.links[0] : null;
+  const multiLinks = node.links.length > 1 ? node.links : [];
+
   return (
     <div
       style={{
         borderColor: selected ? '#ffffff' : (accentColor ?? '#3c3c3c'),
       }}
-      className={`min-w-[230px] max-w-[290px] overflow-hidden rounded-md border bg-[#181818] text-xs text-white shadow-lg transition ${
+      className={`group relative min-w-[180px] max-w-[260px] rounded-md border bg-[#181818] text-xs text-white shadow-lg transition ${
         selected ? 'ring-1 ring-white' : ''
-      }`}
+      } ${isTargetable ? 'ring-1 ring-white/50' : ''}`}
     >
       {accentColor && (
-        <div className="h-1.5 w-full" style={{ backgroundColor: accentColor }} />
-      )}
-
-      {!node.isEnter && (
-        <Handle
-          type="target"
-          position={Position.Left}
-          className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white"
+        <div
+          className="h-1.5 w-full rounded-t-[5px]"
+          style={{ backgroundColor: accentColor }}
         />
       )}
 
-      <div className="border-b border-[#2b2b2b] px-3 py-2">
-        <div className="truncate font-semibold text-white">{title}</div>
+      {/* Full-node drop target active while dragging a wire from another node */}
+      {!node.isEnter && (
+        <Handle
+          type="target"
+          id="target"
+          position={Position.Left}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            transform: 'none',
+            borderRadius: '6px',
+            border: 'none',
+            background: 'transparent',
+            opacity: 0,
+            pointerEvents: isTargetable ? 'all' : 'none',
+            zIndex: 10,
+          }}
+        />
+      )}
+
+      <div className="px-4 py-2.5 text-center">
+        <div className="truncate font-medium text-white">{title}</div>
         {visibleName && visibleName !== shortName && (
-          <div className="truncate text-[10px] text-zinc-400">{shortName}</div>
+          <div className="mt-0.5 truncate text-[10px] text-zinc-400">{shortName}</div>
         )}
       </div>
 
-      {node.properties.length > 0 && (
-        <div className="space-y-1 border-b border-[#2b2b2b] px-3 py-2">
-          {node.properties.map((prop) => (
-            <div key={prop.key} className="flex items-center justify-between gap-3 text-[11px]">
-              <span className="truncate text-zinc-400">{prop.label}</span>
-              <span className="max-w-[130px] truncate font-mono text-zinc-200">
-                {formatPropPreview(prop.value, prop.kind)}
-              </span>
-            </div>
-          ))}
-        </div>
+      {/* Single-link nodes: allow dragging outgoing connection from any side */}
+      {singleLink && (
+        <>
+          <Handle
+            type="source"
+            id={`${singleLink.key}|top`}
+            position={Position.Top}
+            isConnectableEnd={false}
+            className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white !opacity-0 transition-opacity group-hover:!opacity-100"
+          />
+          <Handle
+            type="source"
+            id={`${singleLink.key}|right`}
+            position={Position.Right}
+            isConnectableEnd={false}
+            className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white !opacity-0 transition-opacity group-hover:!opacity-100"
+          />
+          <Handle
+            type="source"
+            id={`${singleLink.key}|bottom`}
+            position={Position.Bottom}
+            isConnectableEnd={false}
+            className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white !opacity-0 transition-opacity group-hover:!opacity-100"
+          />
+          <Handle
+            type="source"
+            id={`${singleLink.key}|left`}
+            position={Position.Left}
+            isConnectableEnd={false}
+            className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white !opacity-0 transition-opacity group-hover:!opacity-100"
+          />
+        </>
       )}
 
-      {node.links.length > 0 && (
-        <div className="divide-y divide-[#252526]">
-          {node.links.map((link) => (
+      {/* Multi-link nodes: expose distinct labeled output ports */}
+      {multiLinks.length > 0 && (
+        <div className="divide-y divide-[#252526] border-t border-[#2b2b2b]">
+          {multiLinks.map((link) => (
             <div
               key={link.key}
               className="relative flex items-center justify-end px-3 py-1.5 text-[11px] text-zinc-300"
@@ -76,6 +117,7 @@ export function PipelineNodeCard({ data, selected }: NodeProps) {
                 type="source"
                 id={link.key}
                 position={Position.Right}
+                isConnectableEnd={false}
                 className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white"
               />
             </div>

@@ -83,6 +83,15 @@ export interface ServerSetting {
   updatedAtUtc?: string | null;
 }
 
+export interface ServiceStatus {
+  service: string;
+  status: string;
+  transports: string[];
+  pipelineNodeCount: number;
+  discoveredScriptCount: number;
+  utcTime: string;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
   if (!response.ok) {
@@ -101,6 +110,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getStatus: () => requestJson<ServiceStatus>('/api/status'),
   getPipeline: (graph = 'dns') =>
     requestJson<PipelineGraphDetails>(`/api/pipeline?graph=${encodeURIComponent(graph)}`),
   savePipeline: (payload: SavePipelineGraphPayload, graph = 'dns') =>
