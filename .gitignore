@@ -32,6 +32,8 @@ bld/
 [Oo]ut/
 [Ll]og/
 [Ll]ogs/
+!src/DTOs/Debug/
+!src/DTOs/Logs/
 
 # Visual Studio 2015/2017 cache/options directory
 .vs/
@@ -367,4 +369,4 @@ node_modules/
 dist/
 
 # Persistent app data (mounted into container /data)
-data/
+/data/

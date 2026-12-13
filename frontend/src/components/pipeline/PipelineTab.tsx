@@ -23,7 +23,7 @@ import {
   type PipelineNode,
   type SavePipelineGraphPayload,
   type ScriptDescriptor,
-} from '../api/client';
+} from '../../api/client';
 import {
   loadNodeOrientations,
   loadPipelineViewport,
@@ -31,7 +31,7 @@ import {
   savePipelineViewport,
   type FrontendSettings,
   type NodeOrientation,
-} from '../settings/storage';
+} from '../../settings/storage';
 import { PipelineEdge } from './PipelineEdge';
 import { PipelineInspector } from './PipelineInspector';
 import { PipelineNodeCard } from './PipelineNodeCard';

@@ -1,5 +1,5 @@
 import type { PipelineGraphDetails, ScriptDescriptor } from '../api/client';
-import { PipelineTab } from '../components/PipelineTab';
+import { PipelineTab } from '../components/pipeline/PipelineTab';
 import type { FrontendSettings } from '../settings/storage';
 
 interface DnsPipelinePageProps {

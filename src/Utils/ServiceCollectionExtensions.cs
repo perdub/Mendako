@@ -1,6 +1,6 @@
 ﻿namespace Mendako.Utils
 {
-    public static class Exstensions
+    public static class ServiceCollectionExtensions
     {
         public static IServiceCollection AddHostedServiceAsSingletone<T>(this IServiceCollection services) where T : class, IHostedService
         {
