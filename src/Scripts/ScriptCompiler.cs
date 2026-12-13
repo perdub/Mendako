@@ -22,6 +22,8 @@ namespace Mendako.Scripts
             global using System.Threading.Tasks;
             global using ARSoft.Tools.Net.Dns;
             global using Mendako.Dns;
+            global using ARSoft.Tools.Net;
+            global using System.Net;
             """;
 
         private readonly ILogger<ScriptCompiler>? _logger;

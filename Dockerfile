@@ -43,8 +43,6 @@ EXPOSE 443/tcp
 EXPOSE 443/udp
 EXPOSE 853/tcp
 EXPOSE 853/udp
-EXPOSE 8443/tcp
-EXPOSE 8443/udp
 
 # Stage 1: Build React + Tailwind frontend
 FROM node:24-alpine AS frontend-build
