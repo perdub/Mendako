@@ -1,12 +1,15 @@
 global using AppContext = Mendako.AppContext;
 
+using System.Net.Security;
 using Mendako;
 using Mendako.Endpoints;
+using Mendako.Middleware;
 using Mendako.Repositories;
 using Mendako.Scripts;
 using Mendako.Scripts.Interfaces;
 using Mendako.Services;
 using Mendako.Utils;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -29,6 +32,7 @@ builder.Services.AddScoped<CertificateRepository>();
 
 builder.Services.AddDbContext<AppContext>();
 
+builder.Services.AddSingleton<AuthService>();
 builder.Services.AddSingleton<CertificateSecretProvider>();
 builder.Services.AddHostedServiceAsSingletone<CertificateService>();
 builder.Services.AddHostedServiceAsSingletone<NetworkInterfaceMonitorService>();
@@ -52,10 +56,17 @@ builder.WebHost.ConfigureKestrel((_, serverOptions) =>
     serverOptions.ListenAnyIP(httpPort);
     serverOptions.ListenAnyIP(httpsPort, listenOptions =>
     {
-        listenOptions.UseHttps(httpsOptions =>
+        var certificateService = serverOptions.ApplicationServices.GetRequiredService<CertificateService>();
+        listenOptions.UseHttps(new TlsHandshakeCallbackOptions
         {
-            var certificateService = serverOptions.ApplicationServices.GetRequiredService<CertificateService>();
-            httpsOptions.ServerCertificateSelector = certificateService.SelectCertificate;
+            OnConnection = context =>
+            {
+                var sslContext = certificateService.SelectCertificateContext(context.ClientHelloInfo.ServerName);
+                return ValueTask.FromResult(new SslServerAuthenticationOptions
+                {
+                    ServerCertificateContext = sslContext,
+                });
+            },
         });
     });
 });
@@ -71,6 +82,7 @@ await using (var scope = app.Services.CreateAsyncScope())
     await db.Database.MigrateAsync().ConfigureAwait(false);
 }
 
+await app.Services.GetRequiredService<AuthService>().InitializeAsync().ConfigureAwait(false);
 await app.Services.GetRequiredService<CertificateService>().LoadOrCreateCertificateAsync().ConfigureAwait(false);
 await app.Services.GetRequiredService<GraphManager<DnsScript>>().LoadFromDb().ConfigureAwait(false);
 
@@ -78,6 +90,8 @@ app.UseWhen(
     context => !context.Request.Path.StartsWithSegments("/.well-known/acme-challenge", StringComparison.OrdinalIgnoreCase),
     branch => branch.UseHttpsRedirection());
 app.UseRouting();
+
+app.UseMiddleware<ApiAuthMiddleware>();
 
 app.UseDefaultFiles();
 app.UseStaticFiles();

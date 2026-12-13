@@ -41,13 +41,19 @@ const SECTIONS: SectionMeta[] = [
     id: 'dns-server',
     title: 'DNS Server',
     group: 'Server',
-    keywords: 'dns udp tcp listener listen address port 53',
+    keywords: 'dns plain udp tcp listener listen address port 53',
   },
   {
     id: 'doh-logging',
     title: 'DoH & Logging',
     group: 'Server',
-    keywords: 'doh dns over https route path query logging',
+    keywords: 'doh dns over https query logging',
+  },
+  {
+    id: 'security',
+    title: 'Admin Password',
+    group: 'Server',
+    keywords: 'password auth login admin security argon2 change',
   },
   {
     id: 'danger-zone',
@@ -105,8 +111,7 @@ export function SettingsPage({
   const [visualStatus, setVisualStatus] = useState<string | null>(null);
 
   // Server DNS state
-  const [udpEnabled, setUdpEnabled] = useState(true);
-  const [tcpEnabled, setTcpEnabled] = useState(true);
+  const [plainDnsEnabled, setPlainDnsEnabled] = useState(true);
   const [dnsListenAddress, setDnsListenAddress] = useState('0.0.0.0');
   const [dnsPort, setDnsPort] = useState('53');
   const [dnsSaving, setDnsSaving] = useState(false);
@@ -114,10 +119,16 @@ export function SettingsPage({
 
   // Server DoH & logging state
   const [dohEnabled, setDohEnabled] = useState(true);
-  const [dohPath, setDohPath] = useState('/dns-query');
   const [queryLogging, setQueryLogging] = useState(true);
   const [dohSaving, setDohSaving] = useState(false);
   const [dohStatus, setDohStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Admin password change state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwStatus, setPwStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   // System restart & database reset state
   const [restartingHost, setRestartingHost] = useState(false);
@@ -133,13 +144,16 @@ export function SettingsPage({
   useEffect(() => {
     const map = getSettingMap(serverSettings);
 
-    setUdpEnabled(readBool(map, 'dns_udp_enabled', true));
-    setTcpEnabled(readBool(map, 'dns_tcp_enabled', true));
+    const hasPlain = map.has('dns_plain_enabled');
+    setPlainDnsEnabled(
+      hasPlain
+        ? readBool(map, 'dns_plain_enabled', true)
+        : readBool(map, 'dns_udp_enabled', true) || readBool(map, 'dns_tcp_enabled', true),
+    );
     setDnsListenAddress(readStr(map, 'dns_listen_address', '0.0.0.0'));
     setDnsPort(readStr(map, 'dns_port', '53'));
 
     setDohEnabled(readBool(map, 'doh_enabled', true));
-    setDohPath(readStr(map, 'doh_path', '/dns-query'));
     setQueryLogging(readBool(map, 'dns_query_logging', true));
   }, [serverSettings]);
 
@@ -204,12 +218,12 @@ export function SettingsPage({
     setDnsStatus(null);
     try {
       await Promise.all([
-        api.setServerSetting('dns_udp_enabled', String(udpEnabled)),
-        api.setServerSetting('dns_tcp_enabled', String(tcpEnabled)),
+        api.setServerSetting('dns_plain_enabled', String(plainDnsEnabled)),
         api.setServerSetting('dns_listen_address', dnsListenAddress.trim() || '0.0.0.0'),
         api.setServerSetting('dns_port', dnsPort.trim() || '53'),
       ]);
-      setDnsStatus({ ok: true, text: 'DNS server configuration saved.' });
+      await api.reloadDns();
+      setDnsStatus({ ok: true, text: 'DNS server configuration saved and applied.' });
       await onServerSettingsChanged();
     } catch (err) {
       setDnsStatus({
@@ -227,10 +241,10 @@ export function SettingsPage({
     try {
       await Promise.all([
         api.setServerSetting('doh_enabled', String(dohEnabled)),
-        api.setServerSetting('doh_path', dohPath.trim() || '/dns-query'),
         api.setServerSetting('dns_query_logging', String(queryLogging)),
       ]);
-      setDohStatus({ ok: true, text: 'DoH & logging configuration saved.' });
+      await api.reloadDns();
+      setDohStatus({ ok: true, text: 'DoH & logging configuration saved and applied.' });
       await onServerSettingsChanged();
     } catch (err) {
       setDohStatus({
@@ -239,6 +253,38 @@ export function SettingsPage({
       });
     } finally {
       setDohSaving(false);
+    }
+  };
+
+  const handleChangePassword = async () => {
+    setPwStatus(null);
+    if (!currentPassword) {
+      setPwStatus({ ok: false, text: 'Enter the current password.' });
+      return;
+    }
+    if (newPassword.length < 6) {
+      setPwStatus({ ok: false, text: 'New password must be at least 6 characters.' });
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPwStatus({ ok: false, text: 'New passwords do not match.' });
+      return;
+    }
+
+    setPwSaving(true);
+    try {
+      await api.changePassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPwStatus({ ok: true, text: 'Administrator password updated.' });
+    } catch (err) {
+      setPwStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to change password.',
+      });
+    } finally {
+      setPwSaving(false);
     }
   };
 
@@ -453,29 +499,16 @@ export function SettingsPage({
                 <label className="flex cursor-pointer items-start gap-3">
                   <input
                     type="checkbox"
-                    checked={udpEnabled}
-                    onChange={(e) => setUdpEnabled(e.target.checked)}
+                    checked={plainDnsEnabled}
+                    onChange={(e) => setPlainDnsEnabled(e.target.checked)}
                     className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
                   />
                   <div>
-                    <div className="text-xs font-medium text-zinc-200">Enable UDP listener</div>
-                    <div className="mt-0.5 text-xs text-zinc-400">
-                      Accept standard DNS queries over UDP.
+                    <div className="text-xs font-medium text-zinc-200">
+                      Enable plain DNS transport (UDP &amp; TCP)
                     </div>
-                  </div>
-                </label>
-
-                <label className="flex cursor-pointer items-start gap-3">
-                  <input
-                    type="checkbox"
-                    checked={tcpEnabled}
-                    onChange={(e) => setTcpEnabled(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
-                  />
-                  <div>
-                    <div className="text-xs font-medium text-zinc-200">Enable TCP listener</div>
                     <div className="mt-0.5 text-xs text-zinc-400">
-                      Accept DNS queries over TCP (required for large responses and DNSSEC).
+                      Accept standard unencrypted DNS queries over both UDP and TCP.
                     </div>
                   </div>
                 </label>
@@ -549,23 +582,10 @@ export function SettingsPage({
                   <div>
                     <div className="text-xs font-medium text-zinc-200">Enable DNS-over-HTTPS</div>
                     <div className="mt-0.5 text-xs text-zinc-400">
-                      Serve encrypted DNS queries over HTTPS on the web server port.
+                      Serve public encrypted DNS queries on <code className="text-zinc-300">/dns-query</code>.
                     </div>
                   </div>
                 </label>
-
-                <div>
-                  <label className="block text-xs font-medium text-zinc-200">DoH route path</label>
-                  <p className="mt-0.5 text-xs text-zinc-400">
-                    URL path exposed for DNS-over-HTTPS requests.
-                  </p>
-                  <input
-                    type="text"
-                    value={dohPath}
-                    onChange={(e) => setDohPath(e.target.value)}
-                    className="mt-2 w-full max-w-md rounded border border-[#363636] bg-[#1e1e1e] px-3 py-2 font-mono text-xs text-white focus:border-[var(--accent)] focus:outline-none"
-                  />
-                </div>
 
                 <label className="flex cursor-pointer items-start gap-3">
                   <input
@@ -601,7 +621,73 @@ export function SettingsPage({
             </section>
           )}
 
-          {/* 5. Host & Database Reset */}
+          {/* 5. Admin Password */}
+          {showSection('security') && (
+            <section
+              ref={(el) => {
+                sectionRefs.current.security = el;
+              }}
+              className="rounded border border-[#2a2a2a] p-6"
+            >
+              <h2 className="text-base font-medium text-white">Administrator password</h2>
+              <p className="mt-1 text-xs text-zinc-400">
+                Change the single administrator password (Argon2id). Existing sessions are revoked on change.
+              </p>
+
+              <div className="mt-5 space-y-4">
+                <div>
+                  <label className="block text-xs font-medium text-zinc-200">Current password</label>
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    className="mt-1.5 w-full max-w-md rounded border border-[#363636] bg-[#1e1e1e] px-3 py-2 text-xs text-white focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-200">New password</label>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    className="mt-1.5 w-full max-w-md rounded border border-[#363636] bg-[#1e1e1e] px-3 py-2 text-xs text-white focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-200">Confirm new password</label>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    className="mt-1.5 w-full max-w-md rounded border border-[#363636] bg-[#1e1e1e] px-3 py-2 text-xs text-white focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleChangePassword()}
+                    disabled={pwSaving}
+                    className="rounded bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  >
+                    {pwSaving ? 'Updating...' : 'Update password'}
+                  </button>
+                  {pwStatus && (
+                    <span className={`text-xs ${pwStatus.ok ? 'text-zinc-300' : 'text-red-400'}`}>
+                      {pwStatus.text}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* 6. Host & Database Reset */}
           {showSection('danger-zone') && (
             <section
               ref={(el) => {

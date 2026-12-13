@@ -3,6 +3,7 @@ import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-
 import { Menu, RefreshCw } from 'lucide-react';
 import {
   api,
+  type AuthStatus,
   type DbTable,
   type PipelineGraphDetails,
   type ScriptDescriptor,
@@ -10,6 +11,7 @@ import {
   type ServiceStatus,
 } from './api/client';
 import { Sidebar } from './components/Sidebar';
+import { AuthPage } from './pages/AuthPage';
 import { CertificatesPage } from './pages/CertificatesPage';
 import { DatabasePage } from './pages/DatabasePage';
 import { DnsPipelinePage } from './pages/DnsPipelinePage';
@@ -41,6 +43,11 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [settings, setSettings] = useState<FrontendSettings>(() => loadSettings());
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authStatus, setAuthStatus] = useState<AuthStatus>({
+    configured: false,
+    authenticated: false,
+  });
   const [isDebug, setIsDebug] = useState(false);
   const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [statusClockOffsetMs, setStatusClockOffsetMs] = useState(0);
@@ -115,9 +122,39 @@ export default function App() {
     }
   }, [fetchStatus]);
 
-  useEffect(() => {
-    void fetchAll();
+  const checkAuthAndLoad = useCallback(async () => {
+    try {
+      const nextAuth = await api.getAuthStatus();
+      setAuthStatus(nextAuth);
+      setAuthChecked(true);
+      if (nextAuth.configured && nextAuth.authenticated) {
+        await fetchAll();
+      }
+    } catch {
+      setAuthChecked(true);
+    }
   }, [fetchAll]);
+
+  useEffect(() => {
+    void checkAuthAndLoad();
+  }, [checkAuthAndLoad]);
+
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      setAuthStatus((prev) => ({ configured: prev.configured, authenticated: false }));
+    };
+    window.addEventListener('mendako:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('mendako:unauthorized', handleUnauthorized);
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      const next = await api.logout();
+      setAuthStatus(next);
+    } catch {
+      setAuthStatus((prev) => ({ configured: prev.configured, authenticated: false }));
+    }
+  }, []);
 
   const waitForRestartAndReload = useCallback(
     async (bannerMessage: string) => {
@@ -128,9 +165,13 @@ export default function App() {
       for (let attempt = 0; attempt < 30; attempt++) {
         await new Promise((resolve) => window.setTimeout(resolve, 1000));
         try {
-          await api.getStatus();
+          const nextAuth = await api.getAuthStatus();
           setRestartingBanner(null);
-          await fetchAll();
+          setAuthStatus(nextAuth);
+          setAuthChecked(true);
+          if (nextAuth.configured && nextAuth.authenticated) {
+            await fetchAll();
+          }
           return;
         } catch {
           // Backend is still restarting
@@ -154,6 +195,28 @@ export default function App() {
 
   const pageTitle = ROUTE_TITLES[location.pathname] ?? 'Mendako';
 
+  if (!authChecked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#1e1e1e] text-xs text-zinc-400">
+        Checking session...
+      </div>
+    );
+  }
+
+  if (!authStatus.configured || !authStatus.authenticated) {
+    return (
+      <AuthPage
+        configured={authStatus.configured}
+        onAuthenticated={(next) => {
+          setAuthStatus(next);
+          if (next.configured && next.authenticated) {
+            void fetchAll();
+          }
+        }}
+      />
+    );
+  }
+
   return (
     <div className="flex h-screen overflow-hidden bg-[#1e1e1e] text-[#cccccc]">
       <Sidebar
@@ -162,6 +225,7 @@ export default function App() {
         mobileMenuOpen={mobileMenuOpen}
         onCloseMobileMenu={() => setMobileMenuOpen(false)}
         isDebug={isDebug}
+        onLogout={handleLogout}
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">

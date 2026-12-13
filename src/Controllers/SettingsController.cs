@@ -1,18 +1,23 @@
 using Mendako.DTOs;
 using Mendako.Repositories;
+using Mendako.Services;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Mendako.Controllers
 {
     [ApiController]
     [Route("api/settings")]
-    public class SettingsController(SettingsRepository settingsRepository) : ControllerBase
+    public class SettingsController(
+        SettingsRepository settingsRepository,
+        DnsListenService? dnsListenService = null) : ControllerBase
     {
         [HttpGet]
         public async Task<ActionResult<IReadOnlyList<SettingDto>>> GetAll(CancellationToken cancellationToken)
         {
             var items = await settingsRepository.ReadAll(cancellationToken).ConfigureAwait(false);
             var result = items
+                .Where(x => !string.Equals(x.Key, AuthService.PasswordHashSettingKey, StringComparison.Ordinal)
+                    && !string.Equals(x.Key, AuthService.SessionSecretSettingKey, StringComparison.Ordinal))
                 .Select(x => new SettingDto(x.Key, x.Value, x.UpdatedAtUtc))
                 .ToList();
 
@@ -25,6 +30,11 @@ namespace Mendako.Controllers
             if (string.IsNullOrWhiteSpace(key))
             {
                 return BadRequest();
+            }
+
+            if (IsProtectedAuthKey(key))
+            {
+                return NotFound();
             }
 
             var entry = await settingsRepository.ReadEntry(key, cancellationToken).ConfigureAwait(false);
@@ -48,10 +58,38 @@ namespace Mendako.Controllers
                 return BadRequest();
             }
 
+            if (IsProtectedAuthKey(key))
+            {
+                return BadRequest(new { error = "Auth settings must be managed via /api/auth." });
+            }
+
             await settingsRepository.Write(key, request.Value ?? string.Empty).ConfigureAwait(false);
             var updated = await settingsRepository.ReadEntry(key, cancellationToken).ConfigureAwait(false);
 
             return Ok(new SettingDto(key, updated?.Value ?? request.Value, updated?.UpdatedAtUtc));
         }
+
+        [HttpPost("dns/reload")]
+        public async Task<IActionResult> ReloadDns(CancellationToken cancellationToken)
+        {
+            if (dnsListenService is null)
+            {
+                return Ok(new { reloaded = false });
+            }
+
+            try
+            {
+                await dnsListenService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return Ok(new { reloaded = true });
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(new { error = ex.Message });
+            }
+        }
+
+        private static bool IsProtectedAuthKey(string key) =>
+            string.Equals(key, AuthService.PasswordHashSettingKey, StringComparison.Ordinal)
+            || string.Equals(key, AuthService.SessionSecretSettingKey, StringComparison.Ordinal);
     }
 }

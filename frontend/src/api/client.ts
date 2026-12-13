@@ -180,6 +180,11 @@ export interface ImportCertificateRequest {
   setAsAdmin: boolean;
 }
 
+export interface AuthStatus {
+  configured: boolean;
+  authenticated: boolean;
+}
+
 export interface UpdateAcmeSettingsRequest {
   enabled: boolean;
   environment: string;
@@ -191,6 +196,9 @@ export interface UpdateAcmeSettingsRequest {
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
+  if (response.status === 401 && !url.startsWith('/api/auth/')) {
+    window.dispatchEvent(new Event('mendako:unauthorized'));
+  }
   if (!response.ok) {
     let message = `HTTP ${response.status} on ${url}`;
     try {
@@ -207,6 +215,29 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getAuthStatus: () => requestJson<AuthStatus>('/api/auth/status'),
+  setupPassword: (password: string) =>
+    requestJson<AuthStatus>('/api/auth/setup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    }),
+  login: (password: string) =>
+    requestJson<AuthStatus>('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    }),
+  logout: () =>
+    requestJson<AuthStatus>('/api/auth/logout', {
+      method: 'POST',
+    }),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    requestJson<AuthStatus>('/api/auth/change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
   getStatus: () => requestJson<ServiceStatus>('/api/status'),
   getPipeline: (graph = 'dns') =>
     requestJson<PipelineGraphDetails>(`/api/pipeline?graph=${encodeURIComponent(graph)}`),
@@ -255,8 +286,15 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code }),
     });
+    if (response.status === 401) {
+      window.dispatchEvent(new Event('mendako:unauthorized'));
+    }
     return (await response.json()) as CompileResult;
   },
+  reloadDns: () =>
+    requestJson<{ reloaded: boolean }>('/api/settings/dns/reload', {
+      method: 'POST',
+    }),
   getCertificates: () => requestJson<CertificatesOverview>('/api/certificates'),
   setAdminCertificate: (certificateId: string) =>
     requestJson<CertificatesOverview>('/api/certificates/admin', {

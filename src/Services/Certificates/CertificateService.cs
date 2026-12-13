@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Mendako.Models;
@@ -47,6 +48,16 @@ namespace Mendako.Services
 
         public X509Certificate2? SelectCertificate(ConnectionContext? connection, string? hostName)
         {
+            return SelectEntry(hostName)?.Certificate;
+        }
+
+        public SslStreamCertificateContext? SelectCertificateContext(string? hostName)
+        {
+            return SelectEntry(hostName)?.SslContext;
+        }
+
+        private LoadedCertEntry? SelectEntry(string? hostName)
+        {
             var snapshot = Volatile.Read(ref _snapshot);
             if (snapshot.Entries.Count == 0)
             {
@@ -59,11 +70,11 @@ namespace Mendako.Services
                 var matched = MatchByHost(snapshot, normalizedHost);
                 if (matched is not null)
                 {
-                    return matched.Certificate;
+                    return matched;
                 }
             }
 
-            return snapshot.AdminEntry?.Certificate ?? snapshot.Entries[0].Certificate;
+            return snapshot.AdminEntry ?? snapshot.Entries[0];
         }
 
         public Task LoadOrCreateCertificateAsync() => LoadOrCreateCertificateAsync(CancellationToken.None);
@@ -148,7 +159,7 @@ namespace Mendako.Services
             return existing;
         }
 
-        public static X509Certificate2 LoadX509(
+        public static X509Certificate2Collection LoadX509Collection(
             string material,
             string format = "pfx",
             string? password = null,
@@ -157,18 +168,58 @@ namespace Mendako.Services
             if (string.Equals(format, "pfx", StringComparison.OrdinalIgnoreCase))
             {
                 var pfxBytes = Convert.FromBase64String(material.Trim());
-                return X509CertificateLoader.LoadPkcs12(
+                return X509CertificateLoader.LoadPkcs12Collection(
                     pfxBytes,
                     string.IsNullOrEmpty(password) ? ReadOnlySpan<char>.Empty : password.AsSpan(),
                     keyStorageFlags);
             }
 
+            var collection = new X509Certificate2Collection();
+            collection.ImportFromPem(material);
             using var raw = X509Certificate2.CreateFromPem(material, material);
             var exported = raw.Export(X509ContentType.Pfx, password);
-            return X509CertificateLoader.LoadPkcs12(
+            var leafWithKey = X509CertificateLoader.LoadPkcs12(
                 exported,
                 string.IsNullOrEmpty(password) ? ReadOnlySpan<char>.Empty : password.AsSpan(),
                 keyStorageFlags);
+
+            var result = new X509Certificate2Collection { leafWithKey };
+            foreach (var cert in collection)
+            {
+                if (!string.Equals(cert.Thumbprint, leafWithKey.Thumbprint, StringComparison.OrdinalIgnoreCase))
+                {
+                    result.Add(cert);
+                }
+                else
+                {
+                    cert.Dispose();
+                }
+            }
+
+            return result;
+        }
+
+        public static X509Certificate2 LoadX509(
+            string material,
+            string format = "pfx",
+            string? password = null,
+            X509KeyStorageFlags keyStorageFlags = X509KeyStorageFlags.DefaultKeySet)
+        {
+            var collection = LoadX509Collection(material, format, password, keyStorageFlags);
+            X509Certificate2? leaf = null;
+            foreach (var cert in collection)
+            {
+                if (leaf is null && cert.HasPrivateKey)
+                {
+                    leaf = cert;
+                }
+                else
+                {
+                    cert.Dispose();
+                }
+            }
+
+            return leaf ?? throw new InvalidOperationException("PFX does not contain a certificate with a private key.");
         }
 
         public static IReadOnlyList<string> ExtractSans(X509Certificate2? cert)
@@ -233,10 +284,10 @@ namespace Mendako.Services
             {
                 try
                 {
-                    var cert = await LoadOrMigrateRecordAsync(record, certRepo, pfxPassword, cancellationToken)
+                    var collection = await LoadOrMigrateCollectionAsync(record, certRepo, pfxPassword, cancellationToken)
                         .ConfigureAwait(false);
-                    var patterns = BuildPatterns(record.Domain, cert);
-                    entries.Add(new LoadedCertEntry(record, cert, patterns));
+                    var entry = CreateLoadedEntry(record, collection);
+                    entries.Add(entry);
                 }
                 catch (Exception ex)
                 {
@@ -247,7 +298,36 @@ namespace Mendako.Services
             return entries;
         }
 
-        private async Task<X509Certificate2> LoadOrMigrateRecordAsync(
+        private static LoadedCertEntry CreateLoadedEntry(TlsCertificate record, X509Certificate2Collection collection)
+        {
+            X509Certificate2? leaf = null;
+            var intermediates = new X509Certificate2Collection();
+
+            foreach (var item in collection)
+            {
+                if (leaf is null && item.HasPrivateKey)
+                {
+                    leaf = item;
+                }
+                else
+                {
+                    intermediates.Add(item);
+                }
+            }
+
+            if (leaf is null)
+            {
+                throw new InvalidOperationException($"Certificate '{record.Id}' has no private key.");
+            }
+
+            var sslContext = SslStreamCertificateContext.Create(
+                leaf,
+                additionalCertificates: intermediates.Count > 0 ? intermediates : null);
+            var patterns = BuildPatterns(record.Domain, leaf);
+            return new LoadedCertEntry(record, leaf, intermediates, sslContext, patterns);
+        }
+
+        private async Task<X509Certificate2Collection> LoadOrMigrateCollectionAsync(
             TlsCertificate record,
             CertificateRepository certRepo,
             string pfxPassword,
@@ -257,24 +337,52 @@ namespace Mendako.Services
             {
                 try
                 {
-                    return LoadX509(record.Pem, "pfx", pfxPassword);
+                    return LoadX509Collection(record.Pem, "pfx", pfxPassword);
                 }
                 catch (CryptographicException) when (!string.IsNullOrEmpty(pfxPassword))
                 {
-                    using var unencrypted = LoadX509(record.Pem, "pfx", null, X509KeyStorageFlags.Exportable);
-                    var encryptedBase64 = Convert.ToBase64String(unencrypted.Export(X509ContentType.Pfx, pfxPassword));
-                    await PersistMigratedPfxAsync(record.Id, encryptedBase64, certRepo, cancellationToken).ConfigureAwait(false);
-                    record.Pem = encryptedBase64;
-                    return LoadX509(encryptedBase64, "pfx", pfxPassword);
+                    var unencrypted = LoadX509Collection(record.Pem, "pfx", null, X509KeyStorageFlags.Exportable);
+                    try
+                    {
+                        var encryptedBytes = unencrypted.Export(X509ContentType.Pfx, pfxPassword)
+                            ?? throw new InvalidOperationException("Failed to export encrypted PFX.");
+                        var encryptedBase64 = Convert.ToBase64String(encryptedBytes);
+                        await PersistMigratedPfxAsync(record.Id, encryptedBase64, certRepo, cancellationToken)
+                            .ConfigureAwait(false);
+                        record.Pem = encryptedBase64;
+                        return LoadX509Collection(encryptedBase64, "pfx", pfxPassword);
+                    }
+                    finally
+                    {
+                        DisposeCollection(unencrypted);
+                    }
                 }
             }
 
-            using var raw = LoadX509(record.Pem, record.Format, null, X509KeyStorageFlags.Exportable);
-            var migratedBase64 = Convert.ToBase64String(raw.Export(X509ContentType.Pfx, pfxPassword));
-            await PersistMigratedPfxAsync(record.Id, migratedBase64, certRepo, cancellationToken).ConfigureAwait(false);
-            record.Pem = migratedBase64;
-            record.Format = "pfx";
-            return LoadX509(migratedBase64, "pfx", pfxPassword);
+            var raw = LoadX509Collection(record.Pem, record.Format, null, X509KeyStorageFlags.Exportable);
+            try
+            {
+                var migratedBytes = raw.Export(X509ContentType.Pfx, pfxPassword)
+                    ?? throw new InvalidOperationException("Failed to export encrypted PFX.");
+                var migratedBase64 = Convert.ToBase64String(migratedBytes);
+                await PersistMigratedPfxAsync(record.Id, migratedBase64, certRepo, cancellationToken)
+                    .ConfigureAwait(false);
+                record.Pem = migratedBase64;
+                record.Format = "pfx";
+                return LoadX509Collection(migratedBase64, "pfx", pfxPassword);
+            }
+            finally
+            {
+                DisposeCollection(raw);
+            }
+        }
+
+        private static void DisposeCollection(X509Certificate2Collection collection)
+        {
+            foreach (var cert in collection)
+            {
+                cert.Dispose();
+            }
         }
 
         private async Task PersistMigratedPfxAsync(
@@ -439,6 +547,8 @@ namespace Mendako.Services
         private sealed record LoadedCertEntry(
             TlsCertificate Record,
             X509Certificate2 Certificate,
+            X509Certificate2Collection Intermediates,
+            SslStreamCertificateContext SslContext,
             IReadOnlyList<string> Patterns);
 
         private sealed record CertificateSnapshot(

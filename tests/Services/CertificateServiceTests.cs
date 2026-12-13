@@ -180,6 +180,71 @@ namespace tests.Services
             }
         }
 
+        [Fact]
+        public async Task LoadOrCreateCertificateAsync_PreservesIntermediateCertificatesInSslContext()
+        {
+            var tempDbPath = Path.Combine(Path.GetTempPath(), $"mendako-cert-chain-{Guid.NewGuid():N}.db");
+            var tempSecretPath = Path.Combine(Path.GetTempPath(), $"mendako-cert-secret-{Guid.NewGuid():N}");
+
+            try
+            {
+                using var caKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                var caReq = new CertificateRequest("CN=Test Intermediate CA", caKey, HashAlgorithmName.SHA256);
+                caReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+                caReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+                var now = DateTimeOffset.UtcNow;
+                using var caCert = caReq.CreateSelfSigned(now.AddDays(-10), now.AddYears(2));
+
+                using var leafKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                var leafReq = new CertificateRequest("CN=chain.example.com", leafKey, HashAlgorithmName.SHA256);
+                var san = new SubjectAlternativeNameBuilder();
+                san.AddDnsName("chain.example.com");
+                leafReq.CertificateExtensions.Add(san.Build());
+                leafReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+                using var leafWithoutKey = leafReq.Create(caCert, now.AddDays(-1), now.AddDays(90), new byte[] { 1, 2, 3, 4 });
+                using var leafWithKey = leafWithoutKey.CopyWithPrivateKey(leafKey);
+
+                var sourceCollection = new X509Certificate2Collection
+                {
+                    leafWithKey,
+                    caCert,
+                };
+                var unencryptedPfxBase64 = Convert.ToBase64String(sourceCollection.Export(X509ContentType.Pfx)!);
+
+                using var provider = CreateServiceProvider(tempDbPath, tempSecretPath);
+                await using var scope = provider.CreateAsyncScope();
+                var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                await db.Database.EnsureCreatedAsync();
+
+                var certRepo = scope.ServiceProvider.GetRequiredService<CertificateRepository>();
+                await certRepo.AddAsync(new TlsCertificate
+                {
+                    Domain = "chain.example.com",
+                    Pem = unencryptedPfxBase64,
+                    Format = "pfx",
+                    IssuedAtUtc = leafWithKey.NotBefore.ToUniversalTime(),
+                    ExpiresAtUtc = leafWithKey.NotAfter.ToUniversalTime(),
+                    ChallengeType = "http-01",
+                    Environment = "production",
+                    AutoRenew = true,
+                });
+
+                var certService = provider.GetRequiredService<CertificateService>();
+                await certService.LoadOrCreateCertificateAsync();
+
+                var sslContext = certService.SelectCertificateContext("chain.example.com");
+                Assert.NotNull(sslContext);
+                Assert.Equal(leafWithKey.Thumbprint, sslContext.TargetCertificate.Thumbprint);
+                Assert.Contains(sslContext.IntermediateCertificates, c => c.Thumbprint == caCert.Thumbprint);
+            }
+            finally
+            {
+                SqliteConnection.ClearAllPools();
+                if (File.Exists(tempDbPath)) File.Delete(tempDbPath);
+                if (File.Exists(tempSecretPath)) File.Delete(tempSecretPath);
+            }
+        }
+
         private static TlsCertificate CreateEcdsaPemRecord(string domain)
         {
             using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);

@@ -7,6 +7,7 @@ import {
   Database,
   Home,
   Layers,
+  LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   ScrollText,
@@ -21,6 +22,7 @@ interface SidebarProps {
   mobileMenuOpen: boolean;
   onCloseMobileMenu: () => void;
   isDebug: boolean;
+  onLogout: () => Promise<void>;
 }
 
 export function Sidebar({
@@ -29,6 +31,7 @@ export function Sidebar({
   mobileMenuOpen,
   onCloseMobileMenu,
   isDebug,
+  onLogout,
 }: SidebarProps) {
   const [dnsGroupOpen, setDnsGroupOpen] = useState(true);
 
@@ -160,6 +163,18 @@ export function Sidebar({
             )}
           </div>
         </nav>
+
+        <div className="border-t border-[#2b2b2b] p-2">
+          <button
+            type="button"
+            onClick={() => void onLogout()}
+            className="flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium text-zinc-400 transition hover:bg-[#2a2d2e] hover:text-white"
+            title="Sign out"
+          >
+            <LogOut className="h-4 w-4 shrink-0" />
+            {sidebarOpen && <span>Sign out</span>}
+          </button>
+        </div>
       </aside>
     </>
   );

@@ -107,21 +107,37 @@ namespace Mendako.Controllers
 
             try
             {
-                using var parsed = CertificateService.LoadX509(
+                var collection = CertificateService.LoadX509Collection(
                     request.Pem,
                     "pfx",
                     request.Password,
                     System.Security.Cryptography.X509Certificates.X509KeyStorageFlags.Exportable);
 
-                if (!parsed.HasPrivateKey)
+                System.Security.Cryptography.X509Certificates.X509Certificate2? parsed = null;
+                foreach (var item in collection)
                 {
+                    if (item.HasPrivateKey)
+                    {
+                        parsed = item;
+                        break;
+                    }
+                }
+
+                if (parsed is null)
+                {
+                    foreach (var item in collection)
+                    {
+                        item.Dispose();
+                    }
+
                     return BadRequest(new { error = "Certificate must include a private key." });
                 }
 
-                var encryptedBase64 = Convert.ToBase64String(
-                    parsed.Export(
-                        System.Security.Cryptography.X509Certificates.X509ContentType.Pfx,
-                        certificateService.GetPfxPassword()));
+                var encryptedBytes = collection.Export(
+                    System.Security.Cryptography.X509Certificates.X509ContentType.Pfx,
+                    certificateService.GetPfxPassword())
+                    ?? throw new InvalidOperationException("Failed to export encrypted PFX.");
+                var encryptedBase64 = Convert.ToBase64String(encryptedBytes);
 
                 var sans = CertificateService.ExtractSans(parsed);
                 var domain = !string.IsNullOrWhiteSpace(request.Domain)
@@ -139,6 +155,11 @@ namespace Mendako.Controllers
                     Environment = "manual",
                     AutoRenew = false,
                 };
+
+                foreach (var item in collection)
+                {
+                    item.Dispose();
+                }
 
                 await certificateRepository.AddAsync(entity, cancellationToken).ConfigureAwait(false);
 
