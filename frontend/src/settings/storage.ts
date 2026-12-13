@@ -1,6 +1,13 @@
 export type EdgeKind = 'smoothstep' | 'default' | 'step' | 'straight';
 
-export type AccentThemeId = 'green' | 'white' | 'blue' | 'amber' | 'violet' | 'rose';
+export type AccentThemeId =
+  | 'green'
+  | 'white'
+  | 'blue'
+  | 'amber'
+  | 'violet'
+  | 'rose'
+  | 'custom';
 
 export interface AccentThemeMeta {
   label: string;
@@ -9,7 +16,7 @@ export interface AccentThemeMeta {
   foreground: string;
 }
 
-export const ACCENT_THEMES: Record<AccentThemeId, AccentThemeMeta> = {
+export const ACCENT_THEMES: Record<Exclude<AccentThemeId, 'custom'>, AccentThemeMeta> = {
   green: { label: 'Emerald Green', color: '#68b67b', hover: '#7bc48d', foreground: '#0f1711' },
   white: { label: 'Monochrome', color: '#ffffff', hover: '#e4e4e7', foreground: '#09090b' },
   blue: { label: 'Ocean Blue', color: '#3b82f6', hover: '#60a5fa', foreground: '#ffffff' },
@@ -23,6 +30,7 @@ export interface FrontendSettings {
   animatedEdges: boolean;
   edgeColor: string;
   accentTheme: AccentThemeId;
+  customAccentColor: string;
 }
 
 export interface PipelineViewport {
@@ -42,7 +50,30 @@ export const DEFAULT_SETTINGS: FrontendSettings = {
   animatedEdges: true,
   edgeColor: '#a1a1aa',
   accentTheme: 'green',
+  customAccentColor: '#3b82f6',
 };
+
+function computeCustomThemeMeta(hexColor: string): AccentThemeMeta {
+  const validHex = /^#[0-9a-fA-F]{6}$/.test(hexColor) ? hexColor : '#3b82f6';
+  const r = Number.parseInt(validHex.slice(1, 3), 16);
+  const g = Number.parseInt(validHex.slice(3, 5), 16);
+  const b = Number.parseInt(validHex.slice(5, 7), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+
+  const mix = (channel: number, target: number, ratio: number) =>
+    Math.round(channel + (target - channel) * ratio)
+      .toString(16)
+      .padStart(2, '0');
+  const hoverTarget = luminance > 0.7 ? 0 : 255;
+  const hover = `#${mix(r, hoverTarget, 0.16)}${mix(g, hoverTarget, 0.16)}${mix(b, hoverTarget, 0.16)}`;
+
+  return {
+    label: 'Custom',
+    color: validHex,
+    hover,
+    foreground: luminance > 0.56 ? '#09090b' : '#ffffff',
+  };
+}
 
 export function loadSettings(): FrontendSettings {
   try {
@@ -50,9 +81,15 @@ export function loadSettings(): FrontendSettings {
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<FrontendSettings>;
     const accentTheme =
-      parsed.accentTheme && parsed.accentTheme in ACCENT_THEMES
+      parsed.accentTheme &&
+      (parsed.accentTheme === 'custom' || parsed.accentTheme in ACCENT_THEMES)
         ? parsed.accentTheme
         : DEFAULT_SETTINGS.accentTheme;
+    const customAccentColor =
+      typeof parsed.customAccentColor === 'string' &&
+      /^#[0-9a-fA-F]{6}$/.test(parsed.customAccentColor)
+        ? parsed.customAccentColor
+        : DEFAULT_SETTINGS.customAccentColor;
     const edgeColor =
       typeof parsed.edgeColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.edgeColor)
         ? parsed.edgeColor
@@ -62,6 +99,7 @@ export function loadSettings(): FrontendSettings {
       ...parsed,
       edgeColor,
       accentTheme,
+      customAccentColor,
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -76,12 +114,15 @@ export function saveSettings(settings: FrontendSettings): void {
   }
 }
 
-export function applyAccentTheme(themeId: AccentThemeId): void {
-  const theme = ACCENT_THEMES[themeId] ?? ACCENT_THEMES.green;
+export function applyAccentTheme(themeId: AccentThemeId, customColor?: string): void {
+  const theme =
+    themeId === 'custom'
+      ? computeCustomThemeMeta(customColor ?? DEFAULT_SETTINGS.customAccentColor)
+      : (ACCENT_THEMES[themeId] ?? ACCENT_THEMES.green);
   const root = document.documentElement.style;
-  root.setProperty('--accent', theme.color);
-  root.setProperty('--accent-hover', theme.hover);
-  root.setProperty('--accent-fg', theme.foreground);
+  root.setProperty('--accent', theme.color, 'important');
+  root.setProperty('--accent-hover', theme.hover, 'important');
+  root.setProperty('--accent-fg', theme.foreground, 'important');
 }
 
 export function loadPipelineViewport(): PipelineViewport | null {

@@ -23,9 +23,11 @@ import { MainPage } from './pages/MainPage';
 import { ScriptsPage } from './pages/ScriptsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import {
+  ACCENT_THEMES,
   applyAccentTheme,
   loadSettings,
   saveSettings,
+  type AccentThemeId,
   type FrontendSettings,
 } from './settings/storage';
 
@@ -64,13 +66,13 @@ export default function App() {
   const [restartingBanner, setRestartingBanner] = useState<string | null>(null);
 
   useEffect(() => {
-    applyAccentTheme(settings.accentTheme);
-  }, [settings.accentTheme]);
+    applyAccentTheme(settings.accentTheme, settings.customAccentColor);
+  }, [settings.accentTheme, settings.customAccentColor]);
 
   const handleSettingsChange = (next: FrontendSettings) => {
     setSettings(next);
     saveSettings(next);
-    applyAccentTheme(next.accentTheme);
+    applyAccentTheme(next.accentTheme, next.customAccentColor);
   };
 
   const fetchStatus = useCallback(async () => {
@@ -108,6 +110,28 @@ export default function App() {
       setScriptCatalog(catalogData);
       setServerSettings(serverSettingsData);
       setIsDebug(debugInfo.isDebug);
+
+      const serverThemeRaw = serverSettingsData.find((s) => s.key === 'ui_accent_theme')?.value;
+      const serverCustomRaw = serverSettingsData.find((s) => s.key === 'ui_accent_custom')?.value;
+      if (
+        serverThemeRaw &&
+        (serverThemeRaw === 'custom' || serverThemeRaw in ACCENT_THEMES)
+      ) {
+        setSettings((prev) => {
+          const nextCustom =
+            serverCustomRaw && /^#[0-9a-fA-F]{6}$/.test(serverCustomRaw)
+              ? serverCustomRaw
+              : prev.customAccentColor;
+          const next: FrontendSettings = {
+            ...prev,
+            accentTheme: serverThemeRaw as AccentThemeId,
+            customAccentColor: nextCustom,
+          };
+          saveSettings(next);
+          applyAccentTheme(next.accentTheme, next.customAccentColor);
+          return next;
+        });
+      }
 
       if (debugInfo.isDebug) {
         const dbData = await api.getDebugDb();

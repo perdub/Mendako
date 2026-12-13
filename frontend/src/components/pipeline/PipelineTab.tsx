@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
+  BackgroundVariant,
   Controls,
   MarkerType,
   Panel,
@@ -724,6 +725,25 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       }
 
       const clientPos = getPointerClientPosition(event);
+      const hitNodeEl = document
+        .elementFromPoint(clientPos.x, clientPos.y)
+        ?.closest('.react-flow__node');
+      const hitNodeId = hitNodeEl?.getAttribute('data-id');
+
+      if (hitNodeId) {
+        const targetRfNode = rfNodes.find((n) => n.id === hitNodeId);
+        const targetPNode = targetRfNode?.data?.node as PipelineNode | undefined;
+        if (targetPNode && hitNodeId !== start.nodeId && !isEnterPipelineNode(targetPNode)) {
+          handleConnect({
+            source: start.nodeId,
+            sourceHandle: start.handleId ?? 'Next',
+            target: hitNodeId,
+            targetHandle: null,
+          });
+        }
+        return;
+      }
+
       const flowPos = screenToFlowPosition(clientPos);
 
       setSearch('');
@@ -741,7 +761,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
         },
       });
     },
-    [screenToFlowPosition],
+    [handleConnect, rfNodes, screenToFlowPosition],
   );
 
   const handlePaneContextMenu = useCallback(
@@ -1093,7 +1113,20 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           defaultViewport={initialViewport ?? undefined}
           fitView={!initialViewport}
         >
-          <Background color="#2b2b2b" gap={20} />
+          <Background
+            id="grid-minor"
+            variant={BackgroundVariant.Lines}
+            gap={20}
+            color="#242424"
+            lineWidth={1}
+          />
+          <Background
+            id="grid-major"
+            variant={BackgroundVariant.Lines}
+            gap={100}
+            color="#2f2f2f"
+            lineWidth={1}
+          />
           <Controls />
 
           <Panel position="top-left">

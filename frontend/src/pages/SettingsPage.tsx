@@ -29,25 +29,43 @@ const SECTIONS: SectionMeta[] = [
     id: 'appearance',
     title: 'Color Theme',
     group: 'Visual',
-    keywords: 'color theme accent scheme palette green blue amber violet rose monochrome',
+    keywords: 'color theme accent scheme palette green blue amber violet rose monochrome custom',
   },
   {
     id: 'pipeline-visual',
     title: 'Pipeline Graph',
     group: 'Visual',
-    keywords: 'pipeline visual animated dashed solid lines edges style color smoothstep bezier step straight',
+    keywords: 'pipeline visual preview animated dashed solid lines edges style color smoothstep bezier step straight',
   },
   {
-    id: 'dns-server',
-    title: 'DNS Server',
+    id: 'dns-plain',
+    title: 'Plain DNS',
     group: 'Server',
-    keywords: 'dns plain udp tcp dot doq tls quic listener listen address port 53 853',
+    keywords: 'dns plain udp tcp listener listen address bind ip port 53',
   },
   {
-    id: 'doh-logging',
-    title: 'DoH & Logging',
+    id: 'dns-dot',
+    title: 'DNS-over-TLS (DoT)',
     group: 'Server',
-    keywords: 'doh dns over https query logging',
+    keywords: 'dot dns over tls tcp encrypted port 853 certificate sni',
+  },
+  {
+    id: 'dns-doq',
+    title: 'DNS-over-QUIC (DoQ)',
+    group: 'Server',
+    keywords: 'doq dns over quic udp encrypted port 853 certificate sni',
+  },
+  {
+    id: 'dns-doh',
+    title: 'DNS-over-HTTPS (DoH)',
+    group: 'Server',
+    keywords: 'doh dns over https endpoint dns-query',
+  },
+  {
+    id: 'dns-logging',
+    title: 'DNS Logging',
+    group: 'Server',
+    keywords: 'dns query logging logs history',
   },
   {
     id: 'security',
@@ -89,6 +107,131 @@ function readStr(map: Map<string, string>, key: string, fallback: string): strin
   return raw !== undefined && raw !== '' ? raw : fallback;
 }
 
+function buildPreviewEdgePath(edgeType: EdgeKind): string {
+  // Connects left node output (140, 44) to right node input (252, 86)
+  switch (edgeType) {
+    case 'straight':
+      return 'M 140 44 L 252 86';
+    case 'default':
+      return 'M 140 44 C 196 44, 196 86, 252 86';
+    case 'step':
+      return 'M 140 44 L 196 44 L 196 86 L 252 86';
+    case 'smoothstep':
+    default:
+      return 'M 140 44 L 188 44 Q 196 44 196 52 L 196 78 Q 196 86 204 86 L 252 86';
+  }
+}
+
+function PipelineVisualPreview({
+  edgeType,
+  animatedEdges,
+  edgeColor,
+}: {
+  edgeType: EdgeKind;
+  animatedEdges: boolean;
+  edgeColor: string;
+}) {
+  const validColor = /^#[0-9a-fA-F]{6}$/.test(edgeColor) ? edgeColor : '#a1a1aa';
+  const path = buildPreviewEdgePath(edgeType);
+
+  return (
+    <div
+      className="relative h-36 w-full max-w-md overflow-hidden rounded border border-[#2f2f2f] bg-[#1e1e1e]"
+      style={{
+        backgroundImage:
+          'linear-gradient(to right, #252525 1px, transparent 1px), linear-gradient(to bottom, #252525 1px, transparent 1px)',
+        backgroundSize: '20px 20px',
+      }}
+    >
+      <svg viewBox="0 0 390 130" className="h-full w-full">
+        <defs>
+          <marker
+            id="preview-arrow"
+            markerWidth="10"
+            markerHeight="10"
+            refX="7"
+            refY="3.5"
+            orient="auto"
+          >
+            <polygon points="0 0, 8 3.5, 0 7" fill={validColor} />
+          </marker>
+        </defs>
+
+        {/* Source Mini Node */}
+        <g transform="translate(22, 24)">
+          <rect
+            width="118"
+            height="40"
+            rx="5"
+            fill="#181818"
+            stroke="#3c3c3c"
+            strokeWidth="1"
+          />
+          <text
+            x="59"
+            y="24"
+            textAnchor="middle"
+            fill="#ffffff"
+            fontSize="11"
+            fontWeight="500"
+          >
+            DnsEnter
+          </text>
+          <circle cx="118" cy="20" r="3.5" fill="#ffffff" stroke="#181818" strokeWidth="1" />
+        </g>
+
+        {/* Preview Edge */}
+        <path
+          d={path}
+          fill="none"
+          stroke={validColor}
+          strokeWidth="1.75"
+          strokeDasharray={animatedEdges ? '6 4' : undefined}
+          markerEnd="url(#preview-arrow)"
+        >
+          {animatedEdges && (
+            <animate
+              attributeName="stroke-dashoffset"
+              from="10"
+              to="0"
+              dur="0.55s"
+              repeatCount="indefinite"
+            />
+          )}
+        </path>
+
+        {/* Target Mini Node */}
+        <g transform="translate(252, 66)">
+          <rect
+            width="118"
+            height="40"
+            rx="5"
+            fill="#181818"
+            stroke="var(--accent)"
+            strokeWidth="1"
+          />
+          <rect x="0" y="0" width="118" height="4" rx="2" fill="var(--accent)" />
+          <circle cx="0" cy="20" r="3.5" fill="#ffffff" stroke="#181818" strokeWidth="1" />
+          <text
+            x="59"
+            y="25"
+            textAnchor="middle"
+            fill="#ffffff"
+            fontSize="11"
+            fontWeight="500"
+          >
+            DomainFilter
+          </text>
+        </g>
+      </svg>
+
+      <div className="pointer-events-none absolute right-2 top-1.5 font-mono text-[10px] text-zinc-500">
+        {edgeType} · {animatedEdges ? 'animated' : 'solid'}
+      </div>
+    </div>
+  );
+}
+
 export function SettingsPage({
   visualSettings,
   onChangeVisual,
@@ -105,27 +248,40 @@ export function SettingsPage({
 
   // Visual state
   const [themeDraft, setThemeDraft] = useState<AccentThemeId>(visualSettings.accentTheme);
+  const [customColorDraft, setCustomColorDraft] = useState(visualSettings.customAccentColor);
   const [themeStatus, setThemeStatus] = useState<string | null>(null);
 
   const [visualDraft, setVisualDraft] = useState<FrontendSettings>(visualSettings);
   const [visualStatus, setVisualStatus] = useState<string | null>(null);
 
-  // Server DNS state
+  // Plain DNS state
   const [plainDnsEnabled, setPlainDnsEnabled] = useState(true);
   const [dnsListenAddress, setDnsListenAddress] = useState('0.0.0.0');
   const [dnsPort, setDnsPort] = useState('53');
+  const [plainSaving, setPlainSaving] = useState(false);
+  const [plainStatus, setPlainStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // DoT state
   const [dotEnabled, setDotEnabled] = useState(true);
   const [dotPort, setDotPort] = useState('853');
+  const [dotSaving, setDotSaving] = useState(false);
+  const [dotStatus, setDotStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // DoQ state
   const [doqEnabled, setDoqEnabled] = useState(true);
   const [doqPort, setDoqPort] = useState('853');
-  const [dnsSaving, setDnsSaving] = useState(false);
-  const [dnsStatus, setDnsStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [doqSaving, setDoqSaving] = useState(false);
+  const [doqStatus, setDoqStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Server DoH & logging state
+  // DoH state
   const [dohEnabled, setDohEnabled] = useState(true);
-  const [queryLogging, setQueryLogging] = useState(true);
   const [dohSaving, setDohSaving] = useState(false);
   const [dohStatus, setDohStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Logging state
+  const [queryLogging, setQueryLogging] = useState(true);
+  const [loggingSaving, setLoggingSaving] = useState(false);
+  const [loggingStatus, setLoggingStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Admin password change state
   const [currentPassword, setCurrentPassword] = useState('');
@@ -143,6 +299,7 @@ export function SettingsPage({
   useEffect(() => {
     setVisualDraft(visualSettings);
     setThemeDraft(visualSettings.accentTheme);
+    setCustomColorDraft(visualSettings.customAccentColor);
   }, [visualSettings]);
 
   useEffect(() => {
@@ -210,53 +367,108 @@ export function SettingsPage({
     }
   };
 
-  const handleSelectTheme = (themeId: AccentThemeId) => {
+  const applyAndPersistTheme = async (themeId: AccentThemeId, customColor: string) => {
     setThemeDraft(themeId);
-    onChangeVisual({ ...visualSettings, accentTheme: themeId });
-    setThemeStatus(`Applied '${ACCENT_THEMES[themeId].label}'.`);
+    setCustomColorDraft(customColor);
+    const next: FrontendSettings = {
+      ...visualSettings,
+      accentTheme: themeId,
+      customAccentColor: customColor,
+    };
+    onChangeVisual(next);
+    const label = themeId === 'custom' ? `Custom (${customColor})` : ACCENT_THEMES[themeId].label;
+    setThemeStatus(`Applied '${label}'.`);
+
+    try {
+      await Promise.all([
+        api.setServerSetting('ui_accent_theme', themeId),
+        api.setServerSetting('ui_accent_custom', customColor),
+      ]);
+    } catch {
+      // LocalStorage still persisted even if server save fails
+    }
   };
 
   const handleSaveVisual = () => {
-    onChangeVisual({ ...visualDraft, accentTheme: themeDraft });
+    onChangeVisual({
+      ...visualDraft,
+      accentTheme: themeDraft,
+      customAccentColor: customColorDraft,
+    });
     setVisualStatus('Saved.');
   };
 
-  const handleSaveDnsBlock = async () => {
-    setDnsSaving(true);
-    setDnsStatus(null);
+  const handleSavePlainDns = async () => {
+    setPlainSaving(true);
+    setPlainStatus(null);
     try {
       await Promise.all([
         api.setServerSetting('dns_plain_enabled', String(plainDnsEnabled)),
         api.setServerSetting('dns_listen_address', dnsListenAddress.trim() || '0.0.0.0'),
         api.setServerSetting('dns_port', dnsPort.trim() || '53'),
+      ]);
+      await api.reloadDns();
+      setPlainStatus({ ok: true, text: 'Plain DNS configuration saved and applied.' });
+      await onServerSettingsChanged();
+    } catch (err) {
+      setPlainStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to save Plain DNS configuration.',
+      });
+    } finally {
+      setPlainSaving(false);
+    }
+  };
+
+  const handleSaveDot = async () => {
+    setDotSaving(true);
+    setDotStatus(null);
+    try {
+      await Promise.all([
         api.setServerSetting('dns_dot_enabled', String(dotEnabled)),
         api.setServerSetting('dns_dot_port', dotPort.trim() || '853'),
+      ]);
+      await api.reloadDns();
+      setDotStatus({ ok: true, text: 'DoT configuration saved and applied.' });
+      await onServerSettingsChanged();
+    } catch (err) {
+      setDotStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to save DoT configuration.',
+      });
+    } finally {
+      setDotSaving(false);
+    }
+  };
+
+  const handleSaveDoq = async () => {
+    setDoqSaving(true);
+    setDoqStatus(null);
+    try {
+      await Promise.all([
         api.setServerSetting('dns_doq_enabled', String(doqEnabled)),
         api.setServerSetting('dns_doq_port', doqPort.trim() || '853'),
       ]);
       await api.reloadDns();
-      setDnsStatus({ ok: true, text: 'DNS server configuration saved and applied.' });
+      setDoqStatus({ ok: true, text: 'DoQ configuration saved and applied.' });
       await onServerSettingsChanged();
     } catch (err) {
-      setDnsStatus({
+      setDoqStatus({
         ok: false,
-        text: err instanceof Error ? err.message : 'Failed to save DNS configuration.',
+        text: err instanceof Error ? err.message : 'Failed to save DoQ configuration.',
       });
     } finally {
-      setDnsSaving(false);
+      setDoqSaving(false);
     }
   };
 
-  const handleSaveDohBlock = async () => {
+  const handleSaveDoh = async () => {
     setDohSaving(true);
     setDohStatus(null);
     try {
-      await Promise.all([
-        api.setServerSetting('doh_enabled', String(dohEnabled)),
-        api.setServerSetting('dns_query_logging', String(queryLogging)),
-      ]);
+      await api.setServerSetting('doh_enabled', String(dohEnabled));
       await api.reloadDns();
-      setDohStatus({ ok: true, text: 'DoH & logging configuration saved and applied.' });
+      setDohStatus({ ok: true, text: 'DoH configuration saved and applied.' });
       await onServerSettingsChanged();
     } catch (err) {
       setDohStatus({
@@ -265,6 +477,24 @@ export function SettingsPage({
       });
     } finally {
       setDohSaving(false);
+    }
+  };
+
+  const handleSaveLogging = async () => {
+    setLoggingSaving(true);
+    setLoggingStatus(null);
+    try {
+      await api.setServerSetting('dns_query_logging', String(queryLogging));
+      await api.reloadDns();
+      setLoggingStatus({ ok: true, text: 'DNS logging configuration saved and applied.' });
+      await onServerSettingsChanged();
+    } catch (err) {
+      setLoggingStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to save logging configuration.',
+      });
+    } finally {
+      setLoggingSaving(false);
     }
   };
 
@@ -342,26 +572,28 @@ export function SettingsPage({
             >
               <h2 className="text-base font-medium text-white">Color theme</h2>
               <p className="mt-1 text-xs text-zinc-400">
-                Choose the accent color used for active items, buttons, and highlights across the interface.
+                Choose the accent color used for active menu items, buttons, and highlights across the interface.
               </p>
 
               <div className="mt-5 flex flex-wrap gap-2">
-                {(Object.keys(ACCENT_THEMES) as AccentThemeId[]).map((id) => {
+                {(
+                  Object.keys(ACCENT_THEMES) as Exclude<AccentThemeId, 'custom'>[]
+                ).map((id) => {
                   const meta = ACCENT_THEMES[id];
                   const active = themeDraft === id;
                   return (
                     <button
                       key={id}
                       type="button"
-                      onClick={() => handleSelectTheme(id)}
-                      className={`inline-flex items-center gap-2 rounded border px-3 py-1.5 text-xs transition ${
+                      onClick={() => void applyAndPersistTheme(id, customColorDraft)}
+                      className={`inline-flex items-center gap-2 rounded border px-3 py-1.5 text-xs font-medium transition ${
                         active
-                          ? 'border-[var(--accent)] text-white'
-                          : 'border-[#333333] text-zinc-400 hover:border-zinc-500 hover:text-zinc-200'
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                          : 'border-[#333333] text-zinc-300 hover:border-zinc-500 hover:text-white'
                       }`}
                     >
                       <span
-                        className="h-3 w-3 rounded-full"
+                        className="h-3 w-3 rounded-full border border-black/30"
                         style={{ backgroundColor: meta.color }}
                       />
                       <span>{meta.label}</span>
@@ -370,13 +602,46 @@ export function SettingsPage({
                 })}
               </div>
 
+              <div className="mt-4 flex flex-wrap items-center gap-2.5 border-t border-[#2a2a2a] pt-4">
+                <span className="text-xs text-zinc-400">Custom accent:</span>
+                <input
+                  type="color"
+                  value={customColorDraft}
+                  onChange={(e) => void applyAndPersistTheme('custom', e.target.value)}
+                  className="h-7 w-9 cursor-pointer rounded border border-[#363636] bg-[#1e1e1e] p-0.5"
+                />
+                <input
+                  type="text"
+                  value={customColorDraft}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setCustomColorDraft(next);
+                    if (/^#[0-9a-fA-F]{6}$/.test(next)) {
+                      void applyAndPersistTheme('custom', next);
+                    }
+                  }}
+                  className="w-24 rounded border border-[#363636] bg-[#1e1e1e] px-2 py-1 font-mono text-xs text-white focus:border-[var(--accent)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void applyAndPersistTheme('custom', customColorDraft)}
+                  className={`rounded border px-2.5 py-1 text-xs transition ${
+                    themeDraft === 'custom'
+                      ? 'border-[var(--accent)] bg-[var(--accent)] font-medium text-[var(--accent-fg)]'
+                      : 'border-[#363636] text-zinc-300 hover:border-zinc-500'
+                  }`}
+                >
+                  Apply custom
+                </button>
+              </div>
+
               {themeStatus && (
                 <div className="mt-3 text-xs text-zinc-400">{themeStatus}</div>
               )}
             </section>
           )}
 
-          {/* 2. Pipeline visual settings */}
+          {/* 2. Pipeline visual settings + live preview */}
           {showSection('pipeline-visual') && (
             <section
               ref={(el) => {
@@ -390,6 +655,15 @@ export function SettingsPage({
               </p>
 
               <div className="mt-5 space-y-5">
+                <div>
+                  <div className="mb-2 text-xs font-medium text-zinc-200">Live preview</div>
+                  <PipelineVisualPreview
+                    edgeType={visualDraft.edgeType}
+                    animatedEdges={visualDraft.animatedEdges}
+                    edgeColor={visualDraft.edgeColor}
+                  />
+                </div>
+
                 <label className="flex cursor-pointer items-start gap-3">
                   <input
                     type="checkbox"
@@ -494,17 +768,17 @@ export function SettingsPage({
             </section>
           )}
 
-          {/* 3. DNS server configuration */}
-          {showSection('dns-server') && (
+          {/* 3. Plain DNS */}
+          {showSection('dns-plain') && (
             <section
               ref={(el) => {
-                sectionRefs.current['dns-server'] = el;
+                sectionRefs.current['dns-plain'] = el;
               }}
               className="rounded border border-[#2a2a2a] p-6"
             >
-              <h2 className="text-base font-medium text-white">DNS server configuration</h2>
+              <h2 className="text-base font-medium text-white">Plain DNS (UDP &amp; TCP)</h2>
               <p className="mt-1 text-xs text-zinc-400">
-                Configure plain DNS listeners and network binding settings.
+                Configure standard unencrypted DNS listeners and shared bind IP address.
               </p>
 
               <div className="mt-5 space-y-5">
@@ -517,7 +791,7 @@ export function SettingsPage({
                   />
                   <div>
                     <div className="text-xs font-medium text-zinc-200">
-                      Enable plain DNS transport (UDP &amp; TCP)
+                      Enable plain DNS transport
                     </div>
                     <div className="mt-0.5 text-xs text-zinc-400">
                       Accept standard unencrypted DNS queries over both UDP and TCP.
@@ -528,7 +802,7 @@ export function SettingsPage({
                 <div>
                   <label className="block text-xs font-medium text-zinc-200">Listen address</label>
                   <p className="mt-0.5 text-xs text-zinc-400">
-                    IP address to bind the DNS listener on.
+                    IP address to bind Plain DNS, DoT, and DoQ listeners on.
                   </p>
                   <input
                     type="text"
@@ -539,7 +813,7 @@ export function SettingsPage({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-zinc-200">DNS port</label>
+                  <label className="block text-xs font-medium text-zinc-200">Plain DNS port</label>
                   <p className="mt-0.5 text-xs text-zinc-400">
                     Port number for UDP/TCP DNS traffic (default is 53).
                   </p>
@@ -551,6 +825,39 @@ export function SettingsPage({
                   />
                 </div>
 
+                <div className="flex items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleSavePlainDns()}
+                    disabled={plainSaving}
+                    className="rounded bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  >
+                    {plainSaving ? 'Saving...' : 'Save Plain DNS'}
+                  </button>
+                  {plainStatus && (
+                    <span className={`text-xs ${plainStatus.ok ? 'text-zinc-300' : 'text-red-400'}`}>
+                      {plainStatus.text}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* 4. DNS-over-TLS (DoT) */}
+          {showSection('dns-dot') && (
+            <section
+              ref={(el) => {
+                sectionRefs.current['dns-dot'] = el;
+              }}
+              className="rounded border border-[#2a2a2a] p-6"
+            >
+              <h2 className="text-base font-medium text-white">DNS-over-TLS (DoT)</h2>
+              <p className="mt-1 text-xs text-zinc-400">
+                Encrypted DNS over TLS using SNI certificates from the certificate store.
+              </p>
+
+              <div className="mt-5 space-y-5">
                 <label className="flex cursor-pointer items-start gap-3">
                   <input
                     type="checkbox"
@@ -563,15 +870,15 @@ export function SettingsPage({
                       Enable DNS-over-TLS (DoT)
                     </div>
                     <div className="mt-0.5 text-xs text-zinc-400">
-                      Accept encrypted DNS queries over TLS using certificates from the store (SNI).
+                      Listen for encrypted DNS queries over TCP + TLS.
                     </div>
                   </div>
                 </label>
 
                 <div>
-                  <label className="block text-xs font-medium text-zinc-200">DoT port</label>
+                  <label className="block text-xs font-medium text-zinc-200">DoT TCP port</label>
                   <p className="mt-0.5 text-xs text-zinc-400">
-                    TCP port number for DNS-over-TLS traffic (default is 853).
+                    TCP port for DNS-over-TLS (RFC 7858 default is 853).
                   </p>
                   <input
                     type="number"
@@ -581,6 +888,39 @@ export function SettingsPage({
                   />
                 </div>
 
+                <div className="flex items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveDot()}
+                    disabled={dotSaving}
+                    className="rounded bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  >
+                    {dotSaving ? 'Saving...' : 'Save DoT'}
+                  </button>
+                  {dotStatus && (
+                    <span className={`text-xs ${dotStatus.ok ? 'text-zinc-300' : 'text-red-400'}`}>
+                      {dotStatus.text}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* 5. DNS-over-QUIC (DoQ) */}
+          {showSection('dns-doq') && (
+            <section
+              ref={(el) => {
+                sectionRefs.current['dns-doq'] = el;
+              }}
+              className="rounded border border-[#2a2a2a] p-6"
+            >
+              <h2 className="text-base font-medium text-white">DNS-over-QUIC (DoQ)</h2>
+              <p className="mt-1 text-xs text-zinc-400">
+                Encrypted DNS over dedicated QUIC connections using SNI certificates.
+              </p>
+
+              <div className="mt-5 space-y-5">
                 <label className="flex cursor-pointer items-start gap-3">
                   <input
                     type="checkbox"
@@ -593,15 +933,15 @@ export function SettingsPage({
                       Enable DNS-over-QUIC (DoQ)
                     </div>
                     <div className="mt-0.5 text-xs text-zinc-400">
-                      Accept encrypted DNS queries over QUIC using certificates from the store (SNI).
+                      Listen for encrypted DNS queries over UDP + QUIC.
                     </div>
                   </div>
                 </label>
 
                 <div>
-                  <label className="block text-xs font-medium text-zinc-200">DoQ port</label>
+                  <label className="block text-xs font-medium text-zinc-200">DoQ UDP port</label>
                   <p className="mt-0.5 text-xs text-zinc-400">
-                    UDP port number for DNS-over-QUIC traffic (default is 853).
+                    UDP port for DNS-over-QUIC (RFC 9250 default is 853).
                   </p>
                   <input
                     type="number"
@@ -614,15 +954,15 @@ export function SettingsPage({
                 <div className="flex items-center gap-3 pt-1">
                   <button
                     type="button"
-                    onClick={() => void handleSaveDnsBlock()}
-                    disabled={dnsSaving}
+                    onClick={() => void handleSaveDoq()}
+                    disabled={doqSaving}
                     className="rounded bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
                   >
-                    {dnsSaving ? 'Saving...' : 'Save configuration'}
+                    {doqSaving ? 'Saving...' : 'Save DoQ'}
                   </button>
-                  {dnsStatus && (
-                    <span className={`text-xs ${dnsStatus.ok ? 'text-zinc-300' : 'text-red-400'}`}>
-                      {dnsStatus.text}
+                  {doqStatus && (
+                    <span className={`text-xs ${doqStatus.ok ? 'text-zinc-300' : 'text-red-400'}`}>
+                      {doqStatus.text}
                     </span>
                   )}
                 </div>
@@ -630,17 +970,17 @@ export function SettingsPage({
             </section>
           )}
 
-          {/* 4. DoH & Logging */}
-          {showSection('doh-logging') && (
+          {/* 6. DNS-over-HTTPS (DoH) */}
+          {showSection('dns-doh') && (
             <section
               ref={(el) => {
-                sectionRefs.current['doh-logging'] = el;
+                sectionRefs.current['dns-doh'] = el;
               }}
               className="rounded border border-[#2a2a2a] p-6"
             >
-              <h2 className="text-base font-medium text-white">DNS-over-HTTPS &amp; logging</h2>
+              <h2 className="text-base font-medium text-white">DNS-over-HTTPS (DoH)</h2>
               <p className="mt-1 text-xs text-zinc-400">
-                Configure the DoH HTTP endpoint and request logging behavior.
+                Serve encrypted DNS queries over HTTPS (HTTP/1.1, HTTP/2, HTTP/3).
               </p>
 
               <div className="mt-5 space-y-5">
@@ -654,22 +994,7 @@ export function SettingsPage({
                   <div>
                     <div className="text-xs font-medium text-zinc-200">Enable DNS-over-HTTPS</div>
                     <div className="mt-0.5 text-xs text-zinc-400">
-                      Serve public encrypted DNS queries on <code className="text-zinc-300">/dns-query</code>.
-                    </div>
-                  </div>
-                </label>
-
-                <label className="flex cursor-pointer items-start gap-3">
-                  <input
-                    type="checkbox"
-                    checked={queryLogging}
-                    onChange={(e) => setQueryLogging(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
-                  />
-                  <div>
-                    <div className="text-xs font-medium text-zinc-200">Log DNS queries</div>
-                    <div className="mt-0.5 text-xs text-zinc-400">
-                      Write incoming DNS query details to application logs.
+                      Expose public DoH endpoint on <code className="text-zinc-300">/dns-query</code>.
                     </div>
                   </div>
                 </label>
@@ -677,11 +1002,11 @@ export function SettingsPage({
                 <div className="flex items-center gap-3 pt-1">
                   <button
                     type="button"
-                    onClick={() => void handleSaveDohBlock()}
+                    onClick={() => void handleSaveDoh()}
                     disabled={dohSaving}
                     className="rounded bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
                   >
-                    {dohSaving ? 'Saving...' : 'Save configuration'}
+                    {dohSaving ? 'Saving...' : 'Save DoH'}
                   </button>
                   {dohStatus && (
                     <span className={`text-xs ${dohStatus.ok ? 'text-zinc-300' : 'text-red-400'}`}>
@@ -693,7 +1018,55 @@ export function SettingsPage({
             </section>
           )}
 
-          {/* 5. Admin Password */}
+          {/* 7. DNS Logging */}
+          {showSection('dns-logging') && (
+            <section
+              ref={(el) => {
+                sectionRefs.current['dns-logging'] = el;
+              }}
+              className="rounded border border-[#2a2a2a] p-6"
+            >
+              <h2 className="text-base font-medium text-white">DNS logging</h2>
+              <p className="mt-1 text-xs text-zinc-400">
+                Control whether incoming DNS queries are written to application logs.
+              </p>
+
+              <div className="mt-5 space-y-5">
+                <label className="flex cursor-pointer items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={queryLogging}
+                    onChange={(e) => setQueryLogging(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
+                  />
+                  <div>
+                    <div className="text-xs font-medium text-zinc-200">Log DNS queries</div>
+                    <div className="mt-0.5 text-xs text-zinc-400">
+                      Record protocol, client endpoint, and queried domain in `/logs`.
+                    </div>
+                  </div>
+                </label>
+
+                <div className="flex items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveLogging()}
+                    disabled={loggingSaving}
+                    className="rounded bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  >
+                    {loggingSaving ? 'Saving...' : 'Save logging'}
+                  </button>
+                  {loggingStatus && (
+                    <span className={`text-xs ${loggingStatus.ok ? 'text-zinc-300' : 'text-red-400'}`}>
+                      {loggingStatus.text}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* 8. Admin Password */}
           {showSection('security') && (
             <section
               ref={(el) => {
@@ -759,7 +1132,7 @@ export function SettingsPage({
             </section>
           )}
 
-          {/* 6. Host & Database Reset */}
+          {/* 9. Host & Database Reset */}
           {showSection('danger-zone') && (
             <section
               ref={(el) => {

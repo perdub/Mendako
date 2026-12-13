@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import {
   Handle,
   Position,
+  useConnection,
   useUpdateNodeInternals,
   type NodeProps,
 } from '@xyflow/react';
@@ -35,6 +36,12 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
   const accentColor = node.graphObject.color;
   const isVertical = orientation === 'vertical';
   const hasMultiLinks = node.links.length > 1;
+  const isConnectionCandidate = useConnection(
+    (connection) =>
+      connection.inProgress &&
+      connection.fromNode?.id !== id &&
+      !node.isEnter,
+  );
 
   useEffect(() => {
     updateNodeInternals(id);
@@ -49,6 +56,10 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
       }}
       className={`relative min-w-[170px] max-w-[260px] rounded-md border bg-[#181818] text-xs text-white shadow-lg transition ${
         selected ? 'ring-1 ring-white' : ''
+      } ${
+        isConnectionCandidate
+          ? 'hover:border-[var(--accent)] hover:ring-2 hover:ring-[var(--accent)]/60'
+          : ''
       }`}
     >
       {accentColor && (
@@ -62,7 +73,11 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
         <Handle
           type="target"
           position={isVertical ? Position.Top : Position.Left}
-          className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white"
+          className={`!border !border-[#181818] transition-all ${
+            isConnectionCandidate
+              ? '!h-3.5 !w-3.5 !bg-[var(--accent)]'
+              : '!h-3 !w-3 !bg-white'
+          }`}
         />
       )}
 
