@@ -12,6 +12,7 @@ import {
   ScrollText,
   Server,
   Settings,
+  ShieldCheck,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -124,7 +125,16 @@ export function Sidebar({
 
           <div className="pt-2">
             <div className="my-2 border-t border-[#2b2b2b]" />
-            <NavLink to="/logs" onClick={onCloseMobileMenu} className={linkClass}>
+            <NavLink to="/certificates" onClick={onCloseMobileMenu} className={linkClass}>
+              <ShieldCheck className="h-4 w-4 shrink-0" />
+              {sidebarOpen && <span>Certificates</span>}
+            </NavLink>
+
+            <NavLink
+              to="/logs"
+              onClick={onCloseMobileMenu}
+              className={({ isActive }) => `mt-1 ${linkClass({ isActive })}`}
+            >
               <ScrollText className="h-4 w-4 shrink-0" />
               {sidebarOpen && <span>Logs</span>}
             </NavLink>

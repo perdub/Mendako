@@ -208,12 +208,14 @@ namespace Mendako.Services
 
                 var certKey = KeyFactory.NewKey(KeyAlgorithm.ES256);
                 var certChain = await order.Generate(new CsrInfo(), certKey).ConfigureAwait(false);
-                var pem = certChain.ToPem().TrimEnd() + "\n" + certKey.ToPem().TrimStart();
+                var pfxPassword = certificateService.GetPfxPassword();
+                var pfxBytes = certChain.ToPfx(certKey).Build("mendako", pfxPassword);
+                var pfxBase64 = Convert.ToBase64String(pfxBytes);
 
-                using var parsed = CertificateService.LoadX509(pem, "pem");
+                using var parsed = CertificateService.LoadX509(pfxBase64, "pfx", pfxPassword);
                 var entity = await SaveCertificateRecordAsync(
                     targets,
-                    pem,
+                    pfxBase64,
                     parsed,
                     challengeType,
                     environment,
@@ -376,7 +378,7 @@ namespace Mendako.Services
 
             entity.Domain = string.Join(", ", targets);
             entity.Pem = pem;
-            entity.Format = "pem";
+            entity.Format = "pfx";
             entity.IssuedAtUtc = parsed.NotBefore.ToUniversalTime();
             entity.ExpiresAtUtc = parsed.NotAfter.ToUniversalTime();
             entity.ChallengeType = challengeType;

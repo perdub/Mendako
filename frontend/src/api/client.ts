@@ -176,7 +176,7 @@ export interface IssueCertificateRequest {
 export interface ImportCertificateRequest {
   domain: string;
   pem: string;
-  format: string;
+  password?: string | null;
   setAsAdmin: boolean;
 }
 
@@ -289,6 +289,10 @@ export const api = {
   deleteCertificate: (id: string) =>
     requestJson<CertificatesOverview>(`/api/certificates/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    }),
+  restartHost: () =>
+    requestJson<{ restarting: boolean }>('/api/system/restart', {
+      method: 'POST',
     }),
   resetDatabase: () =>
     requestJson<{ reset: boolean; restarting: boolean }>('/api/system/reset', {

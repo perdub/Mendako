@@ -118,6 +118,9 @@ namespace tests.Services
                     Assert.IsType<OkObjectResult>(result);
                     Assert.False(File.Exists(tempDbPath));
                     Assert.False(lifetime.StopCalled);
+
+                    var restartResult = controller.RestartHost(restart: false);
+                    Assert.IsType<OkObjectResult>(restartResult);
                 }
             }
             finally

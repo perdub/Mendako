@@ -10,10 +10,12 @@ namespace Mendako.Services
     public sealed class CertificateService(
         IServiceProvider serviceProvider,
         ILogger<CertificateService> logger,
-        AcmeService? acmeService = null) : BackgroundService
+        AcmeService? acmeService = null,
+        CertificateSecretProvider? secretProvider = null) : BackgroundService
     {
         public const string AdminCertificateIdSettingKey = "admin_certificate_id";
 
+        private readonly CertificateSecretProvider _secretProvider = secretProvider ?? new CertificateSecretProvider();
         private CertificateSnapshot _snapshot = CertificateSnapshot.Empty;
 
         public X509Certificate2? CurrentCertificate => Volatile.Read(ref _snapshot).AdminEntry?.Certificate;
@@ -29,6 +31,13 @@ namespace Mendako.Services
                 Volatile.Read(ref _snapshot).AdminEntry?.Record.ChallengeType,
                 "dns-01",
                 StringComparison.OrdinalIgnoreCase);
+
+        public string GetPfxPassword() => _secretProvider.GetOrCreatePassword();
+
+        public X509Certificate2 LoadCertificate(TlsCertificate record)
+        {
+            return LoadX509(record.Pem, record.Format, _secretProvider.GetOrCreatePassword());
+        }
 
         public override async Task StartAsync(CancellationToken cancellationToken)
         {
@@ -68,6 +77,8 @@ namespace Mendako.Services
             bool ensureFallback = true,
             CancellationToken cancellationToken = default)
         {
+            var pfxPassword = _secretProvider.GetOrCreatePassword();
+
             await using var scope = serviceProvider.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppContext>();
             var certRepo = scope.ServiceProvider.GetService<CertificateRepository>() ?? new CertificateRepository(db);
@@ -76,14 +87,13 @@ namespace Mendako.Services
             var records = await certRepo.GetAllAsync(cancellationToken).ConfigureAwait(false);
             if (records.Count == 0 && ensureFallback)
             {
-                var created = CreateSelfSignedRecord();
+                var created = CreateSelfSignedRecord(pfxPassword);
                 await certRepo.AddAsync(created, cancellationToken).ConfigureAwait(false);
                 await settingsRepo.Write(AdminCertificateIdSettingKey, created.Id.ToString()).ConfigureAwait(false);
                 records = [created];
 
                 logger.LogInformation(
-                    "Generated default self-signed TLS certificate ({Format}) for '{Domain}' with id {Id}.",
-                    created.Format,
+                    "Generated default self-signed TLS certificate (PFX) for '{Domain}' with id {Id}.",
                     created.Domain,
                     created.Id);
             }
@@ -91,7 +101,7 @@ namespace Mendako.Services
             var adminIdRaw = await settingsRepo.Read(AdminCertificateIdSettingKey).ConfigureAwait(false);
             Guid? adminId = Guid.TryParse(adminIdRaw, out var parsedAdminId) ? parsedAdminId : null;
 
-            var loadedEntries = BuildLoadedEntries(records);
+            var loadedEntries = await BuildLoadedEntriesAsync(records, certRepo, pfxPassword, cancellationToken).ConfigureAwait(false);
             var adminEntry = loadedEntries.FirstOrDefault(e => adminId.HasValue && e.Record.Id == adminId.Value)
                 ?? loadedEntries.FirstOrDefault();
 
@@ -129,7 +139,7 @@ namespace Mendako.Services
 
             if (existing is null)
             {
-                existing = CreateSelfSignedRecord();
+                existing = CreateSelfSignedRecord(_secretProvider.GetOrCreatePassword());
                 await certRepo.AddAsync(existing, cancellationToken).ConfigureAwait(false);
             }
 
@@ -138,17 +148,27 @@ namespace Mendako.Services
             return existing;
         }
 
-        public static X509Certificate2 LoadX509(string material, string format)
+        public static X509Certificate2 LoadX509(
+            string material,
+            string format = "pfx",
+            string? password = null,
+            X509KeyStorageFlags keyStorageFlags = X509KeyStorageFlags.DefaultKeySet)
         {
             if (string.Equals(format, "pfx", StringComparison.OrdinalIgnoreCase))
             {
                 var pfxBytes = Convert.FromBase64String(material.Trim());
-                return X509CertificateLoader.LoadPkcs12(pfxBytes, ReadOnlySpan<char>.Empty);
+                return X509CertificateLoader.LoadPkcs12(
+                    pfxBytes,
+                    string.IsNullOrEmpty(password) ? ReadOnlySpan<char>.Empty : password.AsSpan(),
+                    keyStorageFlags);
             }
 
             using var raw = X509Certificate2.CreateFromPem(material, material);
-            var exported = raw.Export(X509ContentType.Pfx);
-            return X509CertificateLoader.LoadPkcs12(exported, ReadOnlySpan<char>.Empty);
+            var exported = raw.Export(X509ContentType.Pfx, password);
+            return X509CertificateLoader.LoadPkcs12(
+                exported,
+                string.IsNullOrEmpty(password) ? ReadOnlySpan<char>.Empty : password.AsSpan(),
+                keyStorageFlags);
         }
 
         public static IReadOnlyList<string> ExtractSans(X509Certificate2? cert)
@@ -202,14 +222,19 @@ namespace Mendako.Services
             }
         }
 
-        private List<LoadedCertEntry> BuildLoadedEntries(IReadOnlyList<TlsCertificate> records)
+        private async Task<List<LoadedCertEntry>> BuildLoadedEntriesAsync(
+            IReadOnlyList<TlsCertificate> records,
+            CertificateRepository certRepo,
+            string pfxPassword,
+            CancellationToken cancellationToken)
         {
             var entries = new List<LoadedCertEntry>();
             foreach (var record in records)
             {
                 try
                 {
-                    var cert = LoadX509(record.Pem, record.Format);
+                    var cert = await LoadOrMigrateRecordAsync(record, certRepo, pfxPassword, cancellationToken)
+                        .ConfigureAwait(false);
                     var patterns = BuildPatterns(record.Domain, cert);
                     entries.Add(new LoadedCertEntry(record, cert, patterns));
                 }
@@ -220,6 +245,54 @@ namespace Mendako.Services
             }
 
             return entries;
+        }
+
+        private async Task<X509Certificate2> LoadOrMigrateRecordAsync(
+            TlsCertificate record,
+            CertificateRepository certRepo,
+            string pfxPassword,
+            CancellationToken cancellationToken)
+        {
+            if (string.Equals(record.Format, "pfx", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    return LoadX509(record.Pem, "pfx", pfxPassword);
+                }
+                catch (CryptographicException) when (!string.IsNullOrEmpty(pfxPassword))
+                {
+                    using var unencrypted = LoadX509(record.Pem, "pfx", null, X509KeyStorageFlags.Exportable);
+                    var encryptedBase64 = Convert.ToBase64String(unencrypted.Export(X509ContentType.Pfx, pfxPassword));
+                    await PersistMigratedPfxAsync(record.Id, encryptedBase64, certRepo, cancellationToken).ConfigureAwait(false);
+                    record.Pem = encryptedBase64;
+                    return LoadX509(encryptedBase64, "pfx", pfxPassword);
+                }
+            }
+
+            using var raw = LoadX509(record.Pem, record.Format, null, X509KeyStorageFlags.Exportable);
+            var migratedBase64 = Convert.ToBase64String(raw.Export(X509ContentType.Pfx, pfxPassword));
+            await PersistMigratedPfxAsync(record.Id, migratedBase64, certRepo, cancellationToken).ConfigureAwait(false);
+            record.Pem = migratedBase64;
+            record.Format = "pfx";
+            return LoadX509(migratedBase64, "pfx", pfxPassword);
+        }
+
+        private async Task PersistMigratedPfxAsync(
+            Guid id,
+            string pfxBase64,
+            CertificateRepository certRepo,
+            CancellationToken cancellationToken)
+        {
+            var tracked = await certRepo.GetByIdAsync(id, cancellationToken).ConfigureAwait(false);
+            if (tracked is null)
+            {
+                return;
+            }
+
+            tracked.Pem = pfxBase64;
+            tracked.Format = "pfx";
+            await certRepo.UpdateAsync(tracked, cancellationToken).ConfigureAwait(false);
+            logger.LogInformation("Migrated certificate '{Id}' ({Domain}) to password-protected PFX.", id, tracked.Domain);
         }
 
         private static IReadOnlyList<string> BuildPatterns(string domainField, X509Certificate2 cert)
@@ -294,7 +367,7 @@ namespace Mendako.Services
             return !label.Contains('.', StringComparison.Ordinal);
         }
 
-        private TlsCertificate CreateSelfSignedRecord()
+        private TlsCertificate CreateSelfSignedRecord(string pfxPassword)
         {
             var now = DateTimeOffset.UtcNow;
             var expires = now.AddYears(1);
@@ -307,7 +380,7 @@ namespace Mendako.Services
                 AddServerExtensions(request);
 
                 using var ephemeral = request.CreateSelfSigned(now.AddDays(-1), expires);
-                var pfxBase64 = Convert.ToBase64String(ephemeral.Export(X509ContentType.Pfx));
+                var pfxBase64 = Convert.ToBase64String(ephemeral.Export(X509ContentType.Pfx, pfxPassword));
                 return new TlsCertificate
                 {
                     Domain = "localhost",
@@ -329,15 +402,13 @@ namespace Mendako.Services
             AddServerExtensions(fallbackRequest);
 
             using var fallbackEphemeral = fallbackRequest.CreateSelfSigned(now.AddDays(-1), expires);
-            var pem = fallbackEphemeral.ExportCertificatePem().TrimEnd()
-                + "\n"
-                + ecdsa.ExportPkcs8PrivateKeyPem().TrimStart();
+            var fallbackPfxBase64 = Convert.ToBase64String(fallbackEphemeral.Export(X509ContentType.Pfx, pfxPassword));
 
             return new TlsCertificate
             {
                 Domain = "localhost",
-                Pem = pem,
-                Format = "pem",
+                Pem = fallbackPfxBase64,
+                Format = "pfx",
                 IssuedAtUtc = fallbackEphemeral.NotBefore.ToUniversalTime(),
                 ExpiresAtUtc = fallbackEphemeral.NotAfter.ToUniversalTime(),
                 ChallengeType = "self-signed",

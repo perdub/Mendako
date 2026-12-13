@@ -5,6 +5,7 @@ using Mendako.Repositories;
 using Mendako.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit.Abstractions;
 using AppContext = Mendako.AppContext;
@@ -14,15 +15,16 @@ namespace tests.Services
     public class CertificateServiceTests(ITestOutputHelper output)
     {
         [Fact]
-        public async Task LoadOrCreateCertificateAsync_CreatesAndPersistsInCertificatesTable_AndReloadsSameCert()
+        public async Task LoadOrCreateCertificateAsync_CreatesEncryptedPfxWithSeparateSecret_AndReloadsSameCert()
         {
             var tempDbPath = Path.Combine(Path.GetTempPath(), $"mendako-cert-tests-{Guid.NewGuid():N}.db");
+            var tempSecretPath = Path.Combine(Path.GetTempPath(), $"mendako-cert-secret-{Guid.NewGuid():N}");
 
             try
             {
                 string firstThumbprint;
 
-                using (var provider = CreateServiceProvider(tempDbPath))
+                using (var provider = CreateServiceProvider(tempDbPath, tempSecretPath))
                 {
                     await using (var scope = provider.CreateAsyncScope())
                     {
@@ -46,6 +48,7 @@ namespace tests.Services
 #pragma warning restore SYSLIB5006
 
                     firstThumbprint = certService.CurrentCertificate.Thumbprint;
+                    Assert.True(File.Exists(tempSecretPath));
 
                     await using (var verifyScope = provider.CreateAsyncScope())
                     {
@@ -54,14 +57,19 @@ namespace tests.Services
 
                         var saved = await certRepo.GetAllAsync();
                         Assert.Single(saved);
+                        Assert.Equal("pfx", saved[0].Format);
                         Assert.Equal("self-signed", saved[0].ChallengeType);
+
+                        // Raw DB PFX cannot be opened without the separate secret
+                        Assert.ThrowsAny<CryptographicException>(() =>
+                            CertificateService.LoadX509(saved[0].Pem, "pfx", null));
 
                         var adminId = await settings.Read(CertificateService.AdminCertificateIdSettingKey);
                         Assert.Equal(saved[0].Id.ToString(), adminId);
                     }
                 }
 
-                using (var reloadProvider = CreateServiceProvider(tempDbPath))
+                using (var reloadProvider = CreateServiceProvider(tempDbPath, tempSecretPath))
                 {
                     var reloadedCertService = reloadProvider.GetRequiredService<CertificateService>();
                     await reloadedCertService.LoadOrCreateCertificateAsync();
@@ -73,10 +81,51 @@ namespace tests.Services
             finally
             {
                 SqliteConnection.ClearAllPools();
-                if (File.Exists(tempDbPath))
+                if (File.Exists(tempDbPath)) File.Delete(tempDbPath);
+                if (File.Exists(tempSecretPath)) File.Delete(tempSecretPath);
+            }
+        }
+
+        [Fact]
+        public async Task LoadOrCreateCertificateAsync_MigratesLegacyPemAndUnencryptedPfxToEncryptedPfx()
+        {
+            var tempDbPath = Path.Combine(Path.GetTempPath(), $"mendako-cert-mig-{Guid.NewGuid():N}.db");
+            var tempSecretPath = Path.Combine(Path.GetTempPath(), $"mendako-cert-secret-{Guid.NewGuid():N}");
+
+            try
+            {
+                using var provider = CreateServiceProvider(tempDbPath, tempSecretPath);
+                await using var scope = provider.CreateAsyncScope();
+                var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                await db.Database.EnsureCreatedAsync();
+
+                var certRepo = scope.ServiceProvider.GetRequiredService<CertificateRepository>();
+                var pemCert = CreateEcdsaPemRecord("legacy-pem.example.com");
+                var unencryptedPfxCert = CreateUnencryptedPfxRecord("legacy-pfx.example.com");
+
+                await certRepo.AddAsync(pemCert);
+                await certRepo.AddAsync(unencryptedPfxCert);
+
+                var certService = provider.GetRequiredService<CertificateService>();
+                await certService.LoadOrCreateCertificateAsync();
+
+                var secret = provider.GetRequiredService<CertificateSecretProvider>().GetOrCreatePassword();
+                var updated = await certRepo.GetAllAsync();
+
+                Assert.Equal(2, updated.Count);
+                Assert.All(updated, row =>
                 {
-                    File.Delete(tempDbPath);
-                }
+                    Assert.Equal("pfx", row.Format);
+                    Assert.ThrowsAny<CryptographicException>(() => CertificateService.LoadX509(row.Pem, "pfx", null));
+                    using var loaded = CertificateService.LoadX509(row.Pem, "pfx", secret);
+                    Assert.True(loaded.HasPrivateKey);
+                });
+            }
+            finally
+            {
+                SqliteConnection.ClearAllPools();
+                if (File.Exists(tempDbPath)) File.Delete(tempDbPath);
+                if (File.Exists(tempSecretPath)) File.Delete(tempSecretPath);
             }
         }
 
@@ -84,10 +133,11 @@ namespace tests.Services
         public async Task SelectCertificate_SupportsWildcardSniAndAdminSelection()
         {
             var tempDbPath = Path.Combine(Path.GetTempPath(), $"mendako-cert-sni-{Guid.NewGuid():N}.db");
+            var tempSecretPath = Path.Combine(Path.GetTempPath(), $"mendako-cert-secret-{Guid.NewGuid():N}");
 
             try
             {
-                using var provider = CreateServiceProvider(tempDbPath);
+                using var provider = CreateServiceProvider(tempDbPath, tempSecretPath);
                 await using (var scope = provider.CreateAsyncScope())
                 {
                     var db = scope.ServiceProvider.GetRequiredService<AppContext>();
@@ -106,9 +156,9 @@ namespace tests.Services
                     await certService.LoadOrCreateCertificateAsync();
                     await certService.SetAdminCertificateAsync(adminCert.Id);
 
-                    var adminThumb = CertificateService.LoadX509(adminCert.Pem, "pem").Thumbprint;
-                    var wildcardThumb = CertificateService.LoadX509(wildcardDohCert.Pem, "pem").Thumbprint;
-                    var exactThumb = CertificateService.LoadX509(exactDohCert.Pem, "pem").Thumbprint;
+                    var adminThumb = certService.LoadCertificate((await certRepo.GetByIdAsync(adminCert.Id))!).Thumbprint;
+                    var wildcardThumb = certService.LoadCertificate((await certRepo.GetByIdAsync(wildcardDohCert.Id))!).Thumbprint;
+                    var exactThumb = certService.LoadCertificate((await certRepo.GetByIdAsync(exactDohCert.Id))!).Thumbprint;
 
                     Assert.Equal(adminThumb, certService.SelectCertificate(null, null)?.Thumbprint);
                     Assert.Equal(adminThumb, certService.SelectCertificate(null, "unknown.host")?.Thumbprint);
@@ -118,7 +168,6 @@ namespace tests.Services
                     Assert.Equal(wildcardThumb, certService.SelectCertificate(null, "node1.dns.example.com")?.Thumbprint);
                     Assert.Equal(wildcardThumb, certService.SelectCertificate(null, "EU.DNS.EXAMPLE.COM")?.Thumbprint);
 
-                    // Multi-level subdomain and apex do NOT match single-label wildcard *.dns.example.com
                     Assert.Equal(adminThumb, certService.SelectCertificate(null, "a.b.dns.example.com")?.Thumbprint);
                     Assert.Equal(adminThumb, certService.SelectCertificate(null, "dns.example.com")?.Thumbprint);
                 }
@@ -126,10 +175,8 @@ namespace tests.Services
             finally
             {
                 SqliteConnection.ClearAllPools();
-                if (File.Exists(tempDbPath))
-                {
-                    File.Delete(tempDbPath);
-                }
+                if (File.Exists(tempDbPath)) File.Delete(tempDbPath);
+                if (File.Exists(tempSecretPath)) File.Delete(tempSecretPath);
             }
         }
 
@@ -158,13 +205,47 @@ namespace tests.Services
             };
         }
 
-        private static ServiceProvider CreateServiceProvider(string dbPath)
+        private static TlsCertificate CreateUnencryptedPfxRecord(string domain)
         {
+            using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var req = new CertificateRequest($"CN={domain}", ecdsa, HashAlgorithmName.SHA256);
+            var san = new SubjectAlternativeNameBuilder();
+            san.AddDnsName(domain);
+            req.CertificateExtensions.Add(san.Build());
+
+            var now = DateTimeOffset.UtcNow;
+            using var cert = req.CreateSelfSigned(now.AddDays(-1), now.AddDays(90));
+            var pfxBase64 = Convert.ToBase64String(cert.Export(X509ContentType.Pfx));
+
+            return new TlsCertificate
+            {
+                Domain = domain,
+                Pem = pfxBase64,
+                Format = "pfx",
+                IssuedAtUtc = cert.NotBefore.ToUniversalTime(),
+                ExpiresAtUtc = cert.NotAfter.ToUniversalTime(),
+                ChallengeType = "manual",
+                Environment = "manual",
+                AutoRenew = false,
+            };
+        }
+
+        private static ServiceProvider CreateServiceProvider(string dbPath, string secretPath)
+        {
+            var config = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Certificates:SecretFilePath"] = secretPath,
+                })
+                .Build();
+
             var services = new ServiceCollection();
             services.AddLogging();
+            services.AddSingleton<IConfiguration>(config);
             services.AddDbContext<AppContext>(options => options.UseSqlite($"Data Source={dbPath}"));
             services.AddScoped<SettingsRepository>();
             services.AddScoped<CertificateRepository>();
+            services.AddSingleton<CertificateSecretProvider>();
             services.AddSingleton<CertificateService>();
             return services.BuildServiceProvider();
         }

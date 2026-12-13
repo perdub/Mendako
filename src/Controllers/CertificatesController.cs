@@ -102,17 +102,26 @@ namespace Mendako.Controllers
         {
             if (string.IsNullOrWhiteSpace(request.Pem))
             {
-                return BadRequest(new { error = "Certificate PEM/PFX data is required." });
+                return BadRequest(new { error = "Base64 PFX data is required." });
             }
 
-            var format = string.Equals(request.Format, "pfx", StringComparison.OrdinalIgnoreCase) ? "pfx" : "pem";
             try
             {
-                using var parsed = CertificateService.LoadX509(request.Pem, format);
+                using var parsed = CertificateService.LoadX509(
+                    request.Pem,
+                    "pfx",
+                    request.Password,
+                    System.Security.Cryptography.X509Certificates.X509KeyStorageFlags.Exportable);
+
                 if (!parsed.HasPrivateKey)
                 {
                     return BadRequest(new { error = "Certificate must include a private key." });
                 }
+
+                var encryptedBase64 = Convert.ToBase64String(
+                    parsed.Export(
+                        System.Security.Cryptography.X509Certificates.X509ContentType.Pfx,
+                        certificateService.GetPfxPassword()));
 
                 var sans = CertificateService.ExtractSans(parsed);
                 var domain = !string.IsNullOrWhiteSpace(request.Domain)
@@ -122,8 +131,8 @@ namespace Mendako.Controllers
                 var entity = new TlsCertificate
                 {
                     Domain = domain,
-                    Pem = request.Pem.Trim(),
-                    Format = format,
+                    Pem = encryptedBase64,
+                    Format = "pfx",
                     IssuedAtUtc = parsed.NotBefore.ToUniversalTime(),
                     ExpiresAtUtc = parsed.NotAfter.ToUniversalTime(),
                     ChallengeType = "manual",
@@ -169,7 +178,7 @@ namespace Mendako.Controllers
             var acme = await acmeService.GetSettingsAsync(cancellationToken).ConfigureAwait(false);
             var (lastAttempt, lastError) = await acmeService.GetLastAttemptStatusAsync().ConfigureAwait(false);
 
-            var items = records.Select(r => MapRecord(r, adminId)).ToList();
+            var items = records.Select(r => MapRecord(certificateService, r, adminId)).ToList();
 
             return new CertificatesOverviewDto(
                 AdminCertificateId: adminId,
@@ -180,7 +189,7 @@ namespace Mendako.Controllers
                 LastAcmeError: lastError);
         }
 
-        private static TlsCertificateDto MapRecord(TlsCertificate record, Guid? adminId)
+        private static TlsCertificateDto MapRecord(CertificateService certService, TlsCertificate record, Guid? adminId)
         {
             var algorithm = string.Empty;
             var thumbprint = string.Empty;
@@ -188,7 +197,7 @@ namespace Mendako.Controllers
 
             try
             {
-                using var parsed = CertificateService.LoadX509(record.Pem, record.Format);
+                using var parsed = certService.LoadCertificate(record);
                 algorithm = parsed.SignatureAlgorithm.FriendlyName ?? parsed.SignatureAlgorithm.Value ?? string.Empty;
                 thumbprint = parsed.Thumbprint;
                 sans = CertificateService.ExtractSans(parsed);

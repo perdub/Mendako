@@ -29,6 +29,7 @@ builder.Services.AddScoped<CertificateRepository>();
 
 builder.Services.AddDbContext<AppContext>();
 
+builder.Services.AddSingleton<CertificateSecretProvider>();
 builder.Services.AddHostedServiceAsSingletone<CertificateService>();
 builder.Services.AddHostedServiceAsSingletone<NetworkInterfaceMonitorService>();
 builder.Services.AddSingleton<AcmeService>();

@@ -10,6 +10,7 @@ import {
   type ServiceStatus,
 } from './api/client';
 import { Sidebar } from './components/Sidebar';
+import { CertificatesPage } from './pages/CertificatesPage';
 import { DatabasePage } from './pages/DatabasePage';
 import { DnsPipelinePage } from './pages/DnsPipelinePage';
 import { LogsPage } from './pages/LogsPage';
@@ -27,6 +28,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/main': 'Main',
   '/dnspipeline': 'DNS Pipeline',
   '/scripts': 'Scripts',
+  '/certificates': 'Certificates',
   '/logs': 'Logs',
   '/settings': 'Settings',
   '/database': 'Database',
@@ -117,26 +119,38 @@ export default function App() {
     void fetchAll();
   }, [fetchAll]);
 
+  const waitForRestartAndReload = useCallback(
+    async (bannerMessage: string) => {
+      setStatus(null);
+      setRestartingBanner(bannerMessage);
+      navigate('/main', { replace: true });
+
+      for (let attempt = 0; attempt < 30; attempt++) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1000));
+        try {
+          await api.getStatus();
+          setRestartingBanner(null);
+          await fetchAll();
+          return;
+        } catch {
+          // Backend is still restarting
+        }
+      }
+
+      setRestartingBanner('Application stopped. Start or refresh once it is back online.');
+    },
+    [fetchAll, navigate],
+  );
+
+  const handleRestartHost = useCallback(async () => {
+    await api.restartHost();
+    await waitForRestartAndReload('Restarting host application...');
+  }, [waitForRestartAndReload]);
+
   const handleResetDatabase = useCallback(async () => {
     await api.resetDatabase();
-    setStatus(null);
-    setRestartingBanner('Database deleted. Waiting for application restart...');
-    navigate('/main', { replace: true });
-
-    for (let attempt = 0; attempt < 30; attempt++) {
-      await new Promise((resolve) => window.setTimeout(resolve, 1000));
-      try {
-        await api.getStatus();
-        setRestartingBanner(null);
-        await fetchAll();
-        return;
-      } catch {
-        // Backend is still restarting
-      }
-    }
-
-    setRestartingBanner('Application stopped. Start or refresh once it is back online.');
-  }, [fetchAll, navigate]);
+    await waitForRestartAndReload('Database deleted. Waiting for application restart...');
+  }, [waitForRestartAndReload]);
 
   const pageTitle = ROUTE_TITLES[location.pathname] ?? 'Mendako';
 
@@ -201,6 +215,10 @@ export default function App() {
             path="/scripts"
             element={<ScriptsPage scripts={scripts} onCompiled={fetchAll} />}
           />
+          <Route
+            path="/certificates"
+            element={<CertificatesPage onCertificatesChanged={fetchAll} />}
+          />
           <Route path="/logs" element={<LogsPage />} />
           <Route
             path="/settings"
@@ -210,6 +228,7 @@ export default function App() {
                 onChangeVisual={handleSettingsChange}
                 serverSettings={serverSettings}
                 onServerSettingsChanged={fetchAll}
+                onRestartHost={handleRestartHost}
                 onResetDatabase={handleResetDatabase}
               />
             }

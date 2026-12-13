@@ -7,5 +7,7 @@ namespace Mendako.Utils
             : Path.Combine(Directory.GetCurrentDirectory(), "data");
 
         public static string DatabasePath => Path.Combine(DataDirectory, "app.db");
+
+        public static string CertificateSecretPath => Path.Combine(DataDirectory, ".cert-secret");
     }
 }

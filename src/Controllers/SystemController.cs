@@ -1,5 +1,4 @@
-using Mendako.Repositories;
-using Mendako.Services;
+using Mendako.Utils;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
 
@@ -12,6 +11,23 @@ namespace Mendako.Controllers
         IHostApplicationLifetime appLifetime,
         ILogger<SystemController> logger) : ControllerBase
     {
+        [HttpPost("restart")]
+        public IActionResult RestartHost([FromQuery] bool restart = true)
+        {
+            logger.LogWarning("Application restart requested.");
+
+            if (restart)
+            {
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(350)).ConfigureAwait(false);
+                    appLifetime.StopApplication();
+                }, CancellationToken.None);
+            }
+
+            return Ok(new { restarting = restart });
+        }
+
         [HttpPost("reset")]
         public async Task<IActionResult> ResetDatabaseAndRestart(
             [FromQuery] bool restart = true,
@@ -25,6 +41,11 @@ namespace Mendako.Controllers
 
             if (restart)
             {
+                if (System.IO.File.Exists(AppPaths.CertificateSecretPath))
+                {
+                    System.IO.File.Delete(AppPaths.CertificateSecretPath);
+                }
+
                 _ = Task.Run(async () =>
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(350)).ConfigureAwait(false);

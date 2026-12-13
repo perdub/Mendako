@@ -7,22 +7,28 @@ RUN mkdir -p /https && dotnet dev-certs https -ep /https/aspnetapp.pfx -p mendak
 # Base runtime stage (also used by Visual Studio Fast Mode debugging)
 FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS base
 WORKDIR /app
-RUN mkdir -p /data
-VOLUME ["/data"]
+
+RUN groupadd --system --gid 10001 mendako \
+    && useradd --system --uid 10001 --gid mendako --home-dir /home/mendako --create-home --shell /usr/sbin/nologin mendako \
+    && mkdir -p /data /home/mendako/.aspnet/DataProtection-Keys \
+    && chown -R mendako:mendako /app /data /home/mendako
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         wget \
         ca-certificates \
+        libcap2-bin \
     && . /etc/os-release \
     && wget -q "https://packages.microsoft.com/config/${ID}/${VERSION_ID}/packages-microsoft-prod.deb" -O /tmp/packages-microsoft-prod.deb \
     && dpkg -i /tmp/packages-microsoft-prod.deb \
     && rm -f /tmp/packages-microsoft-prod.deb \
     && apt-get update \
     && apt-get install -y --no-install-recommends libmsquic \
+    && setcap 'cap_net_bind_service=+ep' "$(readlink -f "$(command -v dotnet)")" \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=cert-gen /https/aspnetapp.pfx /https/aspnetapp.pfx
+COPY --from=cert-gen --chown=mendako:mendako /https/aspnetapp.pfx /https/aspnetapp.pfx
+RUN chown mendako:mendako /https
 
 ENV ASPNETCORE_URLS="https://+:443;http://+:80"
 ENV ASPNETCORE_HTTP_PORTS=80
@@ -68,9 +74,13 @@ ARG APP_VERSION=0.1.0-dev
 ARG GIT_COMMIT=
 ENV APP_VERSION=${APP_VERSION}
 ENV GIT_COMMIT=${GIT_COMMIT}
+ENV HOME=/home/mendako
 WORKDIR /app
 
-COPY --from=backend-build /app/publish ./
-COPY --from=frontend-build /frontend/dist ./wwwroot
+COPY --from=backend-build --chown=mendako:mendako /app/publish ./
+COPY --from=frontend-build --chown=mendako:mendako /frontend/dist ./wwwroot
+
+VOLUME ["/data"]
+USER mendako:mendako
 
 ENTRYPOINT ["dotnet", "Mendako.dll"]
