@@ -5,16 +5,18 @@
       "launchBrowser": true,
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development",
+        "ASPNETCORE_HTTP_PORT": "8080",
         "ASPNETCORE_HTTPS_PORT": "8081"
       },
       "dotnetRunMessages": true,
-      "applicationUrl": "https://localhost:8081"
+      "applicationUrl": "https://localhost:8081;http://localhost:8080"
     },
     "Container (Dockerfile)": {
       "commandName": "Docker",
       "launchBrowser": true,
       "launchUrl": "https://localhost:8081",
       "environmentVariables": {
+        "ASPNETCORE_HTTP_PORTS": "8080",
         "ASPNETCORE_HTTPS_PORTS": "8081"
       },
       "containerRunArguments": "--network host -v \"{ProjectDir}../data:/data\"",

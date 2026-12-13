@@ -156,12 +156,13 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
             animated: settings.animatedEdges,
             markerEnd: {
               type: MarkerType.ArrowClosed,
-              color: '#ffffff',
+              color: settings.edgeColor,
               width: 18,
               height: 18,
             },
             data: {
               edgeKind: settings.edgeType,
+              edgeColor: settings.edgeColor,
               linkLabel: hasMultiLinks ? link.label : undefined,
               onDeleteEdge: handleDeleteEdgeById,
             },
@@ -173,7 +174,14 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       setRfEdges(nextEdges);
       setDirty(false);
     },
-    [handleDeleteEdgeById, setRfEdges, setRfNodes, settings.animatedEdges, settings.edgeType],
+    [
+      handleDeleteEdgeById,
+      setRfEdges,
+      setRfNodes,
+      settings.animatedEdges,
+      settings.edgeColor,
+      settings.edgeType,
+    ],
   );
 
   useEffect(() => {
@@ -185,14 +193,27 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       eds.map((e) => ({
         ...e,
         animated: settings.animatedEdges,
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: settings.edgeColor,
+          width: 18,
+          height: 18,
+        },
         data: {
           ...e.data,
           edgeKind: settings.edgeType,
+          edgeColor: settings.edgeColor,
           onDeleteEdge: handleDeleteEdgeById,
         },
       })),
     );
-  }, [settings.animatedEdges, settings.edgeType, handleDeleteEdgeById, setRfEdges]);
+  }, [
+    settings.animatedEdges,
+    settings.edgeColor,
+    settings.edgeType,
+    handleDeleteEdgeById,
+    setRfEdges,
+  ]);
 
   useEffect(() => {
     if (menu && (menu.directAddSubmenu || submenuOpen)) {
@@ -287,18 +308,25 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
         animated: settings.animatedEdges,
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: '#ffffff',
+          color: settings.edgeColor,
           width: 18,
           height: 18,
         },
         data: {
           edgeKind: settings.edgeType,
+          edgeColor: settings.edgeColor,
           linkLabel: hasMultiLinks ? (matchedLink?.label ?? sourceHandle) : undefined,
           onDeleteEdge: handleDeleteEdgeById,
         },
       };
     },
-    [handleDeleteEdgeById, rfNodes, settings.animatedEdges, settings.edgeType],
+    [
+      handleDeleteEdgeById,
+      rfNodes,
+      settings.animatedEdges,
+      settings.edgeColor,
+      settings.edgeType,
+    ],
   );
 
   const handleConnect = useCallback(

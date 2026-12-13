@@ -24,13 +24,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=cert-gen /https/aspnetapp.pfx /https/aspnetapp.pfx
 
-ENV ASPNETCORE_URLS="https://+:8081"
+ENV ASPNETCORE_URLS="https://+:8081;http://+:8080"
+ENV ASPNETCORE_HTTP_PORTS=8080
 ENV ASPNETCORE_HTTPS_PORT=8081
 ENV ASPNETCORE_Kestrel__Certificates__Default__Path=/https/aspnetapp.pfx
 ENV ASPNETCORE_Kestrel__Certificates__Default__Password=mendako
 
 EXPOSE 53/udp
 EXPOSE 53/tcp
+EXPOSE 8080/tcp
 EXPOSE 8081/tcp
 EXPOSE 8443/tcp
 EXPOSE 8443/udp
@@ -62,6 +64,10 @@ RUN --mount=type=cache,target=/root/.nuget/packages \
 
 # Stage 3: Final image
 FROM base AS final
+ARG APP_VERSION=0.1.0-dev
+ARG GIT_COMMIT=
+ENV APP_VERSION=${APP_VERSION}
+ENV GIT_COMMIT=${GIT_COMMIT}
 WORKDIR /app
 
 COPY --from=backend-build /app/publish ./

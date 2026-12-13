@@ -8,6 +8,9 @@ on:
     branches:
       - main
       - master
+  release:
+    types:
+      - published
   workflow_dispatch:
 
 env:
@@ -71,6 +74,8 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           build-args: |
             BUILD_CONFIGURATION=Release
+            APP_VERSION=${{ steps.meta_release.outputs.version || github.ref_name }}
+            GIT_COMMIT=${{ github.sha }}
           tags: ${{ steps.meta_release.outputs.tags }}
           labels: ${{ steps.meta_release.outputs.labels }}
           cache-from: type=gha
@@ -84,6 +89,8 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           build-args: |
             BUILD_CONFIGURATION=Debug
+            APP_VERSION=${{ steps.meta_debug.outputs.version || github.ref_name }}
+            GIT_COMMIT=${{ github.sha }}
           tags: ${{ steps.meta_debug.outputs.tags }}
           labels: ${{ steps.meta_debug.outputs.labels }}
           cache-from: type=gha

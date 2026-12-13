@@ -17,7 +17,7 @@ namespace Mendako.Services
             var snapshot = CollectInterfaces();
             Interlocked.Exchange(ref _interfaces, snapshot);
 
-            logger.LogInformation("Detected {Count} network interface(s):", snapshot.Count);
+            logger.LogDebug("Detected {Count} network interface(s):", snapshot.Count);
             foreach (var iface in snapshot)
             {
                 var addresses = iface.UnicastAddresses.Count > 0
@@ -30,7 +30,7 @@ namespace Mendako.Services
                     ? string.Join(", ", iface.DnsAddresses)
                     : "none";
 
-                logger.LogInformation(
+                logger.LogDebug(
                     "Interface '{Name}' ({Type}, {Status}) | MAC={Mac} | IPs=[{IPs}] | GW=[{Gateways}] | DNS=[{Dns}] | Desc={Description}",
                     iface.Name,
                     iface.Type,

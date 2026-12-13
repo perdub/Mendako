@@ -11,6 +11,7 @@ import type { EdgeKind } from '../settings/storage';
 
 export interface PipelineEdgeData {
   edgeKind?: EdgeKind;
+  edgeColor?: string;
   linkLabel?: string;
   onDeleteEdge?: (edgeId: string) => void;
   [key: string]: unknown;
@@ -61,7 +62,7 @@ export function PipelineEdge({
         markerEnd={markerEnd}
         interactionWidth={22}
         style={{
-          stroke: selected ? '#ffffff' : '#a1a1aa',
+          stroke: selected ? '#ffffff' : (edgeData?.edgeColor ?? '#a1a1aa'),
           strokeWidth: selected ? 2.5 : 1.75,
         }}
       />

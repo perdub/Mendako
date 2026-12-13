@@ -21,6 +21,7 @@ export const ACCENT_THEMES: Record<AccentThemeId, AccentThemeMeta> = {
 export interface FrontendSettings {
   edgeType: EdgeKind;
   animatedEdges: boolean;
+  edgeColor: string;
   accentTheme: AccentThemeId;
 }
 
@@ -39,6 +40,7 @@ const NODE_ORIENTATIONS_KEY = 'mendako.pipeline.nodeOrientations.v1';
 export const DEFAULT_SETTINGS: FrontendSettings = {
   edgeType: 'smoothstep',
   animatedEdges: true,
+  edgeColor: '#a1a1aa',
   accentTheme: 'green',
 };
 
@@ -51,9 +53,14 @@ export function loadSettings(): FrontendSettings {
       parsed.accentTheme && parsed.accentTheme in ACCENT_THEMES
         ? parsed.accentTheme
         : DEFAULT_SETTINGS.accentTheme;
+    const edgeColor =
+      typeof parsed.edgeColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.edgeColor)
+        ? parsed.edgeColor
+        : DEFAULT_SETTINGS.edgeColor;
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      edgeColor,
       accentTheme,
     };
   } catch {

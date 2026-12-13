@@ -83,12 +83,34 @@ export interface ServerSetting {
   updatedAtUtc?: string | null;
 }
 
+export interface StatusAddress {
+  address: string;
+  prefixLength: number;
+  family: string;
+  scope: 'public' | 'private' | 'link-local' | 'loopback' | string;
+}
+
+export interface StatusInterface {
+  name: string;
+  description: string;
+  type: string;
+  status: string;
+  category: 'primary' | 'virtual' | 'loopback' | string;
+  isVirtual: boolean;
+  addresses: StatusAddress[];
+}
+
 export interface ServiceStatus {
   service: string;
   status: string;
+  version: string;
+  commit: string | null;
+  startedAtUtc: string;
+  uptimeSeconds: number;
   transports: string[];
   pipelineNodeCount: number;
   discoveredScriptCount: number;
+  interfaces: StatusInterface[];
   utcTime: string;
 }
 

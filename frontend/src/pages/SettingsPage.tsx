@@ -33,7 +33,7 @@ const SECTIONS: SectionMeta[] = [
     id: 'pipeline-visual',
     title: 'Pipeline Graph',
     group: 'Visual',
-    keywords: 'pipeline visual animated edges style smoothstep bezier step straight',
+    keywords: 'pipeline visual animated dashed solid lines edges style color smoothstep bezier step straight',
   },
   {
     id: 'dns-server',
@@ -356,9 +356,11 @@ export function SettingsPage({
                     className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
                   />
                   <div>
-                    <div className="text-xs font-medium text-zinc-200">Animated edges</div>
+                    <div className="text-xs font-medium text-zinc-200">
+                      Animated dashed edges
+                    </div>
                     <div className="mt-0.5 text-xs text-zinc-400">
-                      Show animated flow direction along pipeline connections.
+                      Show moving dashed flow lines. Disable for solid lines without dashes.
                     </div>
                   </div>
                 </label>
@@ -384,6 +386,49 @@ export function SettingsPage({
                       </option>
                     ))}
                   </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-200">Edge color</label>
+                  <p className="mt-0.5 text-xs text-zinc-400">
+                    Color of connection lines and direction arrows in the graph.
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <input
+                      type="color"
+                      value={visualDraft.edgeColor}
+                      onChange={(e) =>
+                        setVisualDraft((prev) => ({ ...prev, edgeColor: e.target.value }))
+                      }
+                      className="h-8 w-10 cursor-pointer rounded border border-[#363636] bg-[#1e1e1e] p-0.5"
+                    />
+                    <input
+                      type="text"
+                      value={visualDraft.edgeColor}
+                      onChange={(e) =>
+                        setVisualDraft((prev) => ({ ...prev, edgeColor: e.target.value }))
+                      }
+                      className="w-28 rounded border border-[#363636] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    {['#a1a1aa', '#ffffff', '#68b67b', '#3b82f6', '#f59e0b', '#f43f5e'].map(
+                      (preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() =>
+                            setVisualDraft((prev) => ({ ...prev, edgeColor: preset }))
+                          }
+                          title={preset}
+                          className={`h-6 w-6 rounded border transition ${
+                            visualDraft.edgeColor.toLowerCase() === preset
+                              ? 'border-white ring-1 ring-white'
+                              : 'border-[#363636]'
+                          }`}
+                          style={{ backgroundColor: preset }}
+                        />
+                      ),
+                    )}
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-3 pt-1">

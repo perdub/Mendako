@@ -19,6 +19,7 @@ builder.Configuration.AddEnvironmentVariables();
 builder.Configuration.AddCommandLine(args);
 
 // Add services to the container.
+builder.Services.AddSingleton<AppRuntimeInfo>();
 builder.Services.AddControllers();
 builder.Services.AddSingleton<ScriptCompiler>();
 builder.Services.AddSingleton<ScriptManager<DnsScript>>();
@@ -31,12 +32,21 @@ builder.Services.AddHostedServiceAsSingletone<CertificateService>();
 builder.Services.AddHostedServiceAsSingletone<NetworkInterfaceMonitorService>();
 builder.Services.AddHostedServiceAsSingletone<DnsListenService>();
 
-builder.WebHost.ConfigureKestrel((context, serverOptions) =>
-{
-    var httpsPort = context.Configuration.GetValue<int?>("WebServer:HttpsPort")
-        ?? context.Configuration.GetValue<int?>("ASPNETCORE_HTTPS_PORT")
-        ?? 8081;
+var httpsPort = builder.Configuration.GetValue<int?>("WebServer:HttpsPort")
+    ?? builder.Configuration.GetValue<int?>("ASPNETCORE_HTTPS_PORT")
+    ?? 8081;
+var httpPort = builder.Configuration.GetValue<int?>("WebServer:HttpPort")
+    ?? builder.Configuration.GetValue<int?>("ASPNETCORE_HTTP_PORT")
+    ?? 8080;
 
+builder.Services.AddHttpsRedirection(options =>
+{
+    options.HttpsPort = httpsPort;
+});
+
+builder.WebHost.ConfigureKestrel((_, serverOptions) =>
+{
+    serverOptions.ListenAnyIP(httpPort);
     serverOptions.ListenAnyIP(httpsPort, listenOptions =>
     {
         listenOptions.UseHttps(httpsOptions =>
@@ -60,6 +70,7 @@ await using (var scope = app.Services.CreateAsyncScope())
 await app.Services.GetRequiredService<CertificateService>().LoadOrCreateCertificateAsync().ConfigureAwait(false);
 await app.Services.GetRequiredService<GraphManager<DnsScript>>().LoadFromDb().ConfigureAwait(false);
 
+app.UseHttpsRedirection();
 app.UseRouting();
 
 app.UseDefaultFiles();
