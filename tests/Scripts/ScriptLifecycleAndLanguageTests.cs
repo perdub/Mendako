@@ -208,6 +208,21 @@ namespace tests.Scripts
             var completions = await session.GetCompletionsAsync(validForCompletion, dotLineIndex + 1, dotCol, ".");
             Assert.Contains(completions, c => string.Equals(c.Label, "Domain", StringComparison.Ordinal));
 
+            var prefixCode = """
+                public class PrefixSample : DnsScript
+                {
+                    public override ValueTask Process(DnsContext dnsContext)
+                    {
+                        Ret
+                    }
+                }
+                """;
+            var prefixLines = prefixCode.Split('\n');
+            var retIdx = Array.FindIndex(prefixLines, l => l.Contains("Ret", StringComparison.Ordinal));
+            var retCol = prefixLines[retIdx].IndexOf("Ret", StringComparison.Ordinal) + 4;
+            var prefixCompletions = await session.GetCompletionsAsync(prefixCode, retIdx + 1, retCol, null);
+            Assert.Contains(prefixCompletions, c => string.Equals(c.Label, "ReturnCode", StringComparison.Ordinal));
+
             var hover = await session.GetHoverAsync(validForCompletion, dotLineIndex + 1, dotCol);
             Assert.NotNull(hover);
             Assert.Contains("Domain", hover.Markdown, StringComparison.Ordinal);

@@ -70,6 +70,8 @@ interface PendingRequest {
   timer: number;
 }
 
+export type LanguageWsStatus = 'connecting' | 'connected' | 'disconnected' | 'error';
+
 export class ScriptLanguageWsClient {
   private ws: WebSocket | null = null;
   private connectPromise: Promise<WebSocket> | null = null;
@@ -77,13 +79,22 @@ export class ScriptLanguageWsClient {
   private pending = new Map<string, PendingRequest>();
   private disposed = false;
   private onDiagnostics?: (diagnostics: ScriptDiagnosticDto[]) => void;
+  private onStatusChange?: (status: LanguageWsStatus) => void;
 
-  constructor(onDiagnostics?: (diagnostics: ScriptDiagnosticDto[]) => void) {
+  constructor(
+    onDiagnostics?: (diagnostics: ScriptDiagnosticDto[]) => void,
+    onStatusChange?: (status: LanguageWsStatus) => void,
+  ) {
     this.onDiagnostics = onDiagnostics;
+    this.onStatusChange = onStatusChange;
   }
 
   public setDiagnosticsHandler(handler: (diagnostics: ScriptDiagnosticDto[]) => void): void {
     this.onDiagnostics = handler;
+  }
+
+  public setStatusHandler(handler: (status: LanguageWsStatus) => void): void {
+    this.onStatusChange = handler;
   }
 
   public async syncDiagnostics(code: string): Promise<ScriptDiagnosticDto[]> {
@@ -162,6 +173,7 @@ export class ScriptLanguageWsClient {
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${protocol}//${window.location.host}/api/scripts/ws`;
+    this.onStatusChange?.('connecting');
 
     this.connectPromise = new Promise<WebSocket>((resolve, reject) => {
       const socket = new WebSocket(url);
@@ -169,6 +181,7 @@ export class ScriptLanguageWsClient {
       socket.onopen = () => {
         this.ws = socket;
         this.connectPromise = null;
+        this.onStatusChange?.('connected');
         resolve(socket);
       };
 
@@ -192,6 +205,7 @@ export class ScriptLanguageWsClient {
 
       socket.onerror = () => {
         this.connectPromise = null;
+        this.onStatusChange?.('error');
         reject(new Error('WebSocket language connection failed.'));
       };
 
@@ -200,6 +214,9 @@ export class ScriptLanguageWsClient {
           this.ws = null;
         }
         this.connectPromise = null;
+        if (!this.disposed) {
+          this.onStatusChange?.('disconnected');
+        }
       };
     });
 
@@ -266,7 +283,7 @@ export function registerCSharpLanguageProviders(
   onMetadataDefinition: (def: ScriptDefinitionDto) => void,
 ): MonacoDisposable[] {
   const completionDisposable = monaco.languages.registerCompletionItemProvider('csharp', {
-    triggerCharacters: ['.', ' '],
+    triggerCharacters: ['.'],
     provideCompletionItems: async (
       model: MonacoModel,
       position: MonacoPosition,

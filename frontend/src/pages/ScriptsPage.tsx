@@ -24,6 +24,7 @@ import {
 import {
   registerCSharpLanguageProviders,
   ScriptLanguageWsClient,
+  type LanguageWsStatus,
   type MonacoDisposable,
   type MonacoStandaloneEditor,
   type ScriptDefinitionDto,
@@ -77,12 +78,13 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<ScriptDiagnosticDto[]>([]);
+  const [wsStatus, setWsStatus] = useState<LanguageWsStatus>('connecting');
+  const [monacoReady, setMonacoReady] = useState<Monaco | null>(null);
   const [metadataPreview, setMetadataPreview] = useState<ScriptDefinitionDto | null>(null);
 
   const editorRef = useRef<MonacoStandaloneEditor | null>(null);
   const monacoRef = useRef<Monaco | null>(null);
   const wsClientRef = useRef<ScriptLanguageWsClient | null>(null);
-  const disposablesRef = useRef<MonacoDisposable[]>([]);
 
   const applyDiagnosticsToEditor = useCallback((items: ScriptDiagnosticDto[]) => {
     setDiagnostics(items);
@@ -129,18 +131,27 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
   }, [loadSources]);
 
   useEffect(() => {
-    const client = new ScriptLanguageWsClient(applyDiagnosticsToEditor);
+    const client = new ScriptLanguageWsClient(applyDiagnosticsToEditor, setWsStatus);
     wsClientRef.current = client;
 
+    let disposables: MonacoDisposable[] = [];
+    if (monacoReady) {
+      disposables = registerCSharpLanguageProviders(
+        monacoReady,
+        client,
+        (def) => setMetadataPreview(def),
+      );
+      void client.syncDiagnostics(editorRef.current?.getValue() ?? code).catch(() => {});
+    }
+
     return () => {
-      for (const d of disposablesRef.current) {
+      for (const d of disposables) {
         d.dispose();
       }
-      disposablesRef.current = [];
       client.dispose();
       wsClientRef.current = null;
     };
-  }, [applyDiagnosticsToEditor]);
+  }, [applyDiagnosticsToEditor, monacoReady]);
 
   useEffect(() => {
     const client = wsClientRef.current;
@@ -153,7 +164,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
     }, 300);
 
     return () => window.clearTimeout(timer);
-  }, [code, activeSource?.id]);
+  }, [code, activeSource?.id, monacoReady]);
 
   const handleEditorMount = (
     editor: MonacoStandaloneEditor,
@@ -161,19 +172,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
   ) => {
     editorRef.current = editor;
     monacoRef.current = monaco;
-
-    for (const d of disposablesRef.current) {
-      d.dispose();
-    }
-
-    if (wsClientRef.current) {
-      disposablesRef.current = registerCSharpLanguageProviders(
-        monaco,
-        wsClientRef.current,
-        (def) => setMetadataPreview(def),
-      );
-      void wsClientRef.current.syncDiagnostics(editor.getValue()).catch(() => {});
-    }
+    setMonacoReady(monaco);
   };
 
   const handleSelectSource = async (id: string) => {
@@ -572,6 +571,9 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
                 automaticLayout: true,
                 tabSize: 4,
                 padding: { top: 12 },
+                quickSuggestions: { other: true, comments: false, strings: false },
+                suggestOnTriggerCharacters: true,
+                wordBasedSuggestions: 'off',
               }}
             />
           </div>
@@ -661,7 +663,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
               Output &amp; Diagnostics
             </span>
             <span className="text-[11px] text-zinc-500">
-              Roslyn: {errorCount} error(s), {diagnostics.length - errorCount} warning/info
+              WS: {wsStatus} · Roslyn: {errorCount} error(s), {diagnostics.length - errorCount} warning/info
             </span>
           </div>
 

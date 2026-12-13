@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using Mendako.DTOs;
 
 namespace Mendako.Services
@@ -8,6 +9,8 @@ namespace Mendako.Services
 
         private readonly LogEntryDto[] _buffer = new LogEntryDto[MaxEntries];
         private readonly Lock _lock = new();
+        private readonly Dictionary<long, Channel<LogStreamEvent>> _subscribers = [];
+        private long _nextSubscriberId;
         private int _head;
         private int _count;
         private long _nextId;
@@ -37,7 +40,56 @@ namespace Mendako.Services
                 {
                     _head = (_head + 1) % MaxEntries;
                 }
+
+                var streamEvent = new LogStreamEvent(false, entry, _count);
+                foreach (var channel in _subscribers.Values)
+                {
+                    channel.Writer.TryWrite(streamEvent);
+                }
             }
+        }
+
+        public (long SubscriptionId, ChannelReader<LogStreamEvent> Reader) Subscribe()
+        {
+            var channel = Channel.CreateBounded<LogStreamEvent>(new BoundedChannelOptions(2048)
+            {
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+                SingleWriter = false,
+            });
+
+            lock (_lock)
+            {
+                var id = ++_nextSubscriberId;
+                _subscribers[id] = channel;
+                return (id, channel.Reader);
+            }
+        }
+
+        public void Unsubscribe(long subscriptionId)
+        {
+            lock (_lock)
+            {
+                if (_subscribers.Remove(subscriptionId, out var channel))
+                {
+                    channel.Writer.TryComplete();
+                }
+            }
+        }
+
+        public static bool MatchesFilter(LogEntryDto entry, LogLevel? minLevel, string? search)
+        {
+            if (minLevel.HasValue && ParseLevel(entry.Level) < minLevel.Value)
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(search) && !MatchesSearch(entry, search.Trim()))
+            {
+                return false;
+            }
+
+            return true;
         }
 
         public LogsResponseDto Query(
@@ -98,6 +150,12 @@ namespace Mendako.Services
                 Array.Clear(_buffer);
                 _head = 0;
                 _count = 0;
+
+                var clearedEvent = new LogStreamEvent(true, null, 0);
+                foreach (var channel in _subscribers.Values)
+                {
+                    channel.Writer.TryWrite(clearedEvent);
+                }
             }
         }
 
@@ -114,5 +172,7 @@ namespace Mendako.Services
                 || entry.Category.Contains(needle, StringComparison.OrdinalIgnoreCase)
                 || (entry.Exception is not null && entry.Exception.Contains(needle, StringComparison.OrdinalIgnoreCase));
         }
+
+        public sealed record LogStreamEvent(bool Cleared, LogEntryDto? Entry, int TotalCount);
     }
 }

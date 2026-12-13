@@ -1,8 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, Search, Trash2 } from 'lucide-react';
 import { api, type LogEntry } from '../api/client';
+import { loadLogsPreferences, saveLogsPreferences } from '../settings/storage';
 
 const LOG_LEVELS = ['Trace', 'Debug', 'Information', 'Warning', 'Error', 'Critical'] as const;
+const MAX_DISPLAY_ENTRIES = 1000;
+
+interface LogWsMessage {
+  type: 'snapshot' | 'entry' | 'cleared' | string;
+  capacity?: number;
+  totalCount?: number;
+  entries?: LogEntry[];
+  entry?: LogEntry;
+}
 
 function levelBadgeClass(level: string): string {
   switch (level) {
@@ -21,21 +31,33 @@ function levelBadgeClass(level: string): string {
 }
 
 export function LogsPage() {
+  const [initialPrefs] = useState(() => loadLogsPreferences());
   const [entries, setEntries] = useState<LogEntry[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [capacity, setCapacity] = useState(32768);
-  const [minLevel, setMinLevel] = useState<string>('Information');
-  const [search, setSearch] = useState('');
-  const [live, setLive] = useState(true);
+  const [minLevel, setMinLevel] = useState<string>(initialPrefs.minLevel);
+  const [search, setSearch] = useState(initialPrefs.search);
+  const [live, setLive] = useState(initialPrefs.live);
+  const [autoScroll, setAutoScroll] = useState(initialPrefs.autoScroll);
+  const [wsState, setWsState] = useState<'connected' | 'connecting' | 'paused'>(
+    initialPrefs.live ? 'connecting' : 'paused',
+  );
   const [loading, setLoading] = useState(false);
 
   const listEndRef = useRef<HTMLDivElement>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const filterRef = useRef({ minLevel, search });
+
+  useEffect(() => {
+    filterRef.current = { minLevel, search };
+    saveLogsPreferences({ minLevel, search, live, autoScroll });
+  }, [minLevel, search, live, autoScroll]);
 
   const fetchLogs = useCallback(async () => {
     setLoading(true);
     try {
       const data = await api.getLogs({
-        limit: 1000,
+        limit: MAX_DISPLAY_ENTRIES,
         level: minLevel,
         search: search.trim() || undefined,
       });
@@ -50,16 +72,126 @@ export function LogsPage() {
   }, [minLevel, search]);
 
   useEffect(() => {
-    void fetchLogs();
-  }, [fetchLogs]);
+    if (!live) {
+      setWsState('paused');
+      if (wsRef.current && wsRef.current.readyState <= WebSocket.OPEN) {
+        wsRef.current.close();
+      }
+      wsRef.current = null;
+      void fetchLogs();
+      return;
+    }
+
+    let cancelled = false;
+    let reconnectTimer: number | null = null;
+
+    const connect = () => {
+      if (cancelled) return;
+      setWsState('connecting');
+
+      const { minLevel: lvl, search: q } = filterRef.current;
+      const qs = new URLSearchParams({
+        level: lvl,
+        search: q.trim(),
+        limit: String(MAX_DISPLAY_ENTRIES),
+      });
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const socket = new WebSocket(`${protocol}//${window.location.host}/api/logs/ws?${qs.toString()}`);
+      wsRef.current = socket;
+
+      socket.onopen = () => {
+        if (!cancelled) {
+          setWsState('connected');
+        }
+      };
+
+      socket.onmessage = (event) => {
+        if (cancelled) return;
+        try {
+          const msg = JSON.parse(String(event.data)) as LogWsMessage;
+          if (msg.type === 'snapshot') {
+            setEntries(msg.entries ?? []);
+            if (typeof msg.totalCount === 'number') setTotalCount(msg.totalCount);
+            if (typeof msg.capacity === 'number') setCapacity(msg.capacity);
+          } else if (msg.type === 'entry' && msg.entry) {
+            const incoming = msg.entry;
+            setEntries((prev) => {
+              const next = [...prev, incoming];
+              return next.length > MAX_DISPLAY_ENTRIES
+                ? next.slice(next.length - MAX_DISPLAY_ENTRIES)
+                : next;
+            });
+            if (typeof msg.totalCount === 'number') setTotalCount(msg.totalCount);
+          } else if (msg.type === 'cleared') {
+            setEntries([]);
+            setTotalCount(0);
+          }
+        } catch {
+          // Ignore malformed log frames
+        }
+      };
+
+      socket.onclose = () => {
+        if (wsRef.current === socket) {
+          wsRef.current = null;
+        }
+        if (!cancelled) {
+          setWsState('connecting');
+          reconnectTimer = window.setTimeout(connect, 1500);
+        }
+      };
+
+      socket.onerror = () => {
+        socket.close();
+      };
+    };
+
+    connect();
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+      }
+      if (wsRef.current && wsRef.current.readyState <= WebSocket.OPEN) {
+        wsRef.current.close();
+      }
+      wsRef.current = null;
+    };
+  }, [live]);
 
   useEffect(() => {
-    if (!live) return;
-    const timer = window.setInterval(() => {
-      void fetchLogs();
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [live, fetchLogs]);
+    if (!live) {
+      const timer = window.setTimeout(() => {
+        void fetchLogs();
+      }, 150);
+      return () => window.clearTimeout(timer);
+    }
+
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+
+    const timer = window.setTimeout(() => {
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'filter',
+            level: minLevel,
+            search: search.trim(),
+            limit: MAX_DISPLAY_ENTRIES,
+          }),
+        );
+      }
+    }, 150);
+
+    return () => window.clearTimeout(timer);
+  }, [minLevel, search, live, fetchLogs]);
+
+  useEffect(() => {
+    if (autoScroll && entries.length > 0) {
+      listEndRef.current?.scrollIntoView({ behavior: 'auto' });
+    }
+  }, [entries.length, autoScroll]);
 
   const handleClear = async () => {
     try {
@@ -107,7 +239,19 @@ export function LogsPage() {
                 : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400 hover:text-white'
             }`}
           >
-            Live
+            {wsState === 'connected' ? 'WS Live' : wsState === 'connecting' ? 'Connecting...' : 'Live (Off)'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setAutoScroll((v) => !v)}
+            className={`rounded border px-2.5 py-1.5 text-xs transition ${
+              autoScroll
+                ? 'border-[var(--accent)] text-white'
+                : 'border-[#3c3c3c] text-zinc-400 hover:text-white'
+            }`}
+          >
+            Auto-scroll
           </button>
         </div>
 

@@ -108,6 +108,7 @@ app.UseStaticFiles();
 
 app.MapControllers();
 app.MapScriptLanguageWebSocket();
+app.MapLogsWebSocket();
 app.MapDoH();
 app.MapFallbackToFile("index.html");
 

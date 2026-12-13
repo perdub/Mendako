@@ -116,13 +116,16 @@ namespace Mendako.Scripts
 
                 var list = await service.GetCompletionsAsync(doc, position, trigger, cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
-                if (list is null)
+                if (list is null || list.ItemsList.Count == 0)
                 {
                     return [];
                 }
 
-                return list.ItemsList
-                    .Take(120)
+                var prefix = ExtractIdentifierPrefix(text, position);
+                var items = FilterAndRankCompletions(list.ItemsList, prefix);
+
+                return items
+                    .Take(200)
                     .Select(MapCompletionItem)
                     .ToList();
             }
@@ -263,6 +266,69 @@ namespace Mendako.Scripts
             var textLine = text.Lines[lineIndex];
             var colOffset = Math.Clamp(column - 1, 0, textLine.Span.Length);
             return textLine.Start + colOffset;
+        }
+
+        private static string ExtractIdentifierPrefix(SourceText text, int position)
+        {
+            var idx = position - 1;
+            while (idx >= 0)
+            {
+                var ch = text[idx];
+                if (char.IsLetterOrDigit(ch) || ch == '_')
+                {
+                    idx--;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            var start = idx + 1;
+            return start < position
+                ? text.ToString(TextSpan.FromBounds(start, position))
+                : string.Empty;
+        }
+
+        private static IEnumerable<CompletionItem> FilterAndRankCompletions(
+            IReadOnlyList<CompletionItem> items,
+            string prefix)
+        {
+            if (string.IsNullOrEmpty(prefix))
+            {
+                return items.OrderBy(i => GetTagPriority(i.Tags)).ThenBy(i => i.SortText, StringComparer.OrdinalIgnoreCase);
+            }
+
+            return items
+                .Where(i =>
+                    i.FilterText.Contains(prefix, StringComparison.OrdinalIgnoreCase)
+                    || i.DisplayText.Contains(prefix, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(i => i.FilterText.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenBy(i => GetTagPriority(i.Tags))
+                .ThenBy(i => i.SortText, StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static int GetTagPriority(ImmutableArray<string> tags)
+        {
+            foreach (var tag in tags)
+            {
+                if (tag is WellKnownTags.Local or WellKnownTags.Parameter)
+                {
+                    return 0;
+                }
+
+                if (tag is WellKnownTags.Property or WellKnownTags.Method or WellKnownTags.Field)
+                {
+                    return 1;
+                }
+
+                if (tag is WellKnownTags.Keyword)
+                {
+                    return 2;
+                }
+            }
+
+            return 3;
         }
 
         private static ScriptDiagnosticDto MapDiagnostic(Diagnostic diagnostic)

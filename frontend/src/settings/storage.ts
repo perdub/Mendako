@@ -220,3 +220,43 @@ export function clearPipelineDraft(graphName: string): void {
     // Ignore storage errors
   }
 }
+
+export interface LogsPreferences {
+  minLevel: string;
+  search: string;
+  live: boolean;
+  autoScroll: boolean;
+}
+
+const LOGS_PREFS_KEY = 'mendako.logs.prefs.v1';
+
+export const DEFAULT_LOGS_PREFS: LogsPreferences = {
+  minLevel: 'Information',
+  search: '',
+  live: true,
+  autoScroll: true,
+};
+
+export function loadLogsPreferences(): LogsPreferences {
+  try {
+    const raw = localStorage.getItem(LOGS_PREFS_KEY);
+    if (!raw) return DEFAULT_LOGS_PREFS;
+    const parsed = JSON.parse(raw) as Partial<LogsPreferences>;
+    return {
+      minLevel: typeof parsed.minLevel === 'string' && parsed.minLevel ? parsed.minLevel : 'Information',
+      search: typeof parsed.search === 'string' ? parsed.search : '',
+      live: typeof parsed.live === 'boolean' ? parsed.live : true,
+      autoScroll: typeof parsed.autoScroll === 'boolean' ? parsed.autoScroll : true,
+    };
+  } catch {
+    return DEFAULT_LOGS_PREFS;
+  }
+}
+
+export function saveLogsPreferences(prefs: LogsPreferences): void {
+  try {
+    localStorage.setItem(LOGS_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota errors
+  }
+}

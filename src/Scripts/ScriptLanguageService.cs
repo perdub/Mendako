@@ -1,5 +1,9 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Completion;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Formatting;
 using Microsoft.CodeAnalysis.Host.Mef;
+using Microsoft.CodeAnalysis.QuickInfo;
 
 namespace Mendako.Scripts
 {
@@ -9,7 +13,19 @@ namespace Mendako.Scripts
     public sealed class ScriptLanguageService
     {
         private readonly Lazy<MefHostServices> _hostServices = new(() =>
-            MefHostServices.Create(MefHostServices.DefaultAssemblies));
+        {
+            var assemblies = MefHostServices.DefaultAssemblies
+                .Concat(
+                [
+                    typeof(Workspace).Assembly,
+                    typeof(CSharpCompilation).Assembly,
+                    typeof(CompletionService).Assembly,
+                    typeof(QuickInfoService).Assembly,
+                    typeof(CSharpFormattingOptions).Assembly,
+                ])
+                .Distinct();
+            return MefHostServices.Create(assemblies);
+        });
 
         private readonly Lazy<IReadOnlyList<MetadataReference>> _references = new(ScriptCompiler.GetMetadataReferences);
 
