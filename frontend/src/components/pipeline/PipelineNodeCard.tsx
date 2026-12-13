@@ -5,8 +5,8 @@ import {
   useUpdateNodeInternals,
   type NodeProps,
 } from '@xyflow/react';
-import type { PipelineNode } from '../api/client';
-import type { NodeOrientation } from '../settings/storage';
+import type { PipelineNode } from '../../api/client';
+import type { NodeOrientation } from '../../settings/storage';
 
 export interface PipelineNodeCardData {
   node: PipelineNode;

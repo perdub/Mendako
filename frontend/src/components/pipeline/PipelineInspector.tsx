@@ -7,8 +7,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { NodeProperty, PipelineNode } from '../api/client';
-import type { NodeOrientation } from '../settings/storage';
+import type { NodeProperty, PipelineNode } from '../../api/client';
+import type { NodeOrientation } from '../../settings/storage';
 import { ColorWheelPicker } from './ColorWheelPicker';
 
 interface ArrayPropertyEditorProps {

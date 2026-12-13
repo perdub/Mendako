@@ -7,7 +7,7 @@ import {
   type EdgeProps,
 } from '@xyflow/react';
 import { X } from 'lucide-react';
-import type { EdgeKind } from '../settings/storage';
+import type { EdgeKind } from '../../settings/storage';
 
 export interface PipelineEdgeData {
   edgeKind?: EdgeKind;
