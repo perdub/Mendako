@@ -99,7 +99,12 @@ app.UseWhen(
     context => !context.Request.Path.StartsWithSegments("/.well-known/acme-challenge", StringComparison.OrdinalIgnoreCase),
     branch => branch.UseHttpsRedirection());
 app.UseRouting();
-app.UseWebSockets();
+app.UseMiddleware<WebSocketOriginMiddleware>();
+app.UseWebSockets(new WebSocketOptions
+{
+    KeepAliveInterval = TimeSpan.FromSeconds(30),
+    KeepAliveTimeout = TimeSpan.FromSeconds(15),
+});
 
 app.UseMiddleware<ApiAuthMiddleware>();
 

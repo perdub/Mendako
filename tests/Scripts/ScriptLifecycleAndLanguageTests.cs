@@ -5,6 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Mendako.DTOs;
 using Mendako.Endpoints;
+using Mendako.Middleware;
 using Mendako.Models;
 using Mendako.Scripts;
 using Mendako.Scripts.Default.Dns;
@@ -15,6 +16,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -250,6 +252,101 @@ namespace tests.Scripts
             Assert.NotNull(sourceDef);
             Assert.Equal("source", sourceDef.Kind);
             Assert.Equal(3, sourceDef.StartLine);
+        }
+
+        [Fact]
+        public async Task ScriptLanguageService_ProvidesSemanticTokensResolveSignatureCodeActionsFormatAndRename()
+        {
+            var langService = new ScriptLanguageService();
+            using var session = langService.CreateSession();
+
+            var ideCode = """
+                public class IdeFeatureSample : DnsScript
+                {
+                    private string _prefix = "x";
+
+                    public override ValueTask Process(DnsContext dnsContext)
+                    {
+                        var text = string.Join(",", dnsContext.Domain, _prefix);
+                        return ValueTask.CompletedTask;
+                    }
+                }
+                """;
+
+            // 1. Semantic tokens
+            var tokens = await session.GetSemanticTokensAsync(ideCode);
+            Assert.True(tokens.Data.Count >= 20);
+            Assert.Equal(0, tokens.Data.Count % 5);
+
+            // 2. Completion resolve
+            var lines = ideCode.Split('\n');
+            var joinLineIdx = Array.FindIndex(lines, l => l.Contains("dnsContext.Domain", StringComparison.Ordinal));
+            var domainCol = lines[joinLineIdx].IndexOf("Domain", StringComparison.Ordinal) + 1;
+            var completions = await session.GetCompletionsAsync(ideCode, joinLineIdx + 1, domainCol, ".");
+            var domainItem = Assert.Single(completions, c => string.Equals(c.Label, "Domain", StringComparison.Ordinal));
+            Assert.False(string.IsNullOrEmpty(domainItem.ItemId));
+            var resolved = await session.ResolveCompletionAsync(domainItem.ItemId!);
+            Assert.NotNull(resolved);
+            Assert.Contains("Domain", resolved.Detail ?? string.Empty, StringComparison.Ordinal);
+
+            // 3. Signature help inside string.Join(...)
+            var commaCol = lines[joinLineIdx].IndexOf("dnsContext.Domain", StringComparison.Ordinal) + 1;
+            var sigHelp = await session.GetSignatureHelpAsync(ideCode, joinLineIdx + 1, commaCol);
+            Assert.NotNull(sigHelp);
+            Assert.NotEmpty(sigHelp.Signatures);
+            Assert.Equal(1, sigHelp.ActiveParameter);
+
+            // 4. Rename local symbol _prefix -> _suffix
+            var fieldLineIdx = Array.FindIndex(lines, l => l.Contains("_prefix", StringComparison.Ordinal));
+            var fieldCol = lines[fieldLineIdx].IndexOf("_prefix", StringComparison.Ordinal) + 2;
+            var renameEdits = await session.GetRenameEditsAsync(ideCode, fieldLineIdx + 1, fieldCol, "_suffix");
+            Assert.True(renameEdits.Count >= 2);
+            var sourceText = Microsoft.CodeAnalysis.Text.SourceText.From(ideCode);
+            var textChanges = renameEdits.Select(e =>
+            {
+                var start = sourceText.Lines[e.StartLine - 1].Start + (e.StartColumn - 1);
+                var end = sourceText.Lines[e.EndLine - 1].Start + (e.EndColumn - 1);
+                return new Microsoft.CodeAnalysis.Text.TextChange(
+                    Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(start, end),
+                    e.NewText);
+            });
+            var renamedText = sourceText.WithChanges(textChanges).ToString();
+            Assert.Contains("_suffix", renamedText, StringComparison.Ordinal);
+            Assert.DoesNotContain("_prefix", renamedText, StringComparison.Ordinal);
+
+            // 5. Format document
+            var unformatted = "public class Fmt:DnsScript{public override ValueTask Process(DnsContext c){return ValueTask.CompletedTask;}}";
+            var formatEdits = await session.FormatDocumentAsync(unformatted);
+            Assert.NotEmpty(formatEdits);
+
+            // 6. Code fixes (missing abstract member or missing using)
+            var incomplete = "public class MissingUsing : DnsScript { public void M() { var sb = new StringBuilder(); } public override ValueTask Process(DnsContext ctx) => ValueTask.CompletedTask; }";
+            var sbCol = incomplete.IndexOf("StringBuilder", StringComparison.Ordinal) + 2;
+            var actions = await session.GetCodeActionsAsync(incomplete, 1, sbCol, 1, sbCol);
+            Assert.NotEmpty(actions);
+        }
+
+        [Fact]
+        public void WebSocketOriginMiddleware_ValidatesSameOriginAndAllowsMissingOrigin()
+        {
+            static DefaultHttpContext MakeContext(bool https, string host, string? origin)
+            {
+                var ctx = new DefaultHttpContext();
+                ctx.Request.IsHttps = https;
+                ctx.Request.Host = new HostString(host);
+                if (origin is not null)
+                {
+                    ctx.Request.Headers.Origin = origin;
+                }
+                return ctx;
+            }
+
+            Assert.True(WebSocketOriginMiddleware.IsOriginAllowed(MakeContext(true, "2.26.76.191", null)));
+            Assert.True(WebSocketOriginMiddleware.IsOriginAllowed(MakeContext(true, "2.26.76.191", "https://2.26.76.191")));
+            Assert.True(WebSocketOriginMiddleware.IsOriginAllowed(MakeContext(true, "dns.example.com:8443", "https://dns.example.com:8443")));
+            Assert.False(WebSocketOriginMiddleware.IsOriginAllowed(MakeContext(true, "2.26.76.191", "http://2.26.76.191")));
+            Assert.False(WebSocketOriginMiddleware.IsOriginAllowed(MakeContext(true, "2.26.76.191", "https://evil.example.com")));
+            Assert.False(WebSocketOriginMiddleware.IsOriginAllowed(MakeContext(true, "2.26.76.191", "https://2.26.76.191:8081")));
         }
 
         [Fact]

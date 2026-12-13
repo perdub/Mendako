@@ -6,5 +6,7 @@ namespace Mendako.DTOs
         string InsertText,
         string? Detail,
         string SortText,
-        string FilterText);
+        string FilterText,
+        string? Documentation = null,
+        string? ItemId = null);
 }

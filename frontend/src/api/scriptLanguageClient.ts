@@ -1,31 +1,8 @@
 import type { Monaco } from '@monaco-editor/react';
+import type * as monacoEditor from 'monaco-editor';
 
-export interface MonacoDisposable {
-  dispose(): void;
-}
-
-export interface MonacoPosition {
-  lineNumber: number;
-  column: number;
-}
-
-export interface MonacoModel {
-  uri: unknown;
-  getValue(): string;
-  getWordUntilPosition(position: MonacoPosition): { startColumn: number; endColumn: number };
-}
-
-export interface MonacoStandaloneEditor {
-  getModel(): MonacoModel | null;
-  getValue(): string;
-  revealLineInCenter(lineNumber: number): void;
-  setPosition(position: MonacoPosition): void;
-  focus(): void;
-}
-
-interface MonacoCompletionContext {
-  triggerCharacter?: string;
-}
+export type MonacoStandaloneEditor = monacoEditor.editor.IStandaloneCodeEditor;
+export type MonacoDisposable = monacoEditor.IDisposable;
 
 export interface ScriptDiagnosticDto {
   startLine: number;
@@ -42,8 +19,10 @@ export interface ScriptCompletionItemDto {
   kind: string;
   insertText: string;
   detail?: string | null;
+  documentation?: string | null;
   sortText: string;
   filterText: string;
+  itemId?: string | null;
 }
 
 export interface ScriptHoverDto {
@@ -64,10 +43,111 @@ export interface ScriptDefinitionDto {
   previewCode?: string | null;
 }
 
+export interface ScriptTextEditDto {
+  startLine: number;
+  startColumn: number;
+  endLine: number;
+  endColumn: number;
+  newText: string;
+}
+
+export interface ScriptCodeActionDto {
+  title: string;
+  kind: string;
+  isPreferred: boolean;
+  diagnosticCode?: string | null;
+  edits: ScriptTextEditDto[];
+}
+
+export interface ScriptSignatureParameterDto {
+  label: string;
+  documentation?: string | null;
+}
+
+export interface ScriptSignatureInformationDto {
+  label: string;
+  documentation?: string | null;
+  parameters: ScriptSignatureParameterDto[];
+}
+
+export interface ScriptSignatureHelpDto {
+  signatures: ScriptSignatureInformationDto[];
+  activeSignature: number;
+  activeParameter: number;
+}
+
+export const CSHARP_SEMANTIC_LEGEND: monacoEditor.languages.SemanticTokensLegend = {
+  tokenTypes: [
+    'namespace',
+    'class',
+    'struct',
+    'interface',
+    'enum',
+    'delegate',
+    'typeParameter',
+    'method',
+    'property',
+    'field',
+    'enumMember',
+    'event',
+    'parameter',
+    'variable',
+    'constant',
+    'keyword',
+    'operator',
+    'string',
+  ],
+  tokenModifiers: ['static'],
+};
+
+export const MENDAKO_CSHARP_THEME = 'mendako-csharp-dark';
+
+export function defineMendakoCSharpTheme(monaco: Monaco): void {
+  monaco.editor.defineTheme(MENDAKO_CSHARP_THEME, {
+    base: 'vs-dark',
+    inherit: true,
+    rules: [
+      { token: 'namespace', foreground: 'D4D4D4' },
+      { token: 'class', foreground: '4EC9B0' },
+      { token: 'struct', foreground: '86C691' },
+      { token: 'interface', foreground: 'B8D7A3' },
+      { token: 'enum', foreground: 'B8D7A3' },
+      { token: 'delegate', foreground: '4EC9B0' },
+      { token: 'typeParameter', foreground: 'B8D7A3' },
+      { token: 'method', foreground: 'DCDCAA' },
+      { token: 'property', foreground: '9CDCFE' },
+      { token: 'field', foreground: '9CDCFE' },
+      { token: 'enumMember', foreground: '4FC1FF' },
+      { token: 'event', foreground: 'DCDCAA' },
+      { token: 'parameter', foreground: '9CDCFE' },
+      { token: 'variable', foreground: '9CDCFE' },
+      { token: 'constant', foreground: '4FC1FF' },
+      { token: 'keyword', foreground: 'C586C0' },
+      { token: 'operator', foreground: 'D4D4D4' },
+      { token: 'string', foreground: 'D7BA7D' },
+    ],
+    colors: {
+      'editor.background': '#1e1e1e',
+      'editorLineNumber.foreground': '#5a5a5a',
+      'editorLineNumber.activeForeground': '#c6c6c6',
+      'editor.lineHighlightBackground': '#262626',
+    },
+  });
+}
+
 interface PendingRequest {
+  type: string;
+  sentAt: number;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   timer: number;
+}
+
+class RequestCancelledError extends Error {
+  constructor() {
+    super('Request cancelled.');
+    this.name = 'RequestCancelledError';
+  }
 }
 
 export type LanguageWsStatus = 'connecting' | 'connected' | 'disconnected' | 'error';
@@ -77,13 +157,15 @@ export class ScriptLanguageWsClient {
   private connectPromise: Promise<WebSocket> | null = null;
   private nextId = 1;
   private pending = new Map<string, PendingRequest>();
+  private latestIdByType = new Map<string, string>();
   private disposed = false;
   private onDiagnostics?: (diagnostics: ScriptDiagnosticDto[]) => void;
-  private onStatusChange?: (status: LanguageWsStatus) => void;
+  private onStatusChange?: (status: LanguageWsStatus, latencyMs?: number) => void;
+  private reconnectTimer: number | null = null;
 
   constructor(
     onDiagnostics?: (diagnostics: ScriptDiagnosticDto[]) => void,
-    onStatusChange?: (status: LanguageWsStatus) => void,
+    onStatusChange?: (status: LanguageWsStatus, latencyMs?: number) => void,
   ) {
     this.onDiagnostics = onDiagnostics;
     this.onStatusChange = onStatusChange;
@@ -93,7 +175,7 @@ export class ScriptLanguageWsClient {
     this.onDiagnostics = handler;
   }
 
-  public setStatusHandler(handler: (status: LanguageWsStatus) => void): void {
+  public setStatusHandler(handler: (status: LanguageWsStatus, latencyMs?: number) => void): void {
     this.onStatusChange = handler;
   }
 
@@ -106,58 +188,184 @@ export class ScriptLanguageWsClient {
     return items;
   }
 
+  public async getSemanticTokens(
+    code: string,
+    token?: monacoEditor.CancellationToken,
+  ): Promise<Uint32Array> {
+    const res = (await this.sendRequest({ type: 'semanticTokens', code }, token)) as {
+      data?: number[];
+    };
+    return new Uint32Array(res.data ?? []);
+  }
+
   public async getCompletions(
     code: string,
     line: number,
     column: number,
     triggerChar?: string,
+    token?: monacoEditor.CancellationToken,
   ): Promise<ScriptCompletionItemDto[]> {
-    const res = (await this.sendRequest({
-      type: 'completion',
-      code,
-      line,
-      column,
-      triggerChar,
-    })) as { items?: ScriptCompletionItemDto[] };
+    const res = (await this.sendRequest(
+      {
+        type: 'completion',
+        code,
+        line,
+        column,
+        triggerChar,
+      },
+      token,
+    )) as { items?: ScriptCompletionItemDto[] };
     return res.items ?? [];
   }
 
-  public async getHover(code: string, line: number, column: number): Promise<ScriptHoverDto | null> {
-    const res = (await this.sendRequest({
-      type: 'hover',
-      code,
-      line,
-      column,
-    })) as { hover?: ScriptHoverDto | null };
+  public async resolveCompletion(
+    itemId: string,
+    token?: monacoEditor.CancellationToken,
+  ): Promise<ScriptCompletionItemDto | null> {
+    const res = (await this.sendRequest(
+      {
+        type: 'completionResolve',
+        itemId,
+      },
+      token,
+    )) as { item?: ScriptCompletionItemDto | null };
+    return res.item ?? null;
+  }
+
+  public async getHover(
+    code: string,
+    line: number,
+    column: number,
+    token?: monacoEditor.CancellationToken,
+  ): Promise<ScriptHoverDto | null> {
+    const res = (await this.sendRequest(
+      {
+        type: 'hover',
+        code,
+        line,
+        column,
+      },
+      token,
+    )) as { hover?: ScriptHoverDto | null };
     return res.hover ?? null;
+  }
+
+  public async getSignatureHelp(
+    code: string,
+    line: number,
+    column: number,
+    token?: monacoEditor.CancellationToken,
+  ): Promise<ScriptSignatureHelpDto | null> {
+    const res = (await this.sendRequest(
+      {
+        type: 'signatureHelp',
+        code,
+        line,
+        column,
+      },
+      token,
+    )) as { signatureHelp?: ScriptSignatureHelpDto | null };
+    return res.signatureHelp ?? null;
   }
 
   public async getDefinition(
     code: string,
     line: number,
     column: number,
+    token?: monacoEditor.CancellationToken,
   ): Promise<ScriptDefinitionDto | null> {
-    const res = (await this.sendRequest({
-      type: 'definition',
-      code,
-      line,
-      column,
-    })) as { definition?: ScriptDefinitionDto | null };
+    const res = (await this.sendRequest(
+      {
+        type: 'definition',
+        code,
+        line,
+        column,
+      },
+      token,
+    )) as { definition?: ScriptDefinitionDto | null };
     return res.definition ?? null;
+  }
+
+  public async getCodeActions(
+    code: string,
+    startLine: number,
+    startColumn: number,
+    endLine: number,
+    endColumn: number,
+    token?: monacoEditor.CancellationToken,
+  ): Promise<ScriptCodeActionDto[]> {
+    const res = (await this.sendRequest(
+      {
+        type: 'codeActions',
+        code,
+        startLine,
+        startColumn,
+        endLine,
+        endColumn,
+      },
+      token,
+    )) as { actions?: ScriptCodeActionDto[] };
+    return res.actions ?? [];
+  }
+
+  public async formatDocument(
+    code: string,
+    token?: monacoEditor.CancellationToken,
+  ): Promise<ScriptTextEditDto[]> {
+    const res = (await this.sendRequest({ type: 'format', code }, token)) as {
+      edits?: ScriptTextEditDto[];
+    };
+    return res.edits ?? [];
+  }
+
+  public async getRenameEdits(
+    code: string,
+    line: number,
+    column: number,
+    newName: string,
+    token?: monacoEditor.CancellationToken,
+  ): Promise<ScriptTextEditDto[]> {
+    const res = (await this.sendRequest(
+      {
+        type: 'rename',
+        code,
+        line,
+        column,
+        newName,
+      },
+      token,
+    )) as { edits?: ScriptTextEditDto[] };
+    return res.edits ?? [];
   }
 
   public dispose(): void {
     this.disposed = true;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     for (const req of this.pending.values()) {
       window.clearTimeout(req.timer);
       req.reject(new Error('Language client disposed.'));
     }
     this.pending.clear();
+    this.latestIdByType.clear();
     if (this.ws && this.ws.readyState <= WebSocket.OPEN) {
       this.ws.close();
     }
     this.ws = null;
     this.connectPromise = null;
+  }
+
+  private cancelRequest(targetId: string): void {
+    const entry = this.pending.get(targetId);
+    if (!entry) return;
+    this.pending.delete(targetId);
+    window.clearTimeout(entry.timer);
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'cancel', targetId }));
+    }
+    entry.reject(new RequestCancelledError());
   }
 
   private async ensureSocket(): Promise<WebSocket> {
@@ -187,15 +395,23 @@ export class ScriptLanguageWsClient {
 
       socket.onmessage = (event) => {
         try {
-          const msg = JSON.parse(String(event.data)) as { id?: string; error?: string };
+          const msg = JSON.parse(String(event.data)) as {
+            id?: string;
+            error?: string;
+            cancelled?: boolean;
+          };
           if (!msg.id) return;
           const entry = this.pending.get(msg.id);
           if (!entry) return;
           this.pending.delete(msg.id);
           window.clearTimeout(entry.timer);
-          if (msg.error) {
+          if (msg.cancelled) {
+            entry.reject(new RequestCancelledError());
+          } else if (msg.error) {
             entry.reject(new Error(msg.error));
           } else {
+            const latency = Math.max(1, Math.round(performance.now() - entry.sentAt));
+            this.onStatusChange?.('connected', latency);
             entry.resolve(msg);
           }
         } catch {
@@ -216,6 +432,14 @@ export class ScriptLanguageWsClient {
         this.connectPromise = null;
         if (!this.disposed) {
           this.onStatusChange?.('disconnected');
+          if (this.reconnectTimer === null) {
+            this.reconnectTimer = window.setTimeout(() => {
+              this.reconnectTimer = null;
+              if (!this.disposed) {
+                void this.ensureSocket().catch(() => {});
+              }
+            }, 1500);
+          }
         }
       };
     });
@@ -223,23 +447,68 @@ export class ScriptLanguageWsClient {
     return this.connectPromise;
   }
 
-  private async sendRequest(payload: Record<string, unknown>): Promise<unknown> {
+  private async sendRequest(
+    payload: { type: string } & Record<string, unknown>,
+    token?: monacoEditor.CancellationToken,
+  ): Promise<unknown> {
+    if (token?.isCancellationRequested) {
+      throw new RequestCancelledError();
+    }
+
     const socket = await this.ensureSocket();
+    if (token?.isCancellationRequested) {
+      throw new RequestCancelledError();
+    }
+
+    const previousId = this.latestIdByType.get(payload.type);
+    if (previousId) {
+      this.cancelRequest(previousId);
+    }
+
     const id = String(this.nextId++);
+    this.latestIdByType.set(payload.type, id);
 
     return new Promise((resolve, reject) => {
+      let tokenSub: MonacoDisposable | undefined;
+      const cleanup = () => {
+        tokenSub?.dispose();
+        if (this.latestIdByType.get(payload.type) === id) {
+          this.latestIdByType.delete(payload.type);
+        }
+      };
+
       const timer = window.setTimeout(() => {
+        cleanup();
         this.pending.delete(id);
         reject(new Error('Language server request timed out.'));
       }, 6000);
 
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, {
+        type: payload.type,
+        sentAt: performance.now(),
+        resolve: (val) => {
+          cleanup();
+          resolve(val);
+        },
+        reject: (err) => {
+          cleanup();
+          reject(err);
+        },
+        timer,
+      });
+
+      if (token) {
+        tokenSub = token.onCancellationRequested(() => {
+          this.cancelRequest(id);
+        });
+      }
+
       socket.send(JSON.stringify({ id, ...payload }));
     });
   }
 }
 
-function mapCompletionKind(monaco: Monaco, kind: string): number {
+function mapCompletionKind(monaco: Monaco, kind: string): monacoEditor.languages.CompletionItemKind {
   const k = monaco.languages.CompletionItemKind;
   switch (kind) {
     case 'Method':
@@ -277,6 +546,12 @@ function mapCompletionKind(monaco: Monaco, kind: string): number {
   }
 }
 
+function toMonacoRange(monaco: Monaco, edit: ScriptTextEditDto): monacoEditor.IRange {
+  return new monaco.Range(edit.startLine, edit.startColumn, edit.endLine, edit.endColumn);
+}
+
+type CompletionWithMeta = monacoEditor.languages.CompletionItem & { _itemId?: string | null };
+
 export function registerCSharpLanguageProviders(
   monaco: Monaco,
   client: ScriptLanguageWsClient,
@@ -285,9 +560,10 @@ export function registerCSharpLanguageProviders(
   const completionDisposable = monaco.languages.registerCompletionItemProvider('csharp', {
     triggerCharacters: ['.'],
     provideCompletionItems: async (
-      model: MonacoModel,
-      position: MonacoPosition,
-      context: MonacoCompletionContext,
+      model: monacoEditor.editor.ITextModel,
+      position: monacoEditor.Position,
+      context: monacoEditor.languages.CompletionContext,
+      token: monacoEditor.CancellationToken,
     ) => {
       try {
         const word = model.getWordUntilPosition(position);
@@ -302,32 +578,114 @@ export function registerCSharpLanguageProviders(
           position.lineNumber,
           position.column,
           context.triggerCharacter,
+          token,
         );
 
         return {
-          suggestions: items.map((item) => ({
+          suggestions: items.map((item): CompletionWithMeta => ({
             label: item.label,
             kind: mapCompletionKind(monaco, item.kind),
             insertText: item.insertText,
             detail: item.detail ?? undefined,
+            documentation: item.documentation ?? undefined,
             sortText: item.sortText,
             filterText: item.filterText,
             range,
+            _itemId: item.itemId,
           })),
         };
       } catch {
         return { suggestions: [] };
       }
     },
+    resolveCompletionItem: async (
+      item: monacoEditor.languages.CompletionItem,
+      token: monacoEditor.CancellationToken,
+    ) => {
+      const meta = item as CompletionWithMeta;
+      if (!meta._itemId) return item;
+      try {
+        const resolved = await client.resolveCompletion(meta._itemId, token);
+        if (resolved) {
+          return {
+            ...item,
+            detail: resolved.detail ?? item.detail,
+            documentation: resolved.documentation ?? item.documentation,
+          };
+        }
+      } catch {
+        // Ignore cancellation/resolve failure
+      }
+      return item;
+    },
+  });
+
+  const semanticTokensDisposable = monaco.languages.registerDocumentSemanticTokensProvider('csharp', {
+    getLegend: () => CSHARP_SEMANTIC_LEGEND,
+    provideDocumentSemanticTokens: async (
+      model: monacoEditor.editor.ITextModel,
+      _lastResultId: string | null,
+      token: monacoEditor.CancellationToken,
+    ) => {
+      try {
+        const data = await client.getSemanticTokens(model.getValue(), token);
+        return { data };
+      } catch {
+        return null;
+      }
+    },
+    releaseDocumentSemanticTokens: () => {},
+  });
+
+  const signatureHelpDisposable = monaco.languages.registerSignatureHelpProvider('csharp', {
+    signatureHelpTriggerCharacters: ['(', ','],
+    signatureHelpRetriggerCharacters: [','],
+    provideSignatureHelp: async (
+      model: monacoEditor.editor.ITextModel,
+      position: monacoEditor.Position,
+      token: monacoEditor.CancellationToken,
+    ) => {
+      try {
+        const sig = await client.getSignatureHelp(
+          model.getValue(),
+          position.lineNumber,
+          position.column,
+          token,
+        );
+        if (!sig || sig.signatures.length === 0) return null;
+        return {
+          value: {
+            signatures: sig.signatures.map((s) => ({
+              label: s.label,
+              documentation: s.documentation ?? undefined,
+              parameters: s.parameters.map((p) => ({
+                label: p.label,
+                documentation: p.documentation ?? undefined,
+              })),
+            })),
+            activeSignature: sig.activeSignature,
+            activeParameter: sig.activeParameter,
+          },
+          dispose: () => {},
+        };
+      } catch {
+        return null;
+      }
+    },
   });
 
   const hoverDisposable = monaco.languages.registerHoverProvider('csharp', {
-    provideHover: async (model: MonacoModel, position: MonacoPosition) => {
+    provideHover: async (
+      model: monacoEditor.editor.ITextModel,
+      position: monacoEditor.Position,
+      token: monacoEditor.CancellationToken,
+    ) => {
       try {
         const hover = await client.getHover(
           model.getValue(),
           position.lineNumber,
           position.column,
+          token,
         );
         if (!hover) return null;
         return {
@@ -346,12 +704,17 @@ export function registerCSharpLanguageProviders(
   });
 
   const definitionDisposable = monaco.languages.registerDefinitionProvider('csharp', {
-    provideDefinition: async (model: MonacoModel, position: MonacoPosition) => {
+    provideDefinition: async (
+      model: monacoEditor.editor.ITextModel,
+      position: monacoEditor.Position,
+      token: monacoEditor.CancellationToken,
+    ) => {
       try {
         const def = await client.getDefinition(
           model.getValue(),
           position.lineNumber,
           position.column,
+          token,
         );
         if (!def) return null;
 
@@ -375,5 +738,115 @@ export function registerCSharpLanguageProviders(
     },
   });
 
-  return [completionDisposable, hoverDisposable, definitionDisposable];
+  const codeActionDisposable = monaco.languages.registerCodeActionProvider(
+    'csharp',
+    {
+      provideCodeActions: async (
+        model: monacoEditor.editor.ITextModel,
+        range: monacoEditor.Range,
+        _context: monacoEditor.languages.CodeActionContext,
+        token: monacoEditor.CancellationToken,
+      ) => {
+        try {
+          const actions = await client.getCodeActions(
+            model.getValue(),
+            range.startLineNumber,
+            range.startColumn,
+            range.endLineNumber,
+            range.endColumn,
+            token,
+          );
+
+          const monacoActions: monacoEditor.languages.CodeAction[] = actions.map((action) => ({
+            title: action.title,
+            kind: action.kind,
+            isPreferred: action.isPreferred,
+            edit: {
+              edits: action.edits.map((e) => ({
+                resource: model.uri,
+                versionId: undefined,
+                textEdit: {
+                  range: toMonacoRange(monaco, e),
+                  text: e.newText,
+                },
+              })),
+            },
+          }));
+
+          return {
+            actions: monacoActions,
+            dispose: () => {},
+          };
+        } catch {
+          return { actions: [], dispose: () => {} };
+        }
+      },
+    },
+    {
+      providedCodeActionKinds: ['quickfix', 'refactor'],
+    },
+  );
+
+  const formattingDisposable = monaco.languages.registerDocumentFormattingEditProvider('csharp', {
+    provideDocumentFormattingEdits: async (
+      model: monacoEditor.editor.ITextModel,
+      _options: monacoEditor.languages.FormattingOptions,
+      token: monacoEditor.CancellationToken,
+    ) => {
+      try {
+        const edits = await client.formatDocument(model.getValue(), token);
+        return edits.map((e) => ({
+          range: toMonacoRange(monaco, e),
+          text: e.newText,
+        }));
+      } catch {
+        return [];
+      }
+    },
+  });
+
+  const renameDisposable = monaco.languages.registerRenameProvider('csharp', {
+    provideRenameEdits: async (
+      model: monacoEditor.editor.ITextModel,
+      position: monacoEditor.Position,
+      newName: string,
+      token: monacoEditor.CancellationToken,
+    ) => {
+      try {
+        const edits = await client.getRenameEdits(
+          model.getValue(),
+          position.lineNumber,
+          position.column,
+          newName,
+          token,
+        );
+        return {
+          edits: edits.map((e) => ({
+            resource: model.uri,
+            versionId: undefined,
+            textEdit: {
+              range: toMonacoRange(monaco, e),
+              text: e.newText,
+            },
+          })),
+        };
+      } catch (err) {
+        return {
+          edits: [],
+          rejectReason: err instanceof Error ? err.message : 'Rename failed.',
+        };
+      }
+    },
+  });
+
+  return [
+    completionDisposable,
+    semanticTokensDisposable,
+    signatureHelpDisposable,
+    hoverDisposable,
+    definitionDisposable,
+    codeActionDisposable,
+    formattingDisposable,
+    renameDisposable,
+  ];
 }

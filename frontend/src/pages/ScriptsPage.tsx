@@ -1,10 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Editor, { type Monaco } from '@monaco-editor/react';
 import {
+  AlertCircle,
+  AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Code2,
   FileCode2,
   History,
+  Info,
+  Lightbulb,
   Play,
   Plus,
   Power,
@@ -12,6 +18,7 @@ import {
   Save,
   Terminal,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react';
 import {
@@ -22,6 +29,8 @@ import {
   type ScriptVersionDto,
 } from '../api/client';
 import {
+  defineMendakoCSharpTheme,
+  MENDAKO_CSHARP_THEME,
   registerCSharpLanguageProviders,
   ScriptLanguageWsClient,
   type LanguageWsStatus,
@@ -59,6 +68,16 @@ interface ScriptsPageProps {
   onCompiled: () => Promise<void>;
 }
 
+interface OutputLogEntry {
+  id: number;
+  time: string;
+  ok: boolean;
+  text: string;
+}
+
+type BottomTab = 'problems' | 'output' | 'types';
+type SeverityFilter = 'all' | 'error' | 'warning';
+
 export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
   const [sources, setSources] = useState<ScriptSourceSummary[]>([]);
   const [activeSource, setActiveSource] = useState<ScriptSourceDetails | null>(null);
@@ -72,19 +91,41 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
   const [savingDraft, setSavingDraft] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [publishNote, setPublishNote] = useState('');
-  const [outputStatus, setOutputStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [outputEntries, setOutputEntries] = useState<OutputLogEntry[]>([]);
   const [publishResult, setPublishResult] = useState<PublishScriptResponse | null>(null);
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<ScriptDiagnosticDto[]>([]);
   const [wsStatus, setWsStatus] = useState<LanguageWsStatus>('connecting');
+  const [wsLatencyMs, setWsLatencyMs] = useState<number | null>(null);
   const [monacoReady, setMonacoReady] = useState<Monaco | null>(null);
   const [metadataPreview, setMetadataPreview] = useState<ScriptDefinitionDto | null>(null);
+
+  const [cursorPos, setCursorPos] = useState<{ line: number; column: number }>({ line: 1, column: 1 });
+  const [bottomTab, setBottomTab] = useState<BottomTab>('problems');
+  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all');
+  const [panelCollapsed, setPanelCollapsed] = useState(false);
+  const [panelHeight, setPanelHeight] = useState(184);
 
   const editorRef = useRef<MonacoStandaloneEditor | null>(null);
   const monacoRef = useRef<Monaco | null>(null);
   const wsClientRef = useRef<ScriptLanguageWsClient | null>(null);
+  const outputSeqRef = useRef(1);
+  const saveHandlerRef = useRef<() => void>(() => {});
+  const publishHandlerRef = useRef<() => void>(() => {});
+
+  const appendOutput = useCallback((ok: boolean, text: string, switchToOutput = false) => {
+    const time = new Date().toLocaleTimeString([], { hour12: false });
+    setOutputEntries((prev) => [
+      ...prev.slice(-99),
+      { id: outputSeqRef.current++, time, ok, text },
+    ]);
+    if (switchToOutput) {
+      setBottomTab('output');
+      setPanelCollapsed(false);
+    }
+  }, []);
 
   const applyDiagnosticsToEditor = useCallback((items: ScriptDiagnosticDto[]) => {
     setDiagnostics(items);
@@ -131,7 +172,15 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
   }, [loadSources]);
 
   useEffect(() => {
-    const client = new ScriptLanguageWsClient(applyDiagnosticsToEditor, setWsStatus);
+    const client = new ScriptLanguageWsClient(
+      applyDiagnosticsToEditor,
+      (status, latency) => {
+        setWsStatus(status);
+        if (typeof latency === 'number') {
+          setWsLatencyMs(latency);
+        }
+      },
+    );
     wsClientRef.current = client;
 
     let disposables: MonacoDisposable[] = [];
@@ -159,9 +208,9 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
 
     const timer = window.setTimeout(() => {
       void client.syncDiagnostics(code).catch(() => {
-        // Ignore transient WS errors while reconnecting
+        // Ignore transient or cancelled WS diagnostics errors while typing
       });
-    }, 300);
+    }, 100);
 
     return () => window.clearTimeout(timer);
   }, [code, activeSource?.id, monacoReady]);
@@ -173,11 +222,36 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
     editorRef.current = editor;
     monacoRef.current = monaco;
     setMonacoReady(monaco);
+
+    editor.updateOptions({
+      lightbulb: { enabled: monaco.editor.ShowLightbulbIconMode.On },
+    });
+
+    editor.onDidChangeCursorPosition((e) => {
+      setCursorPos({ line: e.position.lineNumber, column: e.position.column });
+    });
+
+    editor.addAction({
+      id: 'mendako-save-draft',
+      label: 'Save Script Draft',
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
+      run: () => {
+        saveHandlerRef.current();
+      },
+    });
+
+    editor.addAction({
+      id: 'mendako-publish-build',
+      label: 'Publish & Build Script',
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyB],
+      run: () => {
+        publishHandlerRef.current();
+      },
+    });
   };
 
   const handleSelectSource = async (id: string) => {
     if (activeSource?.id === id) return;
-    setOutputStatus(null);
     setPublishResult(null);
     try {
       const details = await api.getScriptSource(id);
@@ -185,10 +259,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
       setCode(details.draftCode);
       setDraftDirty(false);
     } catch (err) {
-      setOutputStatus({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Failed to load script.',
-      });
+      appendOutput(false, err instanceof Error ? err.message : 'Failed to load script.', true);
     }
   };
 
@@ -197,7 +268,6 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
     if (!trimmed) return;
     const normalized = trimmed.endsWith('.cs') ? trimmed : `${trimmed}.cs`;
     setCreating(true);
-    setOutputStatus(null);
     try {
       const created = await api.createScriptSource({
         scriptName: normalized,
@@ -206,40 +276,32 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
       setNewScriptName('');
       setShowCreateForm(false);
       await loadSources(created.id);
-      setOutputStatus({ ok: true, text: `Created draft '${created.scriptName}'.` });
+      appendOutput(true, `Created draft '${created.scriptName}'.`, true);
     } catch (err) {
-      setOutputStatus({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Failed to create script.',
-      });
+      appendOutput(false, err instanceof Error ? err.message : 'Failed to create script.', true);
     } finally {
       setCreating(false);
     }
   };
 
-  const handleSaveDraft = async () => {
+  const handleSaveDraft = useCallback(async () => {
     if (!activeSource) return;
     setSavingDraft(true);
-    setOutputStatus(null);
     try {
       const updated = await api.updateScriptDraft(activeSource.id, { draftCode: code });
       setActiveSource(updated);
       setDraftDirty(false);
       await loadSources(updated.id);
-      setOutputStatus({ ok: true, text: `Draft saved for '${updated.scriptName}'.` });
+      appendOutput(true, `Draft saved for '${updated.scriptName}'.`, true);
     } catch (err) {
-      setOutputStatus({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Failed to save draft.',
-      });
+      appendOutput(false, err instanceof Error ? err.message : 'Failed to save draft.', true);
     } finally {
       setSavingDraft(false);
     }
-  };
+  }, [activeSource, appendOutput, code, loadSources]);
 
-  const handlePublish = async () => {
+  const handlePublish = useCallback(async () => {
     setPublishing(true);
-    setOutputStatus(null);
     setPublishResult(null);
     try {
       let targetId = activeSource?.id;
@@ -260,50 +322,54 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
       if (res.success) {
         setPublishNote('');
         setDraftDirty(false);
-        setOutputStatus({
-          ok: true,
-          text: `Published v${res.version?.versionNumber ?? '?'} (${res.fromCache ? 'cache' : 'compiled'}): ${res.compiledTypes?.join(', ') || 'no DnsScript types found'}.`,
-        });
+        appendOutput(
+          true,
+          `Published v${res.version?.versionNumber ?? '?'} (${res.fromCache ? 'cache' : 'compiled'}): ${res.compiledTypes?.join(', ') || 'no DnsScript types found'}.`,
+          true,
+        );
         await loadSources(targetId);
         await onCompiled();
       } else {
-        setOutputStatus({ ok: false, text: res.error ?? 'Compilation failed.' });
+        appendOutput(false, res.error ?? 'Compilation failed.', true);
         await loadSources(targetId);
       }
     } catch (err) {
-      setOutputStatus({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Publish request failed.',
-      });
+      appendOutput(false, err instanceof Error ? err.message : 'Publish request failed.', true);
     } finally {
       setPublishing(false);
     }
-  };
+  }, [activeSource?.id, appendOutput, code, loadSources, onCompiled, publishNote]);
+
+  useEffect(() => {
+    saveHandlerRef.current = () => {
+      void handleSaveDraft();
+    };
+    publishHandlerRef.current = () => {
+      void handlePublish();
+    };
+  }, [handleSaveDraft, handlePublish]);
 
   const handleRollback = async (version: ScriptVersionDto) => {
     if (!activeSource) return;
     setRollingBackId(version.id);
-    setOutputStatus(null);
     try {
       const res = await api.rollbackScriptVersion(activeSource.id, version.id);
       setPublishResult(res);
       if (res.success) {
         setCode(version.sourceCode);
         setDraftDirty(false);
-        setOutputStatus({
-          ok: true,
-          text: `Rolled back '${activeSource.scriptName}' to v${version.versionNumber} (${res.fromCache ? 'cache' : 'compiled'}).`,
-        });
+        appendOutput(
+          true,
+          `Rolled back '${activeSource.scriptName}' to v${version.versionNumber} (${res.fromCache ? 'cache' : 'compiled'}).`,
+          true,
+        );
         await loadSources(activeSource.id);
         await onCompiled();
       } else {
-        setOutputStatus({ ok: false, text: res.error ?? 'Rollback failed.' });
+        appendOutput(false, res.error ?? 'Rollback failed.', true);
       }
     } catch (err) {
-      setOutputStatus({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Rollback request failed.',
-      });
+      appendOutput(false, err instanceof Error ? err.message : 'Rollback request failed.', true);
     } finally {
       setRollingBackId(null);
     }
@@ -311,7 +377,6 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
 
   const handleToggleEnabled = async () => {
     if (!activeSource) return;
-    setOutputStatus(null);
     try {
       const updated = activeSource.enabled
         ? await api.unloadScriptSource(activeSource.id)
@@ -319,17 +384,15 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
       setActiveSource(updated);
       await loadSources(updated.id);
       await onCompiled();
-      setOutputStatus({
-        ok: true,
-        text: updated.enabled
+      appendOutput(
+        true,
+        updated.enabled
           ? `Enabled and loaded '${updated.scriptName}'.`
           : `Unloaded and disabled '${updated.scriptName}'.`,
-      });
+        true,
+      );
     } catch (err) {
-      setOutputStatus({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Failed to toggle script state.',
-      });
+      appendOutput(false, err instanceof Error ? err.message : 'Failed to toggle script state.', true);
     }
   };
 
@@ -341,381 +404,672 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
       setPublishResult(null);
       await loadSources();
       await onCompiled();
-      setOutputStatus({ ok: true, text: `Deleted script '${deletedName}' and reloaded graph.` });
+      appendOutput(true, `Deleted script '${deletedName}' and reloaded graph.`, true);
     } catch (err) {
-      setOutputStatus({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Failed to delete script.',
-      });
+      appendOutput(false, err instanceof Error ? err.message : 'Failed to delete script.', true);
     }
   };
 
-  const errorCount = diagnostics.filter((d) => d.severity === 'error').length;
+  const triggerEditorAction = (actionId: string) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.focus();
+    void editor.getAction(actionId)?.run();
+  };
+
+  const startResizeDrag = (event: React.MouseEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const startY = event.clientY;
+    const startHeight = panelHeight;
+
+    const onMouseMove = (moveEvent: MouseEvent) => {
+      const next = Math.max(100, Math.min(440, startHeight + (startY - moveEvent.clientY)));
+      setPanelHeight(next);
+      setPanelCollapsed(false);
+    };
+
+    const onMouseUp = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
+
+  const errorCount = useMemo(
+    () => diagnostics.filter((d) => d.severity === 'error').length,
+    [diagnostics],
+  );
+  const warningCount = useMemo(
+    () => diagnostics.filter((d) => d.severity === 'warning').length,
+    [diagnostics],
+  );
+
+  const filteredDiagnostics = useMemo(() => {
+    if (severityFilter === 'all') return diagnostics;
+    return diagnostics.filter((d) => d.severity === severityFilter);
+  }, [diagnostics, severityFilter]);
 
   return (
-    <div className="flex min-h-0 flex-1 bg-[#1e1e1e]">
-      {/* Left Sidebar: Saved Scripts + Loaded Types */}
-      <div className="hidden w-64 shrink-0 flex-col border-r border-[#2b2b2b] bg-[#181818] md:flex">
-        <div className="flex items-center justify-between border-b border-[#2b2b2b] px-3 py-2">
-          <span className="text-xs font-medium text-zinc-400">Script Sources</span>
-          <button
-            type="button"
-            onClick={() => setShowCreateForm((prev) => !prev)}
-            title="New script"
-            className="rounded p-1 text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
-        </div>
-
-        {showCreateForm && (
-          <div className="border-b border-[#2b2b2b] p-2">
-            <input
-              type="text"
-              value={newScriptName}
-              onChange={(e) => setNewScriptName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void handleCreateSource();
-              }}
-              placeholder="MyFilter.cs"
-              className="w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-xs text-white focus:border-[var(--accent)] focus:outline-none"
-            />
-            <div className="mt-1.5 flex justify-end gap-1.5">
-              <button
-                type="button"
-                onClick={() => setShowCreateForm(false)}
-                className="rounded px-2 py-0.5 text-[11px] text-zinc-400 hover:text-white"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={creating || !newScriptName.trim()}
-                onClick={() => void handleCreateSource()}
-                className="rounded bg-[var(--accent)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-fg)] disabled:opacity-50"
-              >
-                Create
-              </button>
-            </div>
+    <div className="flex min-h-0 flex-1 flex-col bg-[#1e1e1e]">
+      <div className="flex min-h-0 flex-1">
+        {/* Left Explorer: Saved Scripts + Loaded Types */}
+        <div className="hidden w-64 shrink-0 flex-col border-r border-[#2b2b2b] bg-[#181818] md:flex">
+          <div className="flex items-center justify-between border-b border-[#2b2b2b] px-3 py-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              Explorer
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowCreateForm((prev) => !prev)}
+              title="New script"
+              className="rounded p-1 text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
           </div>
-        )}
 
-        <div className="flex-1 overflow-y-auto py-1">
-          {sources.length === 0 ? (
-            <div className="px-3 py-2 text-[11px] text-zinc-500">
-              No saved scripts yet. Click + to create or click Publish &amp; Build directly.
-            </div>
-          ) : (
-            sources.map((src) => {
-              const selected = activeSource?.id === src.id;
-              return (
+          {showCreateForm && (
+            <div className="border-b border-[#2b2b2b] p-2">
+              <input
+                type="text"
+                value={newScriptName}
+                onChange={(e) => setNewScriptName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleCreateSource();
+                }}
+                placeholder="MyFilter.cs"
+                className="w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-xs text-white focus:border-[var(--accent)] focus:outline-none"
+              />
+              <div className="mt-1.5 flex justify-end gap-1.5">
                 <button
-                  key={src.id}
                   type="button"
-                  onClick={() => void handleSelectSource(src.id)}
-                  className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs ${
-                    selected
-                      ? 'bg-[#2a2d2e] text-white'
-                      : 'text-zinc-400 hover:bg-[#232627] hover:text-zinc-200'
-                  }`}
+                  onClick={() => setShowCreateForm(false)}
+                  className="rounded px-2 py-0.5 text-[11px] text-zinc-400 hover:text-white"
                 >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <FileCode2
-                      className={`h-3.5 w-3.5 shrink-0 ${
-                        src.lastCompileError
-                          ? 'text-red-400'
-                          : src.enabled
-                            ? 'text-zinc-300'
-                            : 'text-zinc-600'
-                      }`}
-                    />
-                    <span className="truncate">{src.scriptName}</span>
-                  </span>
-                  <span className="flex shrink-0 items-center gap-1 text-[10px]">
-                    {src.hasDraftChanges && (
-                      <span title="Unpublished draft changes" className="text-amber-400">
-                        ●
-                      </span>
-                    )}
-                    {src.activeVersionNumber ? (
-                      <span className="rounded bg-[#1e1e1e] px-1 text-zinc-400">
-                        v{src.activeVersionNumber}
-                      </span>
-                    ) : (
-                      <span className="text-zinc-500">draft</span>
-                    )}
-                  </span>
+                  Cancel
                 </button>
-              );
-            })
+                <button
+                  type="button"
+                  disabled={creating || !newScriptName.trim()}
+                  onClick={() => void handleCreateSource()}
+                  className="rounded bg-[var(--accent)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-fg)] disabled:opacity-50"
+                >
+                  Create
+                </button>
+              </div>
+            </div>
           )}
 
-          <div className="mt-4 px-3 pb-1 text-[11px] font-medium text-zinc-500">
-            Loaded DNS Types ({scripts.length})
+          <div className="flex-1 overflow-y-auto py-1">
+            <div className="px-3 pb-1 pt-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+              Scripts ({sources.length})
+            </div>
+
+            {sources.length === 0 ? (
+              <div className="px-3 py-2 text-[11px] text-zinc-500">
+                No saved scripts yet. Click + to create or click Publish &amp; Build directly.
+              </div>
+            ) : (
+              sources.map((src) => {
+                const selected = activeSource?.id === src.id;
+                return (
+                  <button
+                    key={src.id}
+                    type="button"
+                    onClick={() => void handleSelectSource(src.id)}
+                    className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs ${
+                      selected
+                        ? 'bg-[#2a2d2e] text-white'
+                        : 'text-zinc-400 hover:bg-[#232627] hover:text-zinc-200'
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <FileCode2
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          src.lastCompileError
+                            ? 'text-red-400'
+                            : src.enabled
+                              ? 'text-zinc-300'
+                              : 'text-zinc-600'
+                        }`}
+                      />
+                      <span
+                        className={`truncate ${
+                          src.lastCompileError
+                            ? 'text-red-300'
+                            : selected && errorCount > 0
+                              ? 'text-red-300'
+                              : ''
+                        }`}
+                      >
+                        {src.scriptName}
+                      </span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1 text-[10px]">
+                      {(src.hasDraftChanges || (selected && draftDirty)) && (
+                        <span title="Unsaved / unpublished changes" className="text-amber-400">
+                          ●
+                        </span>
+                      )}
+                      {src.activeVersionNumber ? (
+                        <span className="rounded bg-[#1e1e1e] px-1 text-zinc-400">
+                          v{src.activeVersionNumber}
+                        </span>
+                      ) : (
+                        <span className="text-zinc-500">draft</span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+
+            <div className="mt-4 px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+              Loaded DNS Types ({scripts.length})
+            </div>
+
+            {scripts.map((script) => (
+              <div
+                key={script}
+                title={script}
+                className="flex items-center gap-2 px-3 py-1 text-xs text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
+              >
+                <Code2 className="h-3.5 w-3.5 shrink-0 text-teal-400/70" />
+                <span className="truncate">{script.split('.').pop()}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Main Editor Column */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          {/* Editor Tab Bar & Toolbar */}
+          <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#2b2b2b] bg-[#181818] pr-3">
+            <div className="flex h-full min-w-0 items-center">
+              <div className="flex h-full items-center border-r border-[#2b2b2b] border-t-2 border-t-[var(--accent)] bg-[#1e1e1e] px-3 text-xs text-white">
+                <FileCode2 className="mr-2 h-3.5 w-3.5 text-teal-400" />
+                <span className={`truncate ${errorCount > 0 ? 'text-red-300' : ''}`}>
+                  {activeSource?.scriptName ?? 'ScratchScript.cs'}
+                </span>
+                {draftDirty && <span className="ml-1.5 text-amber-400">●</span>}
+                {errorCount > 0 && (
+                  <span className="ml-2 rounded bg-red-500/20 px-1.5 py-0.2 font-mono text-[10px] text-red-300">
+                    {errorCount}
+                  </span>
+                )}
+              </div>
+              {activeSource?.activeVersionNumber && (
+                <span className="ml-3 hidden text-[11px] text-zinc-400 xl:inline">
+                  v{activeSource.activeVersionNumber}
+                  {!activeSource.enabled ? ' (unloaded)' : ''}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => triggerEditorAction('editor.action.quickFix')}
+                title="Quick Fix / Refactoring (Ctrl+.)"
+                className="hidden items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-xs text-zinc-300 transition hover:border-amber-400/50 hover:text-amber-300 sm:inline-flex"
+              >
+                <Lightbulb className="h-3 w-3" />
+                Actions
+              </button>
+
+              <button
+                type="button"
+                onClick={() => triggerEditorAction('editor.action.formatDocument')}
+                title="Format Document (Shift+Alt+F)"
+                className="hidden items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-xs text-zinc-300 transition hover:border-zinc-500 hover:text-white sm:inline-flex"
+              >
+                <Wand2 className="h-3 w-3" />
+                Format
+              </button>
+
+              {activeSource && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveDraft()}
+                    disabled={savingDraft}
+                    title="Save Draft (Ctrl+S)"
+                    className="inline-flex items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1 text-xs text-zinc-200 transition hover:border-zinc-500 disabled:opacity-50"
+                  >
+                    <Save className="h-3 w-3" />
+                    {savingDraft ? 'Saving...' : 'Save'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setHistoryOpen((prev) => !prev)}
+                    className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-xs transition ${
+                      historyOpen
+                        ? 'border-[var(--accent)] bg-[#252526] text-white'
+                        : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-200 hover:border-zinc-500'
+                    }`}
+                  >
+                    <History className="h-3 w-3" />
+                    v{activeSource.versions.length}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleEnabled()}
+                    title={activeSource.enabled ? 'Unload & Disable' : 'Enable & Load'}
+                    className="hidden items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-xs text-zinc-300 hover:border-zinc-500 lg:inline-flex"
+                  >
+                    <Power className={`h-3 w-3 ${activeSource.enabled ? 'text-emerald-400' : 'text-zinc-500'}`} />
+                    {activeSource.enabled ? 'Loaded' : 'Unloaded'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteSource()}
+                    title="Delete script"
+                    className="rounded border border-[#3c3c3c] bg-[#1e1e1e] p-1.5 text-zinc-400 hover:border-red-500/50 hover:text-red-400"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </>
+              )}
+
+              <input
+                type="text"
+                value={publishNote}
+                onChange={(e) => setPublishNote(e.target.value)}
+                placeholder="Version note"
+                className="hidden w-28 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-xs text-zinc-200 focus:border-[var(--accent)] focus:outline-none xl:block"
+              />
+
+              <button
+                type="button"
+                onClick={() => void handlePublish()}
+                disabled={publishing}
+                title="Compile & Publish (Ctrl+Shift+B)"
+                className="inline-flex items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+              >
+                <Play className="h-3 w-3" />
+                {publishing ? 'Building...' : 'Publish & Build'}
+              </button>
+            </div>
           </div>
 
-          {scripts.map((script) => (
-            <div
-              key={script}
-              title={script}
-              className="flex items-center gap-2 px-3 py-1.5 text-xs text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
-            >
-              <Code2 className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-              <span className="truncate">{script.split('.').pop()}</span>
+          {/* Code Editor + Optional Version History Drawer */}
+          <div className="flex min-h-0 flex-1">
+            <div className="min-w-0 flex-1 bg-[#1e1e1e]">
+              <Editor
+                height="100%"
+                defaultLanguage="csharp"
+                beforeMount={defineMendakoCSharpTheme}
+                theme={MENDAKO_CSHARP_THEME}
+                value={code}
+                onMount={handleEditorMount}
+                onChange={(value) => {
+                  setCode(value ?? '');
+                  setDraftDirty(true);
+                }}
+                options={{
+                  fontSize: 13,
+                  fontFamily: '"JetBrains Mono", Consolas, "Courier New", monospace',
+                  minimap: { enabled: false },
+                  scrollBeyondLastLine: false,
+                  automaticLayout: true,
+                  tabSize: 4,
+                  padding: { top: 12 },
+                  'semanticHighlighting.enabled': true,
+                  bracketPairColorization: { enabled: true },
+                  formatOnPaste: true,
+                  parameterHints: { enabled: true },
+                  quickSuggestions: { other: true, comments: false, strings: false },
+                  suggestOnTriggerCharacters: true,
+                  wordBasedSuggestions: 'off',
+                }}
+              />
             </div>
-          ))}
+
+            {historyOpen && activeSource && (
+              <aside className="flex w-72 shrink-0 flex-col border-l border-[#2b2b2b] bg-[#181818]">
+                <div className="flex items-center justify-between border-b border-[#2b2b2b] px-3 py-2">
+                  <span className="text-xs font-medium text-white">Version History</span>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryOpen(false)}
+                    className="rounded p-0.5 text-zinc-400 hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="flex-1 space-y-2 overflow-y-auto p-3">
+                  {activeSource.versions.length === 0 ? (
+                    <div className="text-xs text-zinc-500">
+                      No published versions yet. Click Publish &amp; Build to create v1.
+                    </div>
+                  ) : (
+                    activeSource.versions.map((ver) => {
+                      const isActive = activeSource.activeVersionId === ver.id;
+                      return (
+                        <div
+                          key={ver.id}
+                          className={`rounded border p-2.5 text-xs ${
+                            isActive
+                              ? 'border-[var(--accent)] bg-[#1e1e1e]'
+                              : 'border-[#2b2b2b] bg-[#1e1e1e]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-medium text-white">v{ver.versionNumber}</span>
+                            {isActive && (
+                              <span className="inline-flex items-center gap-1 text-[10px] text-[var(--accent)]">
+                                <CheckCircle2 className="h-3 w-3" />
+                                Active
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1 font-mono text-[10px] text-zinc-500">
+                            {ver.contentHash.slice(0, 12)} ·{' '}
+                            {new Date(ver.createdAtUtc).toLocaleString()}
+                          </div>
+                          {ver.note && (
+                            <div className="mt-1 text-[11px] text-zinc-300">{ver.note}</div>
+                          )}
+                          <div className="mt-2 flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCode(ver.sourceCode);
+                                setDraftDirty(true);
+                              }}
+                              className="rounded border border-[#3c3c3c] px-2 py-0.5 text-[11px] text-zinc-300 hover:border-zinc-500"
+                            >
+                              Load Draft
+                            </button>
+                            {!isActive && (
+                              <button
+                                type="button"
+                                disabled={rollingBackId === ver.id}
+                                onClick={() => void handleRollback(ver)}
+                                className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-fg)] disabled:opacity-50"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                                {rollingBackId === ver.id ? 'Switching...' : 'Rollback'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </aside>
+            )}
+          </div>
+
+          {/* Resizable IDE Bottom Drawer (Problems / Output / Types) */}
+          <div
+            onMouseDown={startResizeDrag}
+            title="Drag to resize panel"
+            className="h-1 shrink-0 cursor-row-resize border-t border-[#2b2b2b] bg-[#181818] transition hover:bg-[var(--accent)]"
+          />
+
+          <div
+            style={panelCollapsed ? undefined : { height: panelHeight }}
+            className="flex shrink-0 flex-col bg-[#181818]"
+          >
+            {/* Panel Tabs */}
+            <div className="flex h-8 shrink-0 items-center justify-between border-b border-[#2b2b2b] px-3">
+              <div className="flex h-full items-center gap-4 text-[11px] font-medium uppercase tracking-wide">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBottomTab('problems');
+                    setPanelCollapsed(false);
+                  }}
+                  className={`flex h-full items-center gap-1.5 border-b-2 transition ${
+                    bottomTab === 'problems' && !panelCollapsed
+                      ? 'border-[var(--accent)] text-white'
+                      : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <span>Problems</span>
+                  {(errorCount > 0 || warningCount > 0) && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] ${
+                        errorCount > 0
+                          ? 'bg-red-500/20 text-red-300'
+                          : 'bg-amber-500/20 text-amber-300'
+                      }`}
+                    >
+                      {diagnostics.length}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBottomTab('output');
+                    setPanelCollapsed(false);
+                  }}
+                  className={`flex h-full items-center gap-1.5 border-b-2 transition ${
+                    bottomTab === 'output' && !panelCollapsed
+                      ? 'border-[var(--accent)] text-white'
+                      : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <Terminal className="h-3 w-3" />
+                  <span>Output</span>
+                  {outputEntries.length > 0 && (
+                    <span className="rounded-full bg-[#2a2d2e] px-1.5 py-0.2 font-mono text-[10px] text-zinc-300">
+                      {outputEntries.length}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBottomTab('types');
+                    setPanelCollapsed(false);
+                  }}
+                  className={`flex h-full items-center gap-1.5 border-b-2 transition ${
+                    bottomTab === 'types' && !panelCollapsed
+                      ? 'border-[var(--accent)] text-white'
+                      : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <Code2 className="h-3 w-3" />
+                  <span>Loaded Types ({scripts.length})</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {bottomTab === 'problems' && !panelCollapsed && (
+                  <div className="flex items-center gap-1 text-[11px]">
+                    {(['all', 'error', 'warning'] as SeverityFilter[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setSeverityFilter(mode)}
+                        className={`rounded px-1.5 py-0.5 capitalize ${
+                          severityFilter === mode
+                            ? 'bg-[#2a2d2e] text-white'
+                            : 'text-zinc-500 hover:text-zinc-300'
+                        }`}
+                      >
+                        {mode}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {bottomTab === 'output' && !panelCollapsed && outputEntries.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setOutputEntries([])}
+                    className="rounded px-1.5 py-0.5 text-[11px] text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
+                  >
+                    Clear
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setPanelCollapsed((prev) => !prev)}
+                  title={panelCollapsed ? 'Expand panel' : 'Collapse panel'}
+                  className="rounded p-1 text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
+                >
+                  {panelCollapsed ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {!panelCollapsed && (
+              <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+                {bottomTab === 'problems' && (
+                  filteredDiagnostics.length === 0 ? (
+                    <div className="flex h-full items-center text-xs text-zinc-500">
+                      No problems detected in the workspace.
+                    </div>
+                  ) : (
+                    <div className="space-y-0.5 font-mono text-xs">
+                      {filteredDiagnostics.map((d, idx) => (
+                        <button
+                          key={`${d.code}-${d.startLine}-${d.startColumn}-${idx}`}
+                          type="button"
+                          onClick={() => {
+                            editorRef.current?.revealLineInCenter(d.startLine);
+                            editorRef.current?.setPosition({
+                              lineNumber: d.startLine,
+                              column: d.startColumn,
+                            });
+                            editorRef.current?.focus();
+                          }}
+                          className="flex w-full items-start gap-2 rounded px-2 py-1 text-left transition hover:bg-[#232627]"
+                        >
+                          {d.severity === 'error' ? (
+                            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
+                          ) : d.severity === 'warning' ? (
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                          ) : (
+                            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-400" />
+                          )}
+                          <span className="min-w-0 flex-1 break-words text-zinc-200">
+                            {d.message}
+                          </span>
+                          <span className="shrink-0 text-[11px] text-zinc-500">
+                            {d.code} [Ln {d.startLine}, Col {d.startColumn}]
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )
+                )}
+
+                {bottomTab === 'output' && (
+                  <div className="space-y-1.5 font-mono text-xs">
+                    {outputEntries.length === 0 ? (
+                      <div className="text-zinc-500">
+                        Build, draft, and compilation logs will appear here. Press Ctrl+Shift+B to publish.
+                      </div>
+                    ) : (
+                      outputEntries.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className={`whitespace-pre-wrap break-words ${
+                            entry.ok ? 'text-emerald-300' : 'text-red-400'
+                          }`}
+                        >
+                          <span className="mr-2 text-zinc-500">[{entry.time}]</span>
+                          {entry.text}
+                        </div>
+                      ))
+                    )}
+
+                    {publishResult?.success && publishResult.compiledTypes && (
+                      <div className="pt-1 text-zinc-400">
+                        Active compiled types: {publishResult.compiledTypes.join(', ') || 'None'}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {bottomTab === 'types' && (
+                  <div className="grid grid-cols-1 gap-1.5 font-mono text-xs sm:grid-cols-2 lg:grid-cols-3">
+                    {scripts.length === 0 ? (
+                      <div className="text-zinc-500">No compiled DnsScript types loaded.</div>
+                    ) : (
+                      scripts.map((script) => (
+                        <div
+                          key={script}
+                          className="flex items-center gap-2 rounded border border-[#2b2b2b] bg-[#1e1e1e] px-2.5 py-1.5 text-zinc-300"
+                        >
+                          <Code2 className="h-3.5 w-3.5 shrink-0 text-teal-400" />
+                          <span className="truncate" title={script}>
+                            {script}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Main Editor Area */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#2b2b2b] bg-[#181818] pr-3">
-          <div className="flex h-full min-w-0 items-center">
-            <div className="flex h-full items-center border-r border-[#2b2b2b] border-t-2 border-t-[var(--accent)] bg-[#1e1e1e] px-3 text-xs text-white">
-              <FileCode2 className="mr-2 h-3.5 w-3.5 text-zinc-400" />
-              <span className="truncate">{activeSource?.scriptName ?? 'ScratchScript.cs'}</span>
-              {draftDirty && <span className="ml-1.5 text-amber-400">*</span>}
-            </div>
-            {activeSource?.activeVersionNumber && (
-              <span className="ml-3 hidden text-[11px] text-zinc-400 sm:inline">
-                Active: v{activeSource.activeVersionNumber}
-                {!activeSource.enabled ? ' (unloaded)' : ''}
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            {activeSource && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => void handleSaveDraft()}
-                  disabled={savingDraft}
-                  className="inline-flex items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1 text-xs text-zinc-200 transition hover:border-zinc-500 disabled:opacity-50"
-                >
-                  <Save className="h-3 w-3" />
-                  {savingDraft ? 'Saving...' : 'Save Draft'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setHistoryOpen((prev) => !prev)}
-                  className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs transition ${
-                    historyOpen
-                      ? 'border-[var(--accent)] bg-[#252526] text-white'
-                      : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-200 hover:border-zinc-500'
-                  }`}
-                >
-                  <History className="h-3 w-3" />
-                  Versions ({activeSource.versions.length})
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => void handleToggleEnabled()}
-                  title={activeSource.enabled ? 'Unload & Disable' : 'Enable & Load'}
-                  className="inline-flex items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-xs text-zinc-300 hover:border-zinc-500"
-                >
-                  <Power className={`h-3 w-3 ${activeSource.enabled ? 'text-emerald-400' : 'text-zinc-500'}`} />
-                  {activeSource.enabled ? 'Loaded' : 'Unloaded'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => void handleDeleteSource()}
-                  title="Delete script"
-                  className="rounded border border-[#3c3c3c] bg-[#1e1e1e] p-1.5 text-zinc-400 hover:border-red-500/50 hover:text-red-400"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
-              </>
-            )}
-
-            <input
-              type="text"
-              value={publishNote}
-              onChange={(e) => setPublishNote(e.target.value)}
-              placeholder="Version note (optional)"
-              className="hidden w-36 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-xs text-zinc-200 focus:border-[var(--accent)] focus:outline-none lg:block"
-            />
-
-            <button
-              type="button"
-              onClick={() => void handlePublish()}
-              disabled={publishing}
-              className="inline-flex items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
-            >
-              <Play className="h-3 w-3" />
-              {publishing ? 'Building...' : 'Publish & Build'}
-            </button>
-          </div>
-        </div>
-
-        <div className="flex min-h-0 flex-1">
-          <div className="min-w-0 flex-1 bg-[#1e1e1e]">
-            <Editor
-              height="100%"
-              defaultLanguage="csharp"
-              theme="vs-dark"
-              value={code}
-              onMount={handleEditorMount}
-              onChange={(value) => {
-                setCode(value ?? '');
-                setDraftDirty(true);
-              }}
-              options={{
-                fontSize: 13,
-                fontFamily: '"JetBrains Mono", Consolas, "Courier New", monospace',
-                minimap: { enabled: false },
-                scrollBeyondLastLine: false,
-                automaticLayout: true,
-                tabSize: 4,
-                padding: { top: 12 },
-                quickSuggestions: { other: true, comments: false, strings: false },
-                suggestOnTriggerCharacters: true,
-                wordBasedSuggestions: 'off',
-              }}
-            />
-          </div>
-
-          {historyOpen && activeSource && (
-            <aside className="flex w-72 shrink-0 flex-col border-l border-[#2b2b2b] bg-[#181818]">
-              <div className="flex items-center justify-between border-b border-[#2b2b2b] px-3 py-2">
-                <span className="text-xs font-medium text-white">Version History</span>
-                <button
-                  type="button"
-                  onClick={() => setHistoryOpen(false)}
-                  className="rounded p-0.5 text-zinc-400 hover:text-white"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div className="flex-1 space-y-2 overflow-y-auto p-3">
-                {activeSource.versions.length === 0 ? (
-                  <div className="text-xs text-zinc-500">
-                    No published versions yet. Click Publish &amp; Build to create v1.
-                  </div>
-                ) : (
-                  activeSource.versions.map((ver) => {
-                    const isActive = activeSource.activeVersionId === ver.id;
-                    return (
-                      <div
-                        key={ver.id}
-                        className={`rounded border p-2.5 text-xs ${
-                          isActive
-                            ? 'border-[var(--accent)] bg-[#1e1e1e]'
-                            : 'border-[#2b2b2b] bg-[#1e1e1e]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-medium text-white">v{ver.versionNumber}</span>
-                          {isActive && (
-                            <span className="inline-flex items-center gap-1 text-[10px] text-[var(--accent)]">
-                              <CheckCircle2 className="h-3 w-3" />
-                              Active
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-1 font-mono text-[10px] text-zinc-500">
-                          {ver.contentHash.slice(0, 12)} ·{' '}
-                          {new Date(ver.createdAtUtc).toLocaleString()}
-                        </div>
-                        {ver.note && (
-                          <div className="mt-1 text-[11px] text-zinc-300">{ver.note}</div>
-                        )}
-                        <div className="mt-2 flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCode(ver.sourceCode);
-                              setDraftDirty(true);
-                            }}
-                            className="rounded border border-[#3c3c3c] px-2 py-0.5 text-[11px] text-zinc-300 hover:border-zinc-500"
-                          >
-                            Load Draft
-                          </button>
-                          {!isActive && (
-                            <button
-                              type="button"
-                              disabled={rollingBackId === ver.id}
-                              onClick={() => void handleRollback(ver)}
-                              className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-fg)] disabled:opacity-50"
-                            >
-                              <RotateCcw className="h-3 w-3" />
-                              {rollingBackId === ver.id ? 'Switching...' : 'Rollback'}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </aside>
-          )}
-        </div>
-
-        {/* Output + Live Roslyn Diagnostics */}
-        <div className="h-40 shrink-0 overflow-y-auto border-t border-[#2b2b2b] bg-[#181818] p-3">
-          <div className="mb-2 flex items-center justify-between text-xs font-medium text-zinc-400">
-            <span className="flex items-center gap-2">
-              <Terminal className="h-3.5 w-3.5" />
-              Output &amp; Diagnostics
-            </span>
-            <span className="text-[11px] text-zinc-500">
-              WS: {wsStatus} · Roslyn: {errorCount} error(s), {diagnostics.length - errorCount} warning/info
-            </span>
-          </div>
-
-          {outputStatus && (
-            <pre
-              className={`mb-2 whitespace-pre-wrap break-words font-mono text-xs ${
-                outputStatus.ok ? 'text-emerald-300' : 'text-red-400'
+      {/* IDE Bottom Status Bar */}
+      <div className="flex h-6 shrink-0 items-center justify-between border-t border-[#2b2b2b] bg-[#161616] px-3 font-mono text-[11px] text-zinc-400">
+        <div className="flex items-center gap-3">
+          <span className="flex items-center gap-1.5">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                wsStatus === 'connected'
+                  ? 'bg-emerald-400'
+                  : wsStatus === 'connecting'
+                    ? 'bg-amber-400'
+                    : 'bg-red-400'
               }`}
-            >
-              {outputStatus.text}
-            </pre>
-          )}
+            />
+            <span>
+              Roslyn: {wsStatus}
+              {wsStatus === 'connected' && wsLatencyMs !== null ? ` (${wsLatencyMs} ms)` : ''}
+            </span>
+          </span>
 
-          {publishResult?.success && publishResult.compiledTypes && (
-            <div className="mb-2 font-mono text-xs text-zinc-300">
-              Types loaded: {publishResult.compiledTypes.join(', ') || 'None'}
-            </div>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              setBottomTab('problems');
+              setPanelCollapsed(false);
+            }}
+            className="flex items-center gap-2 rounded px-1 hover:bg-[#2a2d2e] hover:text-white"
+          >
+            <span className={errorCount > 0 ? 'text-red-400' : ''}>
+              {errorCount} Error(s)
+            </span>
+            <span className={warningCount > 0 ? 'text-amber-400' : ''}>
+              {warningCount} Warning(s)
+            </span>
+          </button>
+        </div>
 
-          {diagnostics.length === 0 ? (
-            !outputStatus && (
-              <div className="text-xs text-zinc-500">
-                No Roslyn diagnostics. Save drafts safely or click Publish &amp; Build to compile &amp; reload graph.
-              </div>
-            )
-          ) : (
-            <div className="space-y-1 font-mono text-xs">
-              {diagnostics.map((d, idx) => (
-                <button
-                  key={`${d.code}-${d.startLine}-${d.startColumn}-${idx}`}
-                  type="button"
-                  onClick={() => {
-                    editorRef.current?.revealLineInCenter(d.startLine);
-                    editorRef.current?.setPosition({
-                      lineNumber: d.startLine,
-                      column: d.startColumn,
-                    });
-                    editorRef.current?.focus();
-                  }}
-                  className={`block w-full text-left hover:underline ${
-                    d.severity === 'error'
-                      ? 'text-red-400'
-                      : d.severity === 'warning'
-                        ? 'text-amber-300'
-                        : 'text-zinc-400'
-                  }`}
-                >
-                  ({d.startLine},{d.startColumn}) {d.code}: {d.message}
-                </button>
-              ))}
-            </div>
-          )}
+        <div className="flex items-center gap-4">
+          <span className="hidden text-zinc-500 lg:inline">
+            Ctrl+. Quick Fix · F2 Rename · Shift+Alt+F Format
+          </span>
+          <span>
+            Ln {cursorPos.line}, Col {cursorPos.column}
+          </span>
+          <span className="hidden sm:inline">Spaces: 4</span>
+          <span>C#</span>
         </div>
       </div>
 
@@ -739,7 +1093,8 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
               <Editor
                 height="100%"
                 defaultLanguage="csharp"
-                theme="vs-dark"
+                beforeMount={defineMendakoCSharpTheme}
+                theme={MENDAKO_CSHARP_THEME}
                 value={metadataPreview.previewCode ?? ''}
                 options={{
                   readOnly: true,
@@ -747,6 +1102,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
                   minimap: { enabled: false },
                   scrollBeyondLastLine: false,
                   automaticLayout: true,
+                  'semanticHighlighting.enabled': true,
                 }}
               />
             </div>
