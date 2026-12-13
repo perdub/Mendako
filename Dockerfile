@@ -22,7 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && dpkg -i /tmp/packages-microsoft-prod.deb \
     && rm -f /tmp/packages-microsoft-prod.deb \
     && apt-get update \
-    && apt-get install -y --no-install-recommends libmsquic \
+    && apt-get install -y --no-install-recommends libmsquic gosu \
     && setcap 'cap_net_bind_service=+ep' "$(readlink -f "$(command -v dotnet)")" \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
@@ -79,8 +79,10 @@ WORKDIR /app
 
 COPY --from=backend-build --chown=mendako:mendako /app/publish ./
 COPY --from=frontend-build --chown=mendako:mendako /frontend/dist ./wwwroot
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
+    && chmod +x /usr/local/bin/docker-entrypoint.sh
 
 VOLUME ["/data"]
-USER mendako:mendako
 
-ENTRYPOINT ["dotnet", "Mendako.dll"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
