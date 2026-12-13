@@ -76,56 +76,108 @@ export interface ScriptSignatureHelpDto {
   activeParameter: number;
 }
 
+const CSHARP_TOKEN_COLORS: Record<string, string> = {
+  namespace: 'D4D4D4',
+  class: '4EC9B0',
+  struct: '86C691',
+  interface: 'B8D7A3',
+  enum: 'B8D7A3',
+  delegate: '4EC9B0',
+  typeParameter: 'B8D7A3',
+  method: 'DCDCAA',
+  property: '9CDCFE',
+  field: '9CDCFE',
+  enumMember: '4FC1FF',
+  event: 'DCDCAA',
+  parameter: '9CDCFE',
+  variable: '9CDCFE',
+  constant: '4FC1FF',
+  controlKeyword: 'C586C0',
+  keyword: '569CD6',
+  operator: 'D4D4D4',
+  string: 'CE9178',
+  stringEscape: 'D7BA7D',
+  number: 'B5CEA8',
+  comment: '6A9955',
+  preprocessor: '9B9B9B',
+};
+
 export const CSHARP_SEMANTIC_LEGEND: monacoEditor.languages.SemanticTokensLegend = {
-  tokenTypes: [
-    'namespace',
-    'class',
-    'struct',
-    'interface',
-    'enum',
-    'delegate',
-    'typeParameter',
-    'method',
-    'property',
-    'field',
-    'enumMember',
-    'event',
-    'parameter',
-    'variable',
-    'constant',
-    'keyword',
-    'operator',
-    'string',
-  ],
+  tokenTypes: Object.keys(CSHARP_TOKEN_COLORS),
   tokenModifiers: ['static'],
 };
 
 export const MENDAKO_CSHARP_THEME = 'mendako-csharp-dark';
 
+const SEMANTIC_STYLE_ELEMENT_ID = 'mendako-csharp-semantic-token-styles';
+
+export function ensureSemanticTokenStyles(): void {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById(SEMANTIC_STYLE_ELEMENT_ID)) return;
+
+  const css = Object.entries(CSHARP_TOKEN_COLORS)
+    .map(([token, hex]) => `.monaco-editor .view-lines .mendako-tok-${token} { color: #${hex} !important; }`)
+    .join('\n');
+
+  const styleEl = document.createElement('style');
+  styleEl.id = SEMANTIC_STYLE_ELEMENT_ID;
+  styleEl.textContent = css;
+  document.head.appendChild(styleEl);
+}
+
+export function buildSemanticTokenDecorations(
+  monaco: Monaco,
+  model: monacoEditor.editor.ITextModel,
+  data: Uint32Array,
+): monacoEditor.editor.IModelDeltaDecoration[] {
+  const tokenTypes = CSHARP_SEMANTIC_LEGEND.tokenTypes;
+  const lineCount = model.getLineCount();
+  const decorations: monacoEditor.editor.IModelDeltaDecoration[] = [];
+
+  let line = 1;
+  let col = 1;
+
+  for (let i = 0; i + 4 < data.length; i += 5) {
+    const deltaLine = data[i];
+    const deltaStart = data[i + 1];
+    const length = data[i + 2];
+    const tokenTypeIdx = data[i + 3];
+
+    if (deltaLine > 0) {
+      line += deltaLine;
+      col = deltaStart + 1;
+    } else {
+      col += deltaStart;
+    }
+
+    if (length <= 0 || line < 1 || line > lineCount) continue;
+    const tokenName = tokenTypes[tokenTypeIdx];
+    if (!tokenName) continue;
+
+    const maxCol = model.getLineMaxColumn(line);
+    const endCol = col + length;
+    if (col < 1 || endCol > maxCol) continue;
+
+    decorations.push({
+      range: new monaco.Range(line, col, line, endCol),
+      options: {
+        inlineClassName: `mendako-tok-${tokenName}`,
+      },
+    });
+  }
+
+  return decorations;
+}
+
 export function defineMendakoCSharpTheme(monaco: Monaco): void {
+  ensureSemanticTokenStyles();
   monaco.editor.defineTheme(MENDAKO_CSHARP_THEME, {
     base: 'vs-dark',
     inherit: true,
-    rules: [
-      { token: 'namespace', foreground: 'D4D4D4' },
-      { token: 'class', foreground: '4EC9B0' },
-      { token: 'struct', foreground: '86C691' },
-      { token: 'interface', foreground: 'B8D7A3' },
-      { token: 'enum', foreground: 'B8D7A3' },
-      { token: 'delegate', foreground: '4EC9B0' },
-      { token: 'typeParameter', foreground: 'B8D7A3' },
-      { token: 'method', foreground: 'DCDCAA' },
-      { token: 'property', foreground: '9CDCFE' },
-      { token: 'field', foreground: '9CDCFE' },
-      { token: 'enumMember', foreground: '4FC1FF' },
-      { token: 'event', foreground: 'DCDCAA' },
-      { token: 'parameter', foreground: '9CDCFE' },
-      { token: 'variable', foreground: '9CDCFE' },
-      { token: 'constant', foreground: '4FC1FF' },
-      { token: 'keyword', foreground: 'C586C0' },
-      { token: 'operator', foreground: 'D4D4D4' },
-      { token: 'string', foreground: 'D7BA7D' },
-    ],
+    rules: Object.entries(CSHARP_TOKEN_COLORS).map(([token, foreground]) => ({
+      token,
+      foreground,
+    })),
     colors: {
       'editor.background': '#1e1e1e',
       'editorLineNumber.foreground': '#5a5a5a',

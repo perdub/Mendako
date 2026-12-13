@@ -95,9 +95,12 @@ await app.Services.GetRequiredService<AuthService>().InitializeAsync().Configure
 await app.Services.GetRequiredService<CertificateService>().LoadOrCreateCertificateAsync().ConfigureAwait(false);
 await app.Services.GetRequiredService<GraphManager<DnsScript>>().LoadFromDb().ConfigureAwait(false);
 
-app.UseWhen(
-    context => !context.Request.Path.StartsWithSegments("/.well-known/acme-challenge", StringComparison.OrdinalIgnoreCase),
-    branch => branch.UseHttpsRedirection());
+if (!app.Configuration.GetValue<bool>("WebServer:DisableHttpsRedirection"))
+{
+    app.UseWhen(
+        context => !context.Request.Path.StartsWithSegments("/.well-known/acme-challenge", StringComparison.OrdinalIgnoreCase),
+        branch => branch.UseHttpsRedirection());
+}
 app.UseRouting();
 app.UseMiddleware<WebSocketOriginMiddleware>();
 app.UseWebSockets(new WebSocketOptions

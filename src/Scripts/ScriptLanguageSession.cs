@@ -42,9 +42,14 @@ namespace Mendako.Scripts
             "parameter",
             "variable",
             "constant",
+            "controlKeyword",
             "keyword",
             "operator",
             "string",
+            "stringEscape",
+            "number",
+            "comment",
+            "preprocessor",
         ];
 
         private static readonly IReadOnlyDictionary<string, int> ClassificationToTokenType =
@@ -69,8 +74,21 @@ namespace Mendako.Scripts
                 [ClassificationTypeNames.LocalName] = 13,
                 [ClassificationTypeNames.ConstantName] = 14,
                 [ClassificationTypeNames.ControlKeyword] = 15,
-                [ClassificationTypeNames.OperatorOverloaded] = 16,
-                [ClassificationTypeNames.StringEscapeCharacter] = 17,
+                [ClassificationTypeNames.Keyword] = 16,
+                [ClassificationTypeNames.Operator] = 17,
+                [ClassificationTypeNames.OperatorOverloaded] = 17,
+                [ClassificationTypeNames.StringLiteral] = 18,
+                [ClassificationTypeNames.VerbatimStringLiteral] = 18,
+                [ClassificationTypeNames.StringEscapeCharacter] = 19,
+                [ClassificationTypeNames.NumericLiteral] = 20,
+                [ClassificationTypeNames.Comment] = 21,
+                [ClassificationTypeNames.XmlDocCommentText] = 21,
+                [ClassificationTypeNames.XmlDocCommentDelimiter] = 21,
+                [ClassificationTypeNames.XmlDocCommentName] = 21,
+                [ClassificationTypeNames.XmlDocCommentAttributeName] = 21,
+                [ClassificationTypeNames.XmlDocCommentAttributeQuotes] = 21,
+                [ClassificationTypeNames.XmlDocCommentAttributeValue] = 21,
+                [ClassificationTypeNames.PreprocessorKeyword] = 22,
             };
 
         private static readonly SymbolDisplayFormat SignatureDisplayFormat = new(
@@ -263,7 +281,7 @@ namespace Mendako.Scripts
 
                 var prefix = ExtractIdentifierPrefix(text, position);
                 var filtered = FilterAndRankCompletions(list.ItemsList, prefix)
-                    .Take(200)
+                    .Take(250)
                     .ToList();
 
                 var generation = Interlocked.Increment(ref _completionGeneration);
@@ -1125,18 +1143,23 @@ namespace Mendako.Scripts
                     return 0;
                 }
 
-                if (tag is WellKnownTags.Property or WellKnownTags.Method or WellKnownTags.Field)
+                if (tag is WellKnownTags.Property or WellKnownTags.Method or WellKnownTags.Field or WellKnownTags.Event)
                 {
                     return 1;
                 }
 
-                if (tag is WellKnownTags.Keyword)
+                if (tag is WellKnownTags.ExtensionMethod)
                 {
                     return 2;
                 }
+
+                if (tag is WellKnownTags.Keyword)
+                {
+                    return 3;
+                }
             }
 
-            return 3;
+            return 4;
         }
 
         private static ScriptDiagnosticDto MapDiagnostic(Diagnostic diagnostic)
@@ -1167,12 +1190,13 @@ namespace Mendako.Scripts
         private static ScriptCompletionItemDto MapCompletionItem(CompletionItem item, string itemId)
         {
             var kind = ResolveCompletionKind(item.Tags);
+            var sortPrefix = GetTagPriority(item.Tags).ToString("D2", CultureInfo.InvariantCulture);
             return new ScriptCompletionItemDto(
                 Label: FormatCompletionLabel(item),
                 Kind: kind,
                 InsertText: item.DisplayText,
                 Detail: string.IsNullOrEmpty(item.InlineDescription) ? null : item.InlineDescription,
-                SortText: item.SortText,
+                SortText: $"{sortPrefix}_{item.SortText}",
                 FilterText: item.FilterText,
                 Documentation: null,
                 ItemId: itemId);
@@ -1258,7 +1282,7 @@ namespace Mendako.Scripts
 
             foreach (var member in targetType.GetMembers()
                 .Where(m => m.DeclaredAccessibility == Accessibility.Public && !m.IsImplicitlyDeclared)
-                .Take(40))
+                .Take(120))
             {
                 if (member is IMethodSymbol method && method.MethodKind is MethodKind.PropertyGet or MethodKind.PropertySet)
                 {

@@ -29,7 +29,9 @@ import {
   type ScriptVersionDto,
 } from '../api/client';
 import {
+  buildSemanticTokenDecorations,
   defineMendakoCSharpTheme,
+  ensureSemanticTokenStyles,
   MENDAKO_CSHARP_THEME,
   registerCSharpLanguageProviders,
   ScriptLanguageWsClient,
@@ -111,6 +113,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
   const editorRef = useRef<MonacoStandaloneEditor | null>(null);
   const monacoRef = useRef<Monaco | null>(null);
   const wsClientRef = useRef<ScriptLanguageWsClient | null>(null);
+  const semanticDecorationsRef = useRef<ReturnType<MonacoStandaloneEditor['createDecorationsCollection']> | null>(null);
   const outputSeqRef = useRef(1);
   const saveHandlerRef = useRef<() => void>(() => {});
   const publishHandlerRef = useRef<() => void>(() => {});
@@ -148,6 +151,26 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
             : monaco.MarkerSeverity.Info,
     }));
     monaco.editor.setModelMarkers(model, 'roslyn', markers);
+  }, []);
+
+  const refreshSemanticTokens = useCallback(async (client: ScriptLanguageWsClient, targetCode: string) => {
+    try {
+      const data = await client.getSemanticTokens(targetCode);
+      const editor = editorRef.current;
+      const monaco = monacoRef.current;
+      const model = editor?.getModel();
+      if (!editor || !monaco || !model || editor.getValue() !== targetCode) {
+        return;
+      }
+
+      ensureSemanticTokenStyles();
+      if (!semanticDecorationsRef.current) {
+        semanticDecorationsRef.current = editor.createDecorationsCollection();
+      }
+      semanticDecorationsRef.current.set(buildSemanticTokenDecorations(monaco, model, data));
+    } catch {
+      // Ignore transient or cancelled WS semantic token requests while typing
+    }
   }, []);
 
   const loadSources = useCallback(async (selectId?: string) => {
@@ -190,17 +213,21 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
         client,
         (def) => setMetadataPreview(def),
       );
-      void client.syncDiagnostics(editorRef.current?.getValue() ?? code).catch(() => {});
+      const initialValue = editorRef.current?.getValue() ?? code;
+      void client.syncDiagnostics(initialValue).catch(() => {});
+      void refreshSemanticTokens(client, initialValue);
     }
 
     return () => {
       for (const d of disposables) {
         d.dispose();
       }
+      semanticDecorationsRef.current?.clear();
+      semanticDecorationsRef.current = null;
       client.dispose();
       wsClientRef.current = null;
     };
-  }, [applyDiagnosticsToEditor, monacoReady]);
+  }, [applyDiagnosticsToEditor, monacoReady, refreshSemanticTokens]);
 
   useEffect(() => {
     const client = wsClientRef.current;
@@ -210,10 +237,11 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
       void client.syncDiagnostics(code).catch(() => {
         // Ignore transient or cancelled WS diagnostics errors while typing
       });
-    }, 100);
+      void refreshSemanticTokens(client, code);
+    }, 40);
 
     return () => window.clearTimeout(timer);
-  }, [code, activeSource?.id, monacoReady]);
+  }, [code, activeSource?.id, monacoReady, refreshSemanticTokens]);
 
   const handleEditorMount = (
     editor: MonacoStandaloneEditor,
