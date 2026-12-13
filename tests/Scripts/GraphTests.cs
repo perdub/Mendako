@@ -343,6 +343,63 @@ namespace tests.Scripts
             Assert.Equal(enter.Id, restoredEnter.Id);
         }
 
+        [Fact]
+        public async Task GraphManager_VersioningDraftAndRollback_WorksCorrectly()
+        {
+            var tempDbPath = Path.Combine(Path.GetTempPath(), $"mendako-graphver-{Guid.NewGuid():N}.db");
+
+            try
+            {
+                using var provider = CreateServiceProvider(tempDbPath);
+                await using (var scope = provider.CreateAsyncScope())
+                {
+                    var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                    await db.Database.EnsureCreatedAsync();
+                }
+
+                CreateScriptManager(provider);
+                var graphManager = provider.GetRequiredService<GraphManager<DnsScript>>();
+
+                var initial = await graphManager.LoadFromDb("dns");
+                Assert.Equal(2, initial.Instances.Count);
+
+                var enter2 = new DnsEnter();
+                var tail2 = new DnsGraphNotConfigured { Message = "VersionTwoMessage" };
+                enter2.Next = tail2;
+                await graphManager.SaveGraphAsync(
+                    new ScriptGraph<DnsScript>("dns", enter2, [new ScriptInstance(enter2), new ScriptInstance(tail2)]),
+                    versionNote: "Second version",
+                    switchToExistingVersionId: null);
+
+                await graphManager.SaveDraftAsync("dns", "{\"nodes\":[]}");
+
+                var (activeVersionId, draftJson, versions) = await graphManager.GetVersionsAsync("dns");
+                Assert.Equal(2, versions.Count);
+                Assert.Equal("{\"nodes\":[]}", draftJson);
+                var v2 = versions.Single(v => v.Version.VersionNumber == 2);
+                var v1 = versions.Single(v => v.Version.VersionNumber == 1);
+                Assert.Equal(v2.Version.Id, activeVersionId);
+                Assert.Equal("Second version", v2.Version.Note);
+
+                var rolledBack = await graphManager.RollbackToVersionAsync("dns", v1.Version.Id);
+                var restoredTail = Assert.IsType<DnsGraphNotConfigured>(Assert.IsType<DnsEnter>(rolledBack.Enter).Next);
+                Assert.Equal("GraphNotConfiguredYet", restoredTail.Message);
+
+                var (afterActiveId, afterDraft, afterVersions) = await graphManager.GetVersionsAsync("dns");
+                Assert.Equal(v1.Version.Id, afterActiveId);
+                Assert.Null(afterDraft);
+                Assert.Equal(2, afterVersions.Count);
+            }
+            finally
+            {
+                SqliteConnection.ClearAllPools();
+                if (File.Exists(tempDbPath))
+                {
+                    File.Delete(tempDbPath);
+                }
+            }
+        }
+
         private static ServiceProvider CreateServiceProvider(string? dbPath = null)
         {
             var services = new ServiceCollection();

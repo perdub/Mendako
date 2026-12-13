@@ -16,7 +16,7 @@ partial class AppContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261213132044_AddScriptSourcesAndVersions";
+    public override string LastMigrationId => "20261213134033_AddPipelineGraphVersions";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -51,6 +51,12 @@ partial class AppContextModelSnapshot : ModelSnapshot
                     .ValueGeneratedOnAdd()
                     .HasColumnType("TEXT");
 
+                b.Property<Guid?>("ActiveVersionId")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("DraftJson")
+                    .HasColumnType("TEXT");
+
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("INTEGER");
 
@@ -71,6 +77,46 @@ partial class AppContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("PipelineGraphs");
+            });
+
+        modelBuilder.Entity("Mendako.Models.PipelineGraphVersion", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("CreatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("GraphHash")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Note")
+                    .HasColumnType("TEXT");
+
+                b.Property<Guid>("PipelineGraphId")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("SnapshotJson")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<int>("VersionNumber")
+                    .HasColumnType("INTEGER");
+
+                b.HasKey("Id");
+
+                b.HasIndex("PipelineGraphId", "VersionNumber")
+                    .IsUnique();
+
+                b.ToTable("PipelineGraphVersions");
             });
 
         modelBuilder.Entity("Mendako.Models.TlsCertificate", b =>
@@ -271,6 +317,17 @@ partial class AppContextModelSnapshot : ModelSnapshot
                 b.HasDiscriminator().HasValue("LocalScriptSource");
             });
 
+        modelBuilder.Entity("Mendako.Models.PipelineGraphVersion", b =>
+            {
+                b.HasOne("Mendako.Models.PipelineGraph", "PipelineGraph")
+                    .WithMany("Versions")
+                    .HasForeignKey("PipelineGraphId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("PipelineGraph");
+            });
+
         modelBuilder.Entity("Mendako.Scripts.ScriptInstance", b =>
             {
                 b.HasOne("Mendako.Models.PipelineGraph", "PipelineGraph")
@@ -296,6 +353,8 @@ partial class AppContextModelSnapshot : ModelSnapshot
         modelBuilder.Entity("Mendako.Models.PipelineGraph", b =>
             {
                 b.Navigation("ScriptInstances");
+
+                b.Navigation("Versions");
             });
 
         modelBuilder.Entity("Mendako.Scripts.Source.ScriptSource", b =>

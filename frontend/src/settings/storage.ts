@@ -132,3 +132,50 @@ export function saveNodeOrientation(nodeId: string, orientation: NodeOrientation
     // Ignore storage quota errors
   }
 }
+
+const PIPELINE_DRAFT_KEY_PREFIX = 'mendako.pipeline.draft.v1.';
+
+export function loadPipelineDraft<T>(graphName: string): {
+  baseHash: string;
+  savedAt: string;
+  graph: T;
+} | null {
+  try {
+    const raw = localStorage.getItem(`${PIPELINE_DRAFT_KEY_PREFIX}${graphName}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { baseHash?: string; savedAt?: string; graph?: T };
+    if (!parsed || typeof parsed.graph !== 'object' || parsed.graph === null) {
+      return null;
+    }
+    return {
+      baseHash: parsed.baseHash ?? '',
+      savedAt: parsed.savedAt ?? '',
+      graph: parsed.graph,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function savePipelineDraft<T>(graphName: string, baseHash: string, graph: T): void {
+  try {
+    localStorage.setItem(
+      `${PIPELINE_DRAFT_KEY_PREFIX}${graphName}`,
+      JSON.stringify({
+        baseHash,
+        savedAt: new Date().toISOString(),
+        graph,
+      }),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearPipelineDraft(graphName: string): void {
+  try {
+    localStorage.removeItem(`${PIPELINE_DRAFT_KEY_PREFIX}${graphName}`);
+  } catch {
+    // Ignore storage errors
+  }
+}

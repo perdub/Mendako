@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Mendako.DTOs;
 using Mendako.Scripts;
 using Mendako.Scripts.Interfaces;
@@ -11,6 +12,8 @@ namespace Mendako.Controllers
         GraphManager<DnsScript> graphManager,
         ScriptManager<DnsScript> scriptManager) : ControllerBase
     {
+        private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
         [HttpGet]
         public ActionResult<PipelineGraphDetailsDto> Get([FromQuery] string graph = "dns")
         {
@@ -32,6 +35,7 @@ namespace Mendako.Controllers
         public async Task<ActionResult<PipelineGraphDetailsDto>> Save(
             [FromBody] SavePipelineGraphRequest request,
             [FromQuery] string graph = "dns",
+            [FromQuery] string? note = null,
             CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(graph))
@@ -49,12 +53,113 @@ namespace Mendako.Controllers
                     request,
                     scriptManager);
 
-                await graphManager.SaveGraphAsync(nextGraph, cancellationToken).ConfigureAwait(false);
+                await graphManager.SaveGraphAsync(nextGraph, note, null, cancellationToken).ConfigureAwait(false);
                 return Ok(PipelineGraphMapper.ToGraphDto(nextGraph));
             }
             catch (ArgumentException ex)
             {
                 return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpGet("versions")]
+        public async Task<ActionResult<PipelineGraphVersionsResponseDto>> GetVersions(
+            [FromQuery] string graph = "dns",
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(graph))
+            {
+                return BadRequest(new ApiErrorDto("Graph name cannot be empty."));
+            }
+
+            var (activeVersionId, draftJson, versions) =
+                await graphManager.GetVersionsAsync(graph, cancellationToken).ConfigureAwait(false);
+
+            SavePipelineGraphRequest? draft = null;
+            if (!string.IsNullOrWhiteSpace(draftJson))
+            {
+                try
+                {
+                    draft = JsonSerializer.Deserialize<SavePipelineGraphRequest>(draftJson, JsonOptions);
+                }
+                catch (JsonException)
+                {
+                    draft = null;
+                }
+            }
+
+            var versionDtos = versions.Select(item => new PipelineGraphVersionDto(
+                item.Version.Id,
+                item.Version.VersionNumber,
+                item.Version.GraphHash,
+                item.Version.Note,
+                item.Version.CreatedAtUtc,
+                PipelineGraphMapper.ToGraphDto(item.Snapshot))).ToList();
+
+            return Ok(new PipelineGraphVersionsResponseDto(activeVersionId, draft, versionDtos));
+        }
+
+        [HttpPut("draft")]
+        public async Task<ActionResult> SaveDraft(
+            [FromBody] SavePipelineGraphRequest request,
+            [FromQuery] string graph = "dns",
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(graph))
+            {
+                return BadRequest(new ApiErrorDto("Graph name cannot be empty."));
+            }
+
+            try
+            {
+                var draftJson = JsonSerializer.Serialize(request, JsonOptions);
+                await graphManager.SaveDraftAsync(graph, draftJson, cancellationToken).ConfigureAwait(false);
+                return Ok(new { saved = true });
+            }
+            catch (InvalidOperationException ex)
+            {
+                return NotFound(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpDelete("draft")]
+        public async Task<ActionResult> ClearDraft(
+            [FromQuery] string graph = "dns",
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(graph))
+            {
+                return BadRequest(new ApiErrorDto("Graph name cannot be empty."));
+            }
+
+            await graphManager.ClearDraftAsync(graph, cancellationToken).ConfigureAwait(false);
+            return NoContent();
+        }
+
+        [HttpPost("versions/{versionId:guid}/rollback")]
+        public async Task<ActionResult<PipelineGraphDetailsDto>> Rollback(
+            Guid versionId,
+            [FromQuery] string graph = "dns",
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(graph))
+            {
+                return BadRequest(new ApiErrorDto("Graph name cannot be empty."));
+            }
+
+            try
+            {
+                var restored = await graphManager.RollbackToVersionAsync(graph, versionId, cancellationToken)
+                    .ConfigureAwait(false);
+                return Ok(PipelineGraphMapper.ToGraphDto(restored));
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new ApiErrorDto(ex.Message));
+            }
+            catch (InvalidOperationException ex)
+            {
+                return NotFound(new ApiErrorDto(ex.Message));
             }
         }
 

@@ -62,6 +62,21 @@ export interface SavePipelineGraphPayload {
   nodes: SavePipelineNodePayload[];
 }
 
+export interface PipelineGraphVersionDto {
+  id: string;
+  versionNumber: number;
+  graphHash: string;
+  note?: string | null;
+  createdAtUtc: string;
+  snapshot: PipelineGraphDetails;
+}
+
+export interface PipelineGraphVersionsResponse {
+  activeVersionId?: string | null;
+  draft?: SavePipelineGraphPayload | null;
+  versions: PipelineGraphVersionDto[];
+}
+
 export interface CompileResult {
   success: boolean;
   compiledTypes?: string[];
@@ -284,12 +299,41 @@ export const api = {
   getStatus: () => requestJson<ServiceStatus>('/api/status'),
   getPipeline: (graph = 'dns') =>
     requestJson<PipelineGraphDetails>(`/api/pipeline?graph=${encodeURIComponent(graph)}`),
-  savePipeline: (payload: SavePipelineGraphPayload, graph = 'dns') =>
-    requestJson<PipelineGraphDetails>(`/api/pipeline?graph=${encodeURIComponent(graph)}`, {
+  savePipeline: (payload: SavePipelineGraphPayload, graph = 'dns', note?: string) => {
+    const qs = new URLSearchParams({ graph });
+    if (note?.trim()) qs.set('note', note.trim());
+    return requestJson<PipelineGraphDetails>(`/api/pipeline?${qs.toString()}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-    }),
+    });
+  },
+  getPipelineVersions: (graph = 'dns') =>
+    requestJson<PipelineGraphVersionsResponse>(
+      `/api/pipeline/versions?graph=${encodeURIComponent(graph)}`,
+    ),
+  savePipelineDraft: (payload: SavePipelineGraphPayload, graph = 'dns') =>
+    requestJson<{ saved: boolean }>(
+      `/api/pipeline/draft?graph=${encodeURIComponent(graph)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+  clearPipelineDraft: async (graph = 'dns'): Promise<void> => {
+    const response = await fetch(`/api/pipeline/draft?graph=${encodeURIComponent(graph)}`, {
+      method: 'DELETE',
+    });
+    if (response.status === 401) {
+      window.dispatchEvent(new Event('mendako:unauthorized'));
+    }
+  },
+  rollbackPipelineVersion: (versionId: string, graph = 'dns') =>
+    requestJson<PipelineGraphDetails>(
+      `/api/pipeline/versions/${encodeURIComponent(versionId)}/rollback?graph=${encodeURIComponent(graph)}`,
+      { method: 'POST' },
+    ),
   getScripts: () => requestJson<string[]>('/api/scripts'),
   getScriptCatalog: () => requestJson<ScriptDescriptor[]>('/api/scripts/catalog'),
   getScriptSources: () => requestJson<ScriptSourceSummary[]>('/api/scripts/sources'),

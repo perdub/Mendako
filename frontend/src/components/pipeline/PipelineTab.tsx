@@ -19,26 +19,34 @@ import {
 import '@xyflow/react/dist/style.css';
 import {
   Check,
+  CheckCircle2,
   ChevronRight,
   ClipboardCopy,
   ClipboardPaste,
   Copy,
+  History,
   Plus,
   RotateCcw,
+  Save,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   api,
   type PipelineGraphDetails,
+  type PipelineGraphVersionDto,
   type PipelineNode,
   type SavePipelineGraphPayload,
   type ScriptDescriptor,
 } from '../../api/client';
 import {
+  clearPipelineDraft,
   loadNodeOrientations,
+  loadPipelineDraft,
   loadPipelineViewport,
   saveNodeOrientation,
+  savePipelineDraft,
   savePipelineViewport,
   type FrontendSettings,
   type NodeOrientation,
@@ -140,8 +148,16 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<Edge>([]);
 
   const [dirty, setDirty] = useState(false);
+  const [draftRestored, setDraftRestored] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [versionNote, setVersionNote] = useState('');
+  const [versions, setVersions] = useState<PipelineGraphVersionDto[]>([]);
+  const [activeVersionId, setActiveVersionId] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [rollingBackId, setRollingBackId] = useState<string | null>(null);
   const [applyStatus, setApplyStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const skipNextGraphSyncRef = useRef(false);
   const [clipboardStatus, setClipboardStatus] = useState<{
     ok: boolean;
     text: string;
@@ -246,9 +262,43 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
     ],
   );
 
+  const graphName = graph?.name ?? 'dns';
+
+  const refreshVersions = useCallback(async (name: string) => {
+    try {
+      const res = await api.getPipelineVersions(name);
+      setVersions(res.versions);
+      setActiveVersionId(res.activeVersionId ?? null);
+    } catch {
+      // Ignore version fetch errors when offline
+    }
+  }, []);
+
   useEffect(() => {
-    buildFlowStateFromGraph(graph);
-  }, [graph, buildFlowStateFromGraph]);
+    if (!graph) {
+      buildFlowStateFromGraph(null);
+      return;
+    }
+
+    if (skipNextGraphSyncRef.current) {
+      skipNextGraphSyncRef.current = false;
+      void refreshVersions(graph.name);
+      return;
+    }
+
+    const localDraft = loadPipelineDraft<PipelineGraphDetails>(graph.name);
+    if (localDraft?.graph && Array.isArray(localDraft.graph.nodes) && localDraft.graph.nodes.length > 0) {
+      buildFlowStateFromGraph(localDraft.graph);
+      setDirty(true);
+      setDraftRestored(true);
+    } else {
+      buildFlowStateFromGraph(graph);
+      setDirty(false);
+      setDraftRestored(false);
+    }
+
+    void refreshVersions(graph.name);
+  }, [graph, buildFlowStateFromGraph, refreshVersions]);
 
   useEffect(() => {
     setRfEdges((eds) =>
@@ -471,6 +521,25 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       return { ok: true, message };
     },
     [catalog, handleChangeNodeOrientation, handleUpdatePipelineNode],
+  );
+
+  const handleCopyNodeById = useCallback(
+    async (nodeId: string) => {
+      const target = rfNodes.find((n) => n.id === nodeId);
+      if (!target) return;
+
+      const payload = buildCopiedGraphNodes([target], rfEdges);
+      if (payload.nodes.length === 0) {
+        setClipboardStatus({ ok: false, text: 'Enter node cannot be copied' });
+        return;
+      }
+
+      const signature = await saveCopiedGraphNodes(payload);
+      setHasCopiedNodes(true);
+      lastPasteRef.current = { signature, count: 0 };
+      setClipboardStatus({ ok: true, text: 'Copied 1 node' });
+    },
+    [rfEdges, rfNodes],
   );
 
   const handleCopySelection = useCallback(async () => {
@@ -794,49 +863,120 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
     setSubmenuOpen(false);
   };
 
+  const buildCurrentGraphDetailsSnapshot = useCallback((): PipelineGraphDetails => {
+    const enterRfNode = rfNodes.find((n) => (n.data?.node as PipelineNode | undefined)?.isEnter);
+    return {
+      id: graph?.id ?? '',
+      name: graphName,
+      scriptType: graph?.scriptType ?? '',
+      hash: graph?.hash ?? 'draft',
+      enterId: enterRfNode?.id ?? graph?.enterId ?? null,
+      nodes: rfNodes.map((rfNode) => {
+        const pNode = rfNode.data.node as PipelineNode;
+        const links = pNode.links.map((link) => {
+          const matchingEdge = rfEdges.find(
+            (e) => e.source === rfNode.id && (e.sourceHandle ?? 'Next') === link.key,
+          );
+          return {
+            ...link,
+            targetId: matchingEdge?.target ?? null,
+          };
+        });
+        return {
+          ...pNode,
+          graphObject: {
+            visibleName: pNode.graphObject.visibleName?.trim() || null,
+            x: Math.round(rfNode.position.x),
+            y: Math.round(rfNode.position.y),
+            color: pNode.graphObject.color || null,
+          },
+          properties: pNode.properties.map((p) => ({
+            ...p,
+            value: Array.isArray(p.value) ? [...p.value] : p.value,
+          })),
+          links,
+        };
+      }),
+    };
+  }, [graph?.enterId, graph?.hash, graph?.id, graph?.scriptType, graphName, rfEdges, rfNodes]);
+
+  const buildSavePayload = useCallback((): SavePipelineGraphPayload => {
+    const enterRfNode = rfNodes.find((n) => (n.data?.node as PipelineNode | undefined)?.isEnter);
+    return {
+      enterId: enterRfNode?.id ?? graph?.enterId ?? null,
+      nodes: rfNodes.map((rfNode) => {
+        const pNode = rfNode.data.node as PipelineNode;
+        const properties: Record<string, unknown> = {};
+        for (const prop of pNode.properties) {
+          if (!prop.readOnly) {
+            properties[prop.key] = prop.value ?? null;
+          }
+        }
+
+        const links: Record<string, string | null> = {};
+        for (const link of pNode.links) {
+          const matchingEdge = rfEdges.find(
+            (e) => e.source === rfNode.id && (e.sourceHandle ?? 'Next') === link.key,
+          );
+          links[link.key] = matchingEdge?.target ?? null;
+        }
+
+        return {
+          id: pNode.id,
+          scriptFullName: pNode.scriptFullName,
+          graphObject: {
+            visibleName: pNode.graphObject.visibleName?.trim() || null,
+            x: Math.round(rfNode.position.x),
+            y: Math.round(rfNode.position.y),
+            color: pNode.graphObject.color || null,
+          },
+          properties,
+          links,
+        };
+      }),
+    };
+  }, [graph?.enterId, rfEdges, rfNodes]);
+
+  useEffect(() => {
+    if (!dirty || rfNodes.length === 0) return;
+    const timer = window.setTimeout(() => {
+      savePipelineDraft(graphName, graph?.hash ?? '', buildCurrentGraphDetailsSnapshot());
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [buildCurrentGraphDetailsSnapshot, dirty, graph?.hash, graphName, rfEdges, rfNodes]);
+
+  const handleSaveDraft = async () => {
+    setSavingDraft(true);
+    setApplyStatus(null);
+    try {
+      const payload = buildSavePayload();
+      savePipelineDraft(graphName, graph?.hash ?? '', buildCurrentGraphDetailsSnapshot());
+      await api.savePipelineDraft(payload, graphName);
+      setApplyStatus({ ok: true, text: 'Draft saved' });
+    } catch (err) {
+      setApplyStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to save draft.',
+      });
+    } finally {
+      setSavingDraft(false);
+    }
+  };
+
   const handleApply = async () => {
     setApplying(true);
     setApplyStatus(null);
     try {
-      const enterRfNode = rfNodes.find((n) => (n.data?.node as PipelineNode | undefined)?.isEnter);
-      const payload: SavePipelineGraphPayload = {
-        enterId: enterRfNode?.id ?? graph?.enterId ?? null,
-        nodes: rfNodes.map((rfNode) => {
-          const pNode = rfNode.data.node as PipelineNode;
-          const properties: Record<string, unknown> = {};
-          for (const prop of pNode.properties) {
-            if (!prop.readOnly) {
-              properties[prop.key] = prop.value ?? null;
-            }
-          }
-
-          const links: Record<string, string | null> = {};
-          for (const link of pNode.links) {
-            const matchingEdge = rfEdges.find(
-              (e) => e.source === rfNode.id && (e.sourceHandle ?? 'Next') === link.key,
-            );
-            links[link.key] = matchingEdge?.target ?? null;
-          }
-
-          return {
-            id: pNode.id,
-            scriptFullName: pNode.scriptFullName,
-            graphObject: {
-              visibleName: pNode.graphObject.visibleName?.trim() || null,
-              x: Math.round(rfNode.position.x),
-              y: Math.round(rfNode.position.y),
-              color: pNode.graphObject.color || null,
-            },
-            properties,
-            links,
-          };
-        }),
-      };
-
-      const saved = await api.savePipeline(payload, graph?.name ?? 'dns');
-      setApplyStatus({ ok: true, text: `Applied [${saved.hash}]` });
+      const payload = buildSavePayload();
+      const saved = await api.savePipeline(payload, graphName, versionNote);
+      clearPipelineDraft(graphName);
+      skipNextGraphSyncRef.current = true;
+      setVersionNote('');
+      setDraftRestored(false);
       setDirty(false);
+      setApplyStatus({ ok: true, text: `Applied [${saved.hash}]` });
       onApplied(saved);
+      void refreshVersions(graphName);
     } catch (err) {
       setApplyStatus({
         ok: false,
@@ -847,8 +987,48 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
     }
   };
 
+  const handleRollbackVersion = async (version: PipelineGraphVersionDto) => {
+    setRollingBackId(version.id);
+    setApplyStatus(null);
+    try {
+      const restored = await api.rollbackPipelineVersion(version.id, graphName);
+      clearPipelineDraft(graphName);
+      skipNextGraphSyncRef.current = true;
+      buildFlowStateFromGraph(restored);
+      setDirty(false);
+      setDraftRestored(false);
+      setApplyStatus({
+        ok: true,
+        text: `Rolled back to v${version.versionNumber} [${restored.hash}]`,
+      });
+      onApplied(restored);
+      void refreshVersions(graphName);
+    } catch (err) {
+      setApplyStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to rollback version.',
+      });
+    } finally {
+      setRollingBackId(null);
+    }
+  };
+
+  const handleLoadVersionAsDraft = (version: PipelineGraphVersionDto) => {
+    buildFlowStateFromGraph(version.snapshot);
+    setDirty(true);
+    setDraftRestored(false);
+    setApplyStatus({
+      ok: true,
+      text: `Loaded v${version.versionNumber} as draft (click Apply to publish)`,
+    });
+  };
+
   const handleReset = () => {
+    clearPipelineDraft(graphName);
+    void api.clearPipelineDraft(graphName).catch(() => {});
     buildFlowStateFromGraph(graph);
+    setDirty(false);
+    setDraftRestored(false);
     setApplyStatus(null);
     setClipboardStatus(null);
     setMenu(null);
@@ -921,6 +1101,12 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
               {graph?.hash && (
                 <div className="rounded border border-[#2b2b2b] bg-[#181818] px-2.5 py-1 font-mono text-[11px] text-zinc-400">
                   {graph.name} · #{graph.hash}
+                </div>
+              )}
+
+              {draftRestored && dirty && (
+                <div className="rounded border border-amber-500/50 bg-[#181818] px-2.5 py-1 font-mono text-[11px] text-amber-300">
+                  Unsaved draft restored
                 </div>
               )}
 
@@ -1005,6 +1191,38 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
                 <RotateCcw className="h-3.5 w-3.5" />
                 Reset
               </button>
+
+              <button
+                type="button"
+                disabled={savingDraft}
+                onClick={() => void handleSaveDraft()}
+                title="Save current graph as server draft without applying"
+                className="inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#181818] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-white hover:text-white disabled:opacity-50"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {savingDraft ? 'Saving...' : 'Save Draft'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setHistoryOpen((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs transition ${
+                  historyOpen
+                    ? 'border-[var(--accent)] bg-[#252526] text-white'
+                    : 'border-[#3c3c3c] bg-[#181818] text-zinc-300 hover:border-white hover:text-white'
+                }`}
+              >
+                <History className="h-3.5 w-3.5" />
+                Versions ({versions.length})
+              </button>
+
+              <input
+                type="text"
+                value={versionNote}
+                onChange={(e) => setVersionNote(e.target.value)}
+                placeholder="Version note"
+                className="hidden w-28 rounded border border-[#3c3c3c] bg-[#181818] px-2 py-1.5 text-xs text-zinc-200 focus:border-[var(--accent)] focus:outline-none xl:block"
+              />
 
               <button
                 type="button"
@@ -1138,8 +1356,9 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
               <button
                 type="button"
                 onClick={() => {
+                  const id = contextMenuNodeInfo.node.id;
                   setMenu(null);
-                  void handleCopySelection();
+                  void handleCopyNodeById(id);
                 }}
                 className="flex w-full items-center justify-between px-3 py-2 text-left text-xs text-zinc-200 transition hover:bg-[#2a2d2e] hover:text-white"
               >
@@ -1185,7 +1404,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
                   setMenu(null);
                   handleDeleteNodeById(id);
                 }}
-                className="flex w-full items-center justify-between border-t border-[#2b2b2b] px-3 py-2 text-left text-xs text-zinc-300 transition hover:bg-[#2a2d2e] hover:text-white"
+                className="flex w-full items-center justify-between border-t border-[#2b2b2b] px-3 py-2 text-left text-xs text-red-400 transition hover:bg-[#2a2d2e] hover:text-red-300"
               >
                 <span className="flex items-center gap-2">
                   <Trash2 className="h-3.5 w-3.5" />
@@ -1234,6 +1453,82 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           </div>
         )}
       </div>
+
+      {historyOpen && (
+        <aside className="flex w-72 shrink-0 flex-col border-l border-[#2b2b2b] bg-[#181818]">
+          <div className="flex items-center justify-between border-b border-[#2b2b2b] px-3 py-2">
+            <span className="text-xs font-medium text-white">
+              Graph Versions ({versions.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(false)}
+              className="rounded p-0.5 text-zinc-400 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="flex-1 space-y-2 overflow-y-auto p-3">
+            {versions.length === 0 ? (
+              <div className="text-xs text-zinc-500">
+                No graph versions recorded yet. Click Apply to publish v1.
+              </div>
+            ) : (
+              versions.map((ver) => {
+                const isActive = activeVersionId === ver.id;
+                return (
+                  <div
+                    key={ver.id}
+                    className={`rounded border p-2.5 text-xs ${
+                      isActive
+                        ? 'border-[var(--accent)] bg-[#1e1e1e]'
+                        : 'border-[#2b2b2b] bg-[#1e1e1e]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-white">v{ver.versionNumber}</span>
+                      {isActive && (
+                        <span className="inline-flex items-center gap-1 text-[10px] text-[var(--accent)]">
+                          <CheckCircle2 className="h-3 w-3" />
+                          Active
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 font-mono text-[10px] text-zinc-500">
+                      #{ver.graphHash} · {ver.snapshot.nodes.length} node(s) ·{' '}
+                      {new Date(ver.createdAtUtc).toLocaleString()}
+                    </div>
+                    {ver.note && (
+                      <div className="mt-1 text-[11px] text-zinc-300">{ver.note}</div>
+                    )}
+                    <div className="mt-2 flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleLoadVersionAsDraft(ver)}
+                        className="rounded border border-[#3c3c3c] px-2 py-0.5 text-[11px] text-zinc-300 hover:border-zinc-500"
+                      >
+                        Load Draft
+                      </button>
+                      {!isActive && (
+                        <button
+                          type="button"
+                          disabled={rollingBackId === ver.id}
+                          onClick={() => void handleRollbackVersion(ver)}
+                          className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-fg)] disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          {rollingBackId === ver.id ? 'Switching...' : 'Rollback'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </aside>
+      )}
 
       {selectedNodeInfo && (
         <PipelineInspector

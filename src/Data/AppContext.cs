@@ -21,6 +21,8 @@ namespace Mendako
 
         public DbSet<PipelineGraph> PipelineGraphs { get; set; }
 
+        public DbSet<PipelineGraphVersion> PipelineGraphVersions { get; set; }
+
         public DbSet<ScriptInstance> ScriptInstances { get; set; }
 
         public DbSet<TlsCertificate> Certificates { get; set; }
@@ -43,6 +45,16 @@ namespace Mendako
                     .WithOne(instance => instance.PipelineGraph)
                     .HasForeignKey(instance => instance.PipelineGraphId)
                     .OnDelete(DeleteBehavior.Cascade);
+
+                entity.HasMany(graph => graph.Versions)
+                    .WithOne(version => version.PipelineGraph)
+                    .HasForeignKey(version => version.PipelineGraphId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<PipelineGraphVersion>(entity =>
+            {
+                entity.HasIndex(version => new { version.PipelineGraphId, version.VersionNumber }).IsUnique();
             });
 
             modelBuilder.Entity<ScriptInstance>(entity =>

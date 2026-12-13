@@ -6,12 +6,15 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace Mendako.Scripts
 {
     public class GraphManager<T>(IServiceProvider provider, ScriptManager<T> scriptManager, ILogger<GraphManager<T>> logger) where T : Script
     {
         public static string DefaultGraphName => typeof(T).IsAssignableFrom(typeof(DnsEnter)) ? "dns" : typeof(T).Name;
+
+        private static readonly JsonSerializerOptions SnapshotJsonOptions = new(JsonSerializerDefaults.Web);
 
         private readonly ConcurrentDictionary<string, ScriptGraph<T>> _graphs = new(StringComparer.Ordinal);
         private ScriptGraph<T> _currentGraph = new(DefaultGraphName);
@@ -73,7 +76,16 @@ namespace Mendako.Scripts
             return graph;
         }
 
-        public async Task SaveGraphAsync(ScriptGraph<T> graph, CancellationToken cancellationToken = default)
+        public Task SaveGraphAsync(ScriptGraph<T> graph, CancellationToken cancellationToken = default)
+        {
+            return SaveGraphAsync(graph, versionNote: null, switchToExistingVersionId: null, cancellationToken);
+        }
+
+        public async Task SaveGraphAsync(
+            ScriptGraph<T> graph,
+            string? versionNote,
+            Guid? switchToExistingVersionId = null,
+            CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(graph);
 
@@ -96,6 +108,7 @@ namespace Mendako.Scripts
 
                 graph.Id = pipelineGraph.Id;
                 SyncGraphInstances(db, pipelineGraph, graph.Instances, now);
+                ApplyGraphVersionUpdate(db, pipelineGraph, graph, versionNote, switchToExistingVersionId, now);
 
                 await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             }
@@ -106,6 +119,109 @@ namespace Mendako.Scripts
                 graphName,
                 graph.Hash,
                 graph.Instances.Count);
+        }
+
+        public async Task SaveDraftAsync(string graphName, string draftJson, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(graphName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(draftJson);
+
+            var scope = provider.CreateAsyncScope();
+            await using (scope.ConfigureAwait(false))
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                var pipelineGraph = await db.PipelineGraphs
+                    .FirstOrDefaultAsync(g => g.Name == graphName, cancellationToken)
+                    .ConfigureAwait(false)
+                    ?? throw new InvalidOperationException($"Pipeline graph '{graphName}' was not found.");
+
+                pipelineGraph.DraftJson = draftJson;
+                pipelineGraph.UpdatedAtUtc = DateTime.UtcNow;
+                await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        public async Task ClearDraftAsync(string graphName, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(graphName);
+
+            var scope = provider.CreateAsyncScope();
+            await using (scope.ConfigureAwait(false))
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                var pipelineGraph = await db.PipelineGraphs
+                    .FirstOrDefaultAsync(g => g.Name == graphName, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (pipelineGraph is not null && pipelineGraph.DraftJson is not null)
+                {
+                    pipelineGraph.DraftJson = null;
+                    await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
+        public async Task<(Guid? ActiveVersionId, string? DraftJson, IReadOnlyList<(PipelineGraphVersion Version, ScriptGraph<T> Snapshot)> Versions)>
+            GetVersionsAsync(string graphName, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(graphName);
+
+            var scope = provider.CreateAsyncScope();
+            await using (scope.ConfigureAwait(false))
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                var pipelineGraph = await db.PipelineGraphs
+                    .AsNoTracking()
+                    .Include(g => g.Versions)
+                    .FirstOrDefaultAsync(g => g.Name == graphName, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (pipelineGraph is null)
+                {
+                    return (null, null, []);
+                }
+
+                var items = pipelineGraph.Versions
+                    .OrderByDescending(v => v.VersionNumber)
+                    .Select(v => (v, DeserializeVersionSnapshot(pipelineGraph.Id, graphName, v.SnapshotJson, v.GraphHash)))
+                    .ToList();
+
+                return (pipelineGraph.ActiveVersionId, pipelineGraph.DraftJson, items);
+            }
+        }
+
+        public async Task<ScriptGraph<T>> RollbackToVersionAsync(
+            string graphName,
+            Guid versionId,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(graphName);
+
+            ScriptGraph<T> restored;
+            var scope = provider.CreateAsyncScope();
+            await using (scope.ConfigureAwait(false))
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                var pipelineGraph = await db.PipelineGraphs
+                    .AsNoTracking()
+                    .Include(g => g.Versions)
+                    .FirstOrDefaultAsync(g => g.Name == graphName, cancellationToken)
+                    .ConfigureAwait(false)
+                    ?? throw new InvalidOperationException($"Pipeline graph '{graphName}' was not found.");
+
+                var targetVersion = pipelineGraph.Versions.FirstOrDefault(v => v.Id == versionId)
+                    ?? throw new KeyNotFoundException($"Graph version '{versionId}' was not found.");
+
+                restored = DeserializeVersionSnapshot(
+                    pipelineGraph.Id,
+                    graphName,
+                    targetVersion.SnapshotJson,
+                    targetVersion.GraphHash);
+            }
+
+            await SaveGraphAsync(restored, versionNote: null, switchToExistingVersionId: versionId, cancellationToken)
+                .ConfigureAwait(false);
+            return restored;
         }
 
         public async Task<IReadOnlyList<PipelineGraphSummary>> GetAllGraphsAsync(CancellationToken cancellationToken = default)
@@ -182,6 +298,9 @@ namespace Mendako.Scripts
                 await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
                 defaultGraph.Hash = ComputeGraphHash(defaultGraph);
+                ApplyGraphVersionUpdate(db, pipelineGraph, defaultGraph, "Initial default graph", null, DateTime.UtcNow);
+                await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
                 logger.LogInformation(
                     "Initialized default DNS graph '{GraphName}' [{GraphHash}] with {NodeCount} node(s).",
                     graphName,
@@ -209,6 +328,7 @@ namespace Mendako.Scripts
         {
             var pipelineGraph = await db.PipelineGraphs
                 .Include(g => g.ScriptInstances)
+                .Include(g => g.Versions)
                 .FirstOrDefaultAsync(g => g.Name == graphName, cancellationToken)
                 .ConfigureAwait(false);
 
@@ -327,5 +447,99 @@ namespace Mendako.Scripts
             var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
             return Convert.ToHexStringLower(bytes)[..12];
         }
+
+        private static void ApplyGraphVersionUpdate(
+            AppContext db,
+            PipelineGraph pipelineGraph,
+            ScriptGraph<T> graph,
+            string? versionNote,
+            Guid? switchToExistingVersionId,
+            DateTime now)
+        {
+            pipelineGraph.DraftJson = null;
+
+            if (switchToExistingVersionId.HasValue)
+            {
+                pipelineGraph.ActiveVersionId = switchToExistingVersionId.Value;
+                return;
+            }
+
+            var nextNumber = pipelineGraph.Versions.Count == 0
+                ? 1
+                : pipelineGraph.Versions.Max(v => v.VersionNumber) + 1;
+
+            var version = new PipelineGraphVersion
+            {
+                PipelineGraphId = pipelineGraph.Id,
+                VersionNumber = nextNumber,
+                GraphHash = graph.Hash,
+                SnapshotJson = SerializeSnapshot(graph),
+                Note = string.IsNullOrWhiteSpace(versionNote) ? null : versionNote.Trim(),
+                CreatedAtUtc = now,
+            };
+
+            pipelineGraph.Versions.Add(version);
+            db.PipelineGraphVersions.Add(version);
+            pipelineGraph.ActiveVersionId = version.Id;
+        }
+
+        private static string SerializeSnapshot(ScriptGraph<T> graph)
+        {
+            var nodes = graph.Instances.Select(i => new GraphVersionNodeSnapshot(
+                i.Id,
+                i.FullName,
+                i.IsEnter,
+                i.SerializedValues,
+                new GraphObjectSnapshot(
+                    i.graphObject.VisibleName,
+                    i.graphObject.Position.X,
+                    i.graphObject.Position.Y,
+                    i.graphObject.Color?.Value))).ToList();
+
+            var snapshot = new GraphVersionSnapshot(graph.Enter?.Id, nodes);
+            return JsonSerializer.Serialize(snapshot, SnapshotJsonOptions);
+        }
+
+        private ScriptGraph<T> DeserializeVersionSnapshot(
+            Guid graphId,
+            string graphName,
+            string snapshotJson,
+            string graphHash)
+        {
+            var snapshot = JsonSerializer.Deserialize<GraphVersionSnapshot>(snapshotJson, SnapshotJsonOptions)
+                ?? throw new InvalidOperationException("Corrupted pipeline version snapshot.");
+
+            var instances = snapshot.Nodes.Select(n => new ScriptInstance
+            {
+                Id = n.Id,
+                PipelineGraphId = graphId,
+                FullName = n.FullName,
+                IsEnter = n.IsEnter,
+                SerializedValues = n.SerializedValues,
+                graphObject = new GraphObject
+                {
+                    VisibleName = n.GraphObject.VisibleName,
+                    Color = n.GraphObject.Color.HasValue ? new NodeColor(n.GraphObject.Color.Value) : null,
+                    Position = new Position { X = n.GraphObject.X, Y = n.GraphObject.Y },
+                },
+            }).ToList();
+
+            var graph = scriptManager.DeserializeGraph(instances);
+            graph.Id = graphId;
+            graph.Name = graphName;
+            graph.Hash = graphHash;
+            return graph;
+        }
+
+        private sealed record GraphVersionSnapshot(Guid? EnterId, IReadOnlyList<GraphVersionNodeSnapshot> Nodes);
+
+        private sealed record GraphVersionNodeSnapshot(
+            Guid Id,
+            string FullName,
+            bool IsEnter,
+            string SerializedValues,
+            GraphObjectSnapshot GraphObject);
+
+        private sealed record GraphObjectSnapshot(string? VisibleName, int X, int Y, uint? Color);
     }
 }

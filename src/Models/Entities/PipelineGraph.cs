@@ -8,6 +8,12 @@ namespace Mendako.Models
 
         public string ScriptType { get; set; } = string.Empty;
 
+        public Guid? ActiveVersionId { get; set; }
+
+        public string? DraftJson { get; set; }
+
         public ICollection<ScriptInstance> ScriptInstances { get; set; } = new List<ScriptInstance>();
+
+        public ICollection<PipelineGraphVersion> Versions { get; set; } = new List<PipelineGraphVersion>();
     }
 }
