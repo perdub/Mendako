@@ -1,5 +1,6 @@
-using System.Security.Cryptography.X509Certificates;
 using Mendako.DTOs;
+using Mendako.Models;
+using Mendako.Repositories;
 using Mendako.Services;
 using Microsoft.AspNetCore.Mvc;
 
@@ -9,37 +10,50 @@ namespace Mendako.Controllers
     [Route("api/certificates")]
     public class CertificatesController(
         CertificateService certificateService,
-        AcmeService acmeService) : ControllerBase
+        AcmeService acmeService,
+        CertificateRepository certificateRepository,
+        SettingsRepository settingsRepository) : ControllerBase
     {
-        [HttpGet("status")]
-        public async Task<ActionResult<CertificateStatusDto>> GetStatus(CancellationToken cancellationToken)
+        [HttpGet]
+        public async Task<ActionResult<CertificatesOverviewDto>> GetAll(CancellationToken cancellationToken)
         {
-            return Ok(await BuildStatusAsync(cancellationToken).ConfigureAwait(false));
+            return Ok(await BuildOverviewAsync(cancellationToken).ConfigureAwait(false));
+        }
+
+        [HttpPut("admin")]
+        public async Task<ActionResult<CertificatesOverviewDto>> SetAdminCertificate(
+            [FromBody] SetAdminCertificateRequest request,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                await certificateService.SetAdminCertificateAsync(request.CertificateId, cancellationToken).ConfigureAwait(false);
+                return Ok(await BuildOverviewAsync(cancellationToken).ConfigureAwait(false));
+            }
+            catch (InvalidOperationException ex)
+            {
+                return NotFound(new { error = ex.Message });
+            }
         }
 
         [HttpPost("acme/config")]
-        public async Task<ActionResult<CertificateStatusDto>> SaveAcmeConfig(
+        public async Task<ActionResult<CertificatesOverviewDto>> SaveAcmeConfig(
             [FromBody] UpdateAcmeSettingsRequest request,
             CancellationToken cancellationToken)
         {
             await acmeService.SaveSettingsAsync(request, cancellationToken).ConfigureAwait(false);
-            return Ok(await BuildStatusAsync(cancellationToken).ConfigureAwait(false));
+            return Ok(await BuildOverviewAsync(cancellationToken).ConfigureAwait(false));
         }
 
         [HttpPost("acme/issue")]
-        public async Task<ActionResult<CertificateStatusDto>> IssueAcme(
-            [FromBody] UpdateAcmeSettingsRequest? request,
+        public async Task<ActionResult<CertificatesOverviewDto>> IssueAcme(
+            [FromBody] IssueCertificateRequest request,
             CancellationToken cancellationToken)
         {
-            if (request is not null)
-            {
-                await acmeService.SaveSettingsAsync(request, cancellationToken).ConfigureAwait(false);
-            }
-
             try
             {
-                await acmeService.IssueCertificateAsync(certificateService, cancellationToken).ConfigureAwait(false);
-                return Ok(await BuildStatusAsync(cancellationToken).ConfigureAwait(false));
+                await acmeService.IssueCertificateAsync(certificateService, request, renewCertificateId: null, cancellationToken).ConfigureAwait(false);
+                return Ok(await BuildOverviewAsync(cancellationToken).ConfigureAwait(false));
             }
             catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
             {
@@ -47,52 +61,156 @@ namespace Mendako.Controllers
             }
         }
 
-        [HttpPost("self-signed")]
-        public async Task<ActionResult<CertificateStatusDto>> UseSelfSigned(CancellationToken cancellationToken)
+        [HttpPost("{id:guid}/renew")]
+        public async Task<ActionResult<CertificatesOverviewDto>> RenewCertificate(
+            Guid id,
+            CancellationToken cancellationToken)
         {
-            await certificateService.ResetToSelfSignedAsync().ConfigureAwait(false);
-            return Ok(await BuildStatusAsync(cancellationToken).ConfigureAwait(false));
+            var existing = await certificateRepository.GetByIdAsync(id, cancellationToken).ConfigureAwait(false);
+            if (existing is null)
+            {
+                return NotFound(new { error = $"Certificate '{id}' was not found." });
+            }
+
+            try
+            {
+                var config = await acmeService.GetSettingsAsync(cancellationToken).ConfigureAwait(false);
+                await acmeService.IssueCertificateAsync(
+                    certificateService,
+                    new IssueCertificateRequest(
+                        Domain: existing.Domain,
+                        Environment: existing.Environment,
+                        ChallengeType: existing.ChallengeType,
+                        Email: config.Email,
+                        AutoRenew: existing.AutoRenew,
+                        SetAsAdmin: false),
+                    renewCertificateId: existing.Id,
+                    cancellationToken).ConfigureAwait(false);
+
+                return Ok(await BuildOverviewAsync(cancellationToken).ConfigureAwait(false));
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
+            {
+                return BadRequest(new { error = ex.Message });
+            }
         }
 
-        private async Task<CertificateStatusDto> BuildStatusAsync(CancellationToken cancellationToken)
+        [HttpPost("import")]
+        public async Task<ActionResult<CertificatesOverviewDto>> ImportCertificate(
+            [FromBody] ImportCertificateRequest request,
+            CancellationToken cancellationToken)
         {
-            var cert = certificateService.CurrentCertificate;
+            if (string.IsNullOrWhiteSpace(request.Pem))
+            {
+                return BadRequest(new { error = "Certificate PEM/PFX data is required." });
+            }
+
+            var format = string.Equals(request.Format, "pfx", StringComparison.OrdinalIgnoreCase) ? "pfx" : "pem";
+            try
+            {
+                using var parsed = CertificateService.LoadX509(request.Pem, format);
+                if (!parsed.HasPrivateKey)
+                {
+                    return BadRequest(new { error = "Certificate must include a private key." });
+                }
+
+                var sans = CertificateService.ExtractSans(parsed);
+                var domain = !string.IsNullOrWhiteSpace(request.Domain)
+                    ? request.Domain.Trim()
+                    : (sans.FirstOrDefault() ?? parsed.GetNameInfo(System.Security.Cryptography.X509Certificates.X509NameType.DnsName, false));
+
+                var entity = new TlsCertificate
+                {
+                    Domain = domain,
+                    Pem = request.Pem.Trim(),
+                    Format = format,
+                    IssuedAtUtc = parsed.NotBefore.ToUniversalTime(),
+                    ExpiresAtUtc = parsed.NotAfter.ToUniversalTime(),
+                    ChallengeType = "manual",
+                    Environment = "manual",
+                    AutoRenew = false,
+                };
+
+                await certificateRepository.AddAsync(entity, cancellationToken).ConfigureAwait(false);
+
+                if (request.SetAsAdmin)
+                {
+                    await settingsRepository.Write(CertificateService.AdminCertificateIdSettingKey, entity.Id.ToString()).ConfigureAwait(false);
+                }
+
+                await certificateService.ReloadSnapshotAsync(ensureFallback: true, cancellationToken).ConfigureAwait(false);
+                return Ok(await BuildOverviewAsync(cancellationToken).ConfigureAwait(false));
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(new { error = $"Invalid certificate data: {ex.Message}" });
+            }
+        }
+
+        [HttpDelete("{id:guid}")]
+        public async Task<ActionResult<CertificatesOverviewDto>> DeleteCertificate(
+            Guid id,
+            CancellationToken cancellationToken)
+        {
+            var deleted = await certificateRepository.DeleteAsync(id, cancellationToken).ConfigureAwait(false);
+            if (!deleted)
+            {
+                return NotFound(new { error = $"Certificate '{id}' was not found." });
+            }
+
+            await certificateService.ReloadSnapshotAsync(ensureFallback: true, cancellationToken).ConfigureAwait(false);
+            return Ok(await BuildOverviewAsync(cancellationToken).ConfigureAwait(false));
+        }
+
+        private async Task<CertificatesOverviewDto> BuildOverviewAsync(CancellationToken cancellationToken)
+        {
+            var records = await certificateRepository.GetAllAsync(cancellationToken).ConfigureAwait(false);
+            var adminId = certificateService.AdminCertificateId;
             var acme = await acmeService.GetSettingsAsync(cancellationToken).ConfigureAwait(false);
             var (lastAttempt, lastError) = await acmeService.GetLastAttemptStatusAsync().ConfigureAwait(false);
-            var sans = ExtractSans(cert);
 
-            return new CertificateStatusDto(
-                Source: certificateService.IsAcmeCertificate ? "acme" : "self-signed",
-                Subject: cert?.Subject ?? string.Empty,
-                SubjectAlternativeNames: sans,
-                Algorithm: cert?.SignatureAlgorithm.FriendlyName ?? cert?.SignatureAlgorithm.Value ?? string.Empty,
-                Thumbprint: cert?.Thumbprint ?? string.Empty,
-                NotBeforeUtc: cert?.NotBefore.ToUniversalTime() ?? DateTime.MinValue,
-                NotAfterUtc: cert?.NotAfter.ToUniversalTime() ?? DateTime.MinValue,
+            var items = records.Select(r => MapRecord(r, adminId)).ToList();
+
+            return new CertificatesOverviewDto(
+                AdminCertificateId: adminId,
+                Certificates: items,
                 DetectedPublicIps: acmeService.GetDetectedPublicIps(),
                 Acme: acme,
                 LastAcmeAttemptUtc: lastAttempt,
                 LastAcmeError: lastError);
         }
 
-        private static IReadOnlyList<string> ExtractSans(X509Certificate2? cert)
+        private static TlsCertificateDto MapRecord(TlsCertificate record, Guid? adminId)
         {
-            if (cert is null)
+            var algorithm = string.Empty;
+            var thumbprint = string.Empty;
+            IReadOnlyList<string> sans = [];
+
+            try
             {
-                return [];
+                using var parsed = CertificateService.LoadX509(record.Pem, record.Format);
+                algorithm = parsed.SignatureAlgorithm.FriendlyName ?? parsed.SignatureAlgorithm.Value ?? string.Empty;
+                thumbprint = parsed.Thumbprint;
+                sans = CertificateService.ExtractSans(parsed);
+            }
+            catch
+            {
+                // Leave metadata empty if record fails to parse
             }
 
-            var results = new List<string>();
-            foreach (var ext in cert.Extensions)
-            {
-                if (ext is X509SubjectAlternativeNameExtension san)
-                {
-                    results.AddRange(san.EnumerateDnsNames());
-                    results.AddRange(san.EnumerateIPAddresses().Select(ip => ip.ToString()));
-                }
-            }
-
-            return results;
+            return new TlsCertificateDto(
+                Id: record.Id,
+                Domain: record.Domain,
+                Format: record.Format,
+                IssuedAtUtc: record.IssuedAtUtc,
+                ExpiresAtUtc: record.ExpiresAtUtc,
+                ChallengeType: record.ChallengeType,
+                Environment: record.Environment,
+                AutoRenew: record.AutoRenew,
+                IsAdminCertificate: adminId.HasValue && record.Id == adminId.Value,
+                Algorithm: algorithm,
+                Thumbprint: thumbprint,
+                SubjectAlternativeNames: sans);
         }
     }
 }

@@ -70,7 +70,15 @@ namespace tests.Services
                 Assert.Equal("test@example.com", saved.Email);
 
                 await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                    acme.IssueCertificateAsync(certService));
+                    acme.IssueCertificateAsync(
+                        certService,
+                        new IssueCertificateRequest(
+                            Domain: null,
+                            Environment: "staging",
+                            ChallengeType: "http-01",
+                            Email: "test@example.com",
+                            AutoRenew: true,
+                            SetAsAdmin: true)));
             }
             finally
             {

@@ -7,6 +7,7 @@ using Certes;
 using Certes.Acme;
 using Certes.Acme.Resource;
 using Mendako.DTOs;
+using Mendako.Models;
 using Mendako.Repositories;
 using Mendako.Utils;
 
@@ -18,7 +19,6 @@ namespace Mendako.Services
         ILogger<AcmeService> logger)
     {
         public const string AcmeSettingsKey = "acme_settings";
-        public const string AcmeCertificateSettingKey = "acme_tls_pfx";
         public const string AcmeLastAttemptKey = "acme_last_attempt_utc";
         public const string AcmeLastErrorKey = "acme_last_error";
 
@@ -28,7 +28,6 @@ namespace Mendako.Services
         };
 
         private static readonly TimeSpan AutoRetryCooldown = TimeSpan.FromHours(1);
-        private static readonly TimeSpan RenewalRemainingThreshold = TimeSpan.FromHours(60);
 
         private readonly ConcurrentDictionary<string, string> _httpChallenges = new(StringComparer.Ordinal);
         private readonly SemaphoreSlim _issueLock = new(1, 1);
@@ -115,58 +114,25 @@ namespace Mendako.Services
             return (attemptUtc, string.IsNullOrWhiteSpace(errorRaw) ? null : errorRaw);
         }
 
-        public async Task<X509Certificate2?> TryLoadValidAcmeCertificateAsync()
+        public async Task ProcessStartupAndRenewalsAsync(
+            CertificateService certificateService,
+            CancellationToken cancellationToken)
         {
-            await using var scope = serviceProvider.CreateAsyncScope();
-            var settings = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
-            var pfxBase64 = await settings.Read(AcmeCertificateSettingKey).ConfigureAwait(false);
+            await RenewDueCertificatesAsync(certificateService, cancellationToken).ConfigureAwait(false);
 
-            if (string.IsNullOrWhiteSpace(pfxBase64))
-            {
-                return null;
-            }
-
-            try
-            {
-                var pfxBytes = Convert.FromBase64String(pfxBase64);
-                var cert = X509CertificateLoader.LoadPkcs12(pfxBytes, ReadOnlySpan<char>.Empty);
-                if (cert.NotAfter.ToUniversalTime() <= DateTime.UtcNow)
-                {
-                    cert.Dispose();
-                    return null;
-                }
-
-                return cert;
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "Failed to load saved ACME certificate from settings.");
-                return null;
-            }
-        }
-
-        public async Task ClearAcmeCertificateAsync()
-        {
-            await using var scope = serviceProvider.CreateAsyncScope();
-            var settings = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
-            await settings.Write(AcmeCertificateSettingKey, string.Empty).ConfigureAwait(false);
-        }
-
-        public bool NeedsRenewal(X509Certificate2? currentCert, bool isAcmeCertificate)
-        {
-            if (!isAcmeCertificate || currentCert is null)
-            {
-                return true;
-            }
-
-            var remaining = currentCert.NotAfter.ToUniversalTime() - DateTime.UtcNow;
-            return remaining <= RenewalRemainingThreshold;
-        }
-
-        public async Task TryAutoIssueOrRenewAsync(CertificateService certificateService, CancellationToken cancellationToken)
-        {
             var config = await GetSettingsAsync(cancellationToken).ConfigureAwait(false);
-            if (!config.Enabled || !NeedsRenewal(certificateService.CurrentCertificate, certificateService.IsAcmeCertificate))
+            if (!config.Enabled || !string.Equals(config.ChallengeType, "http-01", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            var targets = ResolveAutoOrConfiguredTargets(config);
+            if (targets.Count == 0)
+            {
+                return;
+            }
+
+            if (await HasValidCertForTargetsAsync(targets, cancellationToken).ConfigureAwait(false))
             {
                 return;
             }
@@ -179,15 +145,20 @@ namespace Mendako.Services
                 return;
             }
 
-            var targets = ResolveTargets(config);
-            if (targets.Count == 0)
-            {
-                return;
-            }
-
             try
             {
-                await IssueCertificateAsync(certificateService, cancellationToken).ConfigureAwait(false);
+                var setAsAdmin = !certificateService.IsAcmeCertificate;
+                await IssueCertificateAsync(
+                    certificateService,
+                    new IssueCertificateRequest(
+                        Domain: string.Join(", ", targets),
+                        Environment: config.Environment,
+                        ChallengeType: config.ChallengeType,
+                        Email: config.Email,
+                        AutoRenew: true,
+                        SetAsAdmin: setAsAdmin),
+                    renewCertificateId: null,
+                    cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -195,46 +166,72 @@ namespace Mendako.Services
             }
         }
 
-        public async Task<X509Certificate2> IssueCertificateAsync(
+        public async Task<TlsCertificate> IssueCertificateAsync(
             CertificateService certificateService,
+            IssueCertificateRequest request,
+            Guid? renewCertificateId = null,
             CancellationToken cancellationToken = default)
         {
             await _issueLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 var config = await GetSettingsAsync(cancellationToken).ConfigureAwait(false);
-                var targets = ResolveTargets(config);
+                var targets = ParseTargets(request.Domain);
                 if (targets.Count == 0)
                 {
-                    throw new InvalidOperationException("No public IP addresses or identifiers configured for ACME.");
+                    targets = ResolveAutoOrConfiguredTargets(config);
                 }
 
-                if (!string.Equals(config.ChallengeType, "http-01", StringComparison.OrdinalIgnoreCase))
+                if (targets.Count == 0)
                 {
-                    throw new InvalidOperationException($"Challenge '{config.ChallengeType}' is not supported yet.");
+                    throw new InvalidOperationException("No domain, IP address, or detected public IP provided for ACME.");
                 }
+
+                var challengeType = string.IsNullOrWhiteSpace(request.ChallengeType)
+                    ? config.ChallengeType
+                    : request.ChallengeType.Trim().ToLowerInvariant();
+                if (!string.Equals(challengeType, "http-01", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException($"Challenge '{challengeType}' is not supported yet.");
+                }
+
+                var environment = string.Equals(request.Environment, "staging", StringComparison.OrdinalIgnoreCase)
+                    ? "staging"
+                    : "production";
+                var email = string.IsNullOrWhiteSpace(request.Email) ? config.Email : request.Email.Trim();
 
                 await RecordAttemptAsync(null).ConfigureAwait(false);
 
-                var acme = await CreateAcmeContextAsync(config).ConfigureAwait(false);
+                var acme = await CreateAcmeContextAsync(environment, email).ConfigureAwait(false);
                 var order = await CreateOrderAsync(acme, targets).ConfigureAwait(false);
                 await FulfillHttpAuthorizationsAsync(order, cancellationToken).ConfigureAwait(false);
 
                 var certKey = KeyFactory.NewKey(KeyAlgorithm.ES256);
                 var certChain = await order.Generate(new CsrInfo(), certKey).ConfigureAwait(false);
-                var pfxBytes = certChain.ToPfx(certKey).Build("mendako", string.Empty);
+                var pem = certChain.ToPem().TrimEnd() + "\n" + certKey.ToPem().TrimStart();
 
-                await SaveIssuedCertificateAsync(pfxBytes).ConfigureAwait(false);
-                var loaded = X509CertificateLoader.LoadPkcs12(pfxBytes, ReadOnlySpan<char>.Empty);
-                certificateService.SetAcmeCertificate(loaded);
+                using var parsed = CertificateService.LoadX509(pem, "pem");
+                var entity = await SaveCertificateRecordAsync(
+                    targets,
+                    pem,
+                    parsed,
+                    challengeType,
+                    environment,
+                    request.AutoRenew,
+                    request.SetAsAdmin,
+                    renewCertificateId,
+                    cancellationToken).ConfigureAwait(false);
+
+                await RecordAttemptAsync(null).ConfigureAwait(false);
+                await certificateService.ReloadSnapshotAsync(ensureFallback: true, cancellationToken).ConfigureAwait(false);
 
                 logger.LogInformation(
                     "Issued ACME ({Environment}) certificate for [{Targets}], valid until {ExpiresUtc:O}.",
-                    config.Environment,
-                    string.Join(", ", targets),
-                    loaded.NotAfter.ToUniversalTime());
+                    environment,
+                    entity.Domain,
+                    entity.ExpiresAtUtc);
 
-                return loaded;
+                return entity;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -247,7 +244,81 @@ namespace Mendako.Services
             }
         }
 
-        private IReadOnlyList<string> ResolveTargets(AcmeSettingsDto config)
+        private async Task RenewDueCertificatesAsync(
+            CertificateService certificateService,
+            CancellationToken cancellationToken)
+        {
+            IReadOnlyList<TlsCertificate> dueCerts;
+            await using (var scope = serviceProvider.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                var certRepo = scope.ServiceProvider.GetService<CertificateRepository>() ?? new CertificateRepository(db);
+                var all = await certRepo.GetAllAsync(cancellationToken).ConfigureAwait(false);
+                dueCerts = all.Where(IsRenewalDue).ToList();
+            }
+
+            if (dueCerts.Count == 0)
+            {
+                return;
+            }
+
+            var config = await GetSettingsAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var cert in dueCerts)
+            {
+                try
+                {
+                    await IssueCertificateAsync(
+                        certificateService,
+                        new IssueCertificateRequest(
+                            Domain: cert.Domain,
+                            Environment: cert.Environment,
+                            ChallengeType: cert.ChallengeType,
+                            Email: config.Email,
+                            AutoRenew: cert.AutoRenew,
+                            SetAsAdmin: false),
+                        renewCertificateId: cert.Id,
+                        cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogWarning(ex, "Failed to auto-renew certificate '{Id}' ({Domain}).", cert.Id, cert.Domain);
+                }
+            }
+        }
+
+        private async Task<bool> HasValidCertForTargetsAsync(
+            IReadOnlyList<string> targets,
+            CancellationToken cancellationToken)
+        {
+            await using var scope = serviceProvider.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+            var certRepo = scope.ServiceProvider.GetService<CertificateRepository>() ?? new CertificateRepository(db);
+            var existing = await certRepo.GetAllAsync(cancellationToken).ConfigureAwait(false);
+            var now = DateTime.UtcNow;
+
+            return existing.Any(c =>
+                c.ExpiresAtUtc > now
+                && (string.Equals(c.ChallengeType, "http-01", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(c.ChallengeType, "dns-01", StringComparison.OrdinalIgnoreCase))
+                && targets.All(t => c.Domain.Contains(t, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        private static bool IsRenewalDue(TlsCertificate cert)
+        {
+            if (!cert.AutoRenew || !string.Equals(cert.ChallengeType, "http-01", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var totalLifetime = cert.ExpiresAtUtc - cert.IssuedAtUtc;
+            var threshold = totalLifetime <= TimeSpan.FromDays(10)
+                ? TimeSpan.FromHours(60)
+                : TimeSpan.FromDays(30);
+
+            return cert.ExpiresAtUtc - DateTime.UtcNow <= threshold;
+        }
+
+        private IReadOnlyList<string> ResolveAutoOrConfiguredTargets(AcmeSettingsDto config)
         {
             if (string.Equals(config.TargetMode, "manual", StringComparison.OrdinalIgnoreCase))
             {
@@ -261,9 +332,77 @@ namespace Mendako.Services
             return GetDetectedPublicIps();
         }
 
-        private async Task<AcmeContext> CreateAcmeContextAsync(AcmeSettingsDto config)
+        private static IReadOnlyList<string> ParseTargets(string? domainField)
         {
-            var isStaging = string.Equals(config.Environment, "staging", StringComparison.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(domainField))
+            {
+                return [];
+            }
+
+            return domainField
+                .Split([',', ';', '\r', '\n', ' '], StringSplitOptions.RemoveEmptyEntries)
+                .Select(x => x.Trim())
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        private async Task<TlsCertificate> SaveCertificateRecordAsync(
+            IReadOnlyList<string> targets,
+            string pem,
+            X509Certificate2 parsed,
+            string challengeType,
+            string environment,
+            bool autoRenew,
+            bool setAsAdmin,
+            Guid? renewCertificateId,
+            CancellationToken cancellationToken)
+        {
+            await using var scope = serviceProvider.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+            var certRepo = scope.ServiceProvider.GetService<CertificateRepository>() ?? new CertificateRepository(db);
+            var settingsRepo = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
+
+            TlsCertificate entity;
+            if (renewCertificateId.HasValue)
+            {
+                entity = await certRepo.GetByIdAsync(renewCertificateId.Value, cancellationToken).ConfigureAwait(false)
+                    ?? new TlsCertificate();
+            }
+            else
+            {
+                entity = new TlsCertificate();
+            }
+
+            entity.Domain = string.Join(", ", targets);
+            entity.Pem = pem;
+            entity.Format = "pem";
+            entity.IssuedAtUtc = parsed.NotBefore.ToUniversalTime();
+            entity.ExpiresAtUtc = parsed.NotAfter.ToUniversalTime();
+            entity.ChallengeType = challengeType;
+            entity.Environment = environment;
+            entity.AutoRenew = autoRenew;
+
+            if (renewCertificateId.HasValue && await certRepo.GetByIdAsync(renewCertificateId.Value, cancellationToken).ConfigureAwait(false) is not null)
+            {
+                await certRepo.UpdateAsync(entity, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await certRepo.AddAsync(entity, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (setAsAdmin)
+            {
+                await settingsRepo.Write(CertificateService.AdminCertificateIdSettingKey, entity.Id.ToString()).ConfigureAwait(false);
+            }
+
+            return entity;
+        }
+
+        private async Task<AcmeContext> CreateAcmeContextAsync(string environment, string? email)
+        {
+            var isStaging = string.Equals(environment, "staging", StringComparison.OrdinalIgnoreCase);
             var directoryUri = isStaging ? WellKnownServers.LetsEncryptStagingV2 : WellKnownServers.LetsEncryptV2;
             var accountKeySetting = isStaging ? "acme_account_pem_staging" : "acme_account_pem_production";
 
@@ -287,9 +426,9 @@ namespace Mendako.Services
             }
 
             var acme = new AcmeContext(directoryUri);
-            var contacts = string.IsNullOrWhiteSpace(config.Email)
+            var contacts = string.IsNullOrWhiteSpace(email)
                 ? Array.Empty<string>()
-                : [$"mailto:{config.Email.Trim()}"];
+                : [$"mailto:{email.Trim()}"];
 
             await acme.NewAccount(contacts, termsOfServiceAgreed: true).ConfigureAwait(false);
             await settings.Write(accountKeySetting, acme.AccountKey.ToPem()).ConfigureAwait(false);
@@ -353,15 +492,6 @@ namespace Mendako.Services
             }
 
             throw new TimeoutException("Timed out waiting for ACME HTTP-01 challenge validation.");
-        }
-
-        private async Task SaveIssuedCertificateAsync(byte[] pfxBytes)
-        {
-            await using var scope = serviceProvider.CreateAsyncScope();
-            var settings = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
-            await settings.Write(AcmeCertificateSettingKey, Convert.ToBase64String(pfxBytes)).ConfigureAwait(false);
-            await settings.Write(AcmeLastErrorKey, string.Empty).ConfigureAwait(false);
-            await settings.Write(AcmeLastAttemptKey, DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)).ConfigureAwait(false);
         }
 
         private async Task RecordAttemptAsync(string? error)

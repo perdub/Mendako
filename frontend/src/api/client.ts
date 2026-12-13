@@ -140,18 +140,44 @@ export interface AcmeSettings {
   manualIdentifiers: string[];
 }
 
-export interface CertificateStatus {
-  source: 'acme' | 'self-signed' | string;
-  subject: string;
-  subjectAlternativeNames: string[];
+export interface TlsCertificateItem {
+  id: string;
+  domain: string;
+  format: 'pem' | 'pfx' | string;
+  issuedAtUtc: string;
+  expiresAtUtc: string;
+  challengeType: string;
+  environment: string;
+  autoRenew: boolean;
+  isAdminCertificate: boolean;
   algorithm: string;
   thumbprint: string;
-  notBeforeUtc: string;
-  notAfterUtc: string;
+  subjectAlternativeNames: string[];
+}
+
+export interface CertificatesOverview {
+  adminCertificateId: string | null;
+  certificates: TlsCertificateItem[];
   detectedPublicIps: string[];
   acme: AcmeSettings;
   lastAcmeAttemptUtc: string | null;
   lastAcmeError: string | null;
+}
+
+export interface IssueCertificateRequest {
+  domain: string | null;
+  environment: string;
+  challengeType: string;
+  email: string | null;
+  autoRenew: boolean;
+  setAsAdmin: boolean;
+}
+
+export interface ImportCertificateRequest {
+  domain: string;
+  pem: string;
+  format: string;
+  setAsAdmin: boolean;
 }
 
 export interface UpdateAcmeSettingsRequest {
@@ -231,22 +257,38 @@ export const api = {
     });
     return (await response.json()) as CompileResult;
   },
-  getCertificateStatus: () => requestJson<CertificateStatus>('/api/certificates/status'),
+  getCertificates: () => requestJson<CertificatesOverview>('/api/certificates'),
+  setAdminCertificate: (certificateId: string) =>
+    requestJson<CertificatesOverview>('/api/certificates/admin', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ certificateId }),
+    }),
   saveAcmeConfig: (payload: UpdateAcmeSettingsRequest) =>
-    requestJson<CertificateStatus>('/api/certificates/acme/config', {
+    requestJson<CertificatesOverview>('/api/certificates/acme/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
-  issueAcmeCertificate: (payload?: UpdateAcmeSettingsRequest) =>
-    requestJson<CertificateStatus>('/api/certificates/acme/issue', {
+  issueAcmeCertificate: (payload: IssueCertificateRequest) =>
+    requestJson<CertificatesOverview>('/api/certificates/acme/issue', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload ?? null),
+      body: JSON.stringify(payload),
     }),
-  useSelfSignedCertificate: () =>
-    requestJson<CertificateStatus>('/api/certificates/self-signed', {
+  renewCertificate: (id: string) =>
+    requestJson<CertificatesOverview>(`/api/certificates/${encodeURIComponent(id)}/renew`, {
       method: 'POST',
+    }),
+  importCertificate: (payload: ImportCertificateRequest) =>
+    requestJson<CertificatesOverview>('/api/certificates/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteCertificate: (id: string) =>
+    requestJson<CertificatesOverview>(`/api/certificates/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     }),
   resetDatabase: () =>
     requestJson<{ reset: boolean; restarting: boolean }>('/api/system/reset', {

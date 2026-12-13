@@ -21,6 +21,8 @@ namespace Mendako
 
         public DbSet<ScriptInstance> ScriptInstances { get; set; }
 
+        public DbSet<TlsCertificate> Certificates { get; set; }
+
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);

@@ -1,6 +1,7 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using System.Net;
+using Mendako.Models;
 using Mendako.Repositories;
 using Microsoft.AspNetCore.Connections;
 
@@ -11,104 +12,163 @@ namespace Mendako.Services
         ILogger<CertificateService> logger,
         AcmeService? acmeService = null) : BackgroundService
     {
-        public const string AdminCertificateSettingKey = "admin_tls_pfx";
+        public const string AdminCertificateIdSettingKey = "admin_certificate_id";
 
-        private X509Certificate2? _currentCertificate;
-        private volatile bool _isAcmeCertificate;
+        private CertificateSnapshot _snapshot = CertificateSnapshot.Empty;
 
-        public X509Certificate2? CurrentCertificate => Volatile.Read(ref _currentCertificate);
-        public bool IsAcmeCertificate => _isAcmeCertificate;
+        public X509Certificate2? CurrentCertificate => Volatile.Read(ref _snapshot).AdminEntry?.Certificate;
+
+        public Guid? AdminCertificateId => Volatile.Read(ref _snapshot).AdminEntry?.Record.Id;
+
+        public bool IsAcmeCertificate =>
+            string.Equals(
+                Volatile.Read(ref _snapshot).AdminEntry?.Record.ChallengeType,
+                "http-01",
+                StringComparison.OrdinalIgnoreCase)
+            || string.Equals(
+                Volatile.Read(ref _snapshot).AdminEntry?.Record.ChallengeType,
+                "dns-01",
+                StringComparison.OrdinalIgnoreCase);
 
         public override async Task StartAsync(CancellationToken cancellationToken)
         {
-            await LoadOrCreateCertificateAsync().ConfigureAwait(false);
+            await LoadOrCreateCertificateAsync(cancellationToken).ConfigureAwait(false);
             await base.StartAsync(cancellationToken).ConfigureAwait(false);
         }
 
         public X509Certificate2? SelectCertificate(ConnectionContext? connection, string? hostName)
         {
-            return Volatile.Read(ref _currentCertificate);
-        }
-
-        public void SetCertificate(X509Certificate2 certificate)
-        {
-            ArgumentNullException.ThrowIfNull(certificate);
-            _isAcmeCertificate = false;
-            Interlocked.Exchange(ref _currentCertificate, certificate);
-        }
-
-        public void SetAcmeCertificate(X509Certificate2 certificate)
-        {
-            ArgumentNullException.ThrowIfNull(certificate);
-            _isAcmeCertificate = true;
-            Interlocked.Exchange(ref _currentCertificate, certificate);
-        }
-
-        public async Task LoadOrCreateCertificateAsync()
-        {
-            if (Volatile.Read(ref _currentCertificate) is not null)
+            var snapshot = Volatile.Read(ref _snapshot);
+            if (snapshot.Entries.Count == 0)
             {
-                return;
+                return null;
             }
 
-            if (acmeService is not null)
+            if (!string.IsNullOrWhiteSpace(hostName))
             {
-                var acmeCert = await acmeService.TryLoadValidAcmeCertificateAsync().ConfigureAwait(false);
-                if (acmeCert is not null)
+                var normalizedHost = hostName.Trim().TrimEnd('.');
+                var matched = MatchByHost(snapshot, normalizedHost);
+                if (matched is not null)
                 {
-                    _isAcmeCertificate = true;
-                    Interlocked.Exchange(ref _currentCertificate, acmeCert);
-                    logger.LogInformation(
-                        "Loaded ACME TLS certificate ({Algorithm}) valid until {NotAfter:O}.",
-                        acmeCert.SignatureAlgorithm.FriendlyName ?? acmeCert.SignatureAlgorithm.Value,
-                        acmeCert.NotAfter.ToUniversalTime());
-                    return;
+                    return matched.Certificate;
                 }
             }
 
-            await LoadOrCreateSelfSignedAsync().ConfigureAwait(false);
+            return snapshot.AdminEntry?.Certificate ?? snapshot.Entries[0].Certificate;
         }
 
-        public async Task<X509Certificate2> ResetToSelfSignedAsync()
+        public Task LoadOrCreateCertificateAsync() => LoadOrCreateCertificateAsync(CancellationToken.None);
+
+        public async Task LoadOrCreateCertificateAsync(CancellationToken cancellationToken)
         {
-            if (acmeService is not null)
-            {
-                await acmeService.ClearAcmeCertificateAsync().ConfigureAwait(false);
-            }
-
-            return await LoadOrCreateSelfSignedAsync().ConfigureAwait(false);
+            await ReloadSnapshotAsync(ensureFallback: true, cancellationToken).ConfigureAwait(false);
         }
 
-        private async Task<X509Certificate2> LoadOrCreateSelfSignedAsync()
+        public async Task ReloadSnapshotAsync(
+            bool ensureFallback = true,
+            CancellationToken cancellationToken = default)
         {
             await using var scope = serviceProvider.CreateAsyncScope();
-            var settings = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
+            var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+            var certRepo = scope.ServiceProvider.GetService<CertificateRepository>() ?? new CertificateRepository(db);
+            var settingsRepo = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
 
-            var pfxBase64 = await settings.Read(AdminCertificateSettingKey).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(pfxBase64))
+            var records = await certRepo.GetAllAsync(cancellationToken).ConfigureAwait(false);
+            if (records.Count == 0 && ensureFallback)
             {
-                var pfxBytes = Convert.FromBase64String(pfxBase64);
-                var loaded = X509CertificateLoader.LoadPkcs12(pfxBytes, ReadOnlySpan<char>.Empty);
-                _isAcmeCertificate = false;
-                Interlocked.Exchange(ref _currentCertificate, loaded);
+                var created = CreateSelfSignedRecord();
+                await certRepo.AddAsync(created, cancellationToken).ConfigureAwait(false);
+                await settingsRepo.Write(AdminCertificateIdSettingKey, created.Id.ToString()).ConfigureAwait(false);
+                records = [created];
+
                 logger.LogInformation(
-                    "Loaded self-signed TLS certificate ({Algorithm}) from settings '{SettingKey}'.",
-                    loaded.SignatureAlgorithm.FriendlyName ?? loaded.SignatureAlgorithm.Value,
-                    AdminCertificateSettingKey);
-                return loaded;
+                    "Generated default self-signed TLS certificate ({Format}) for '{Domain}' with id {Id}.",
+                    created.Format,
+                    created.Domain,
+                    created.Id);
             }
 
-            var createdPfxBytes = CreateSelfSignedPfxBytes();
-            await settings.Write(AdminCertificateSettingKey, Convert.ToBase64String(createdPfxBytes)).ConfigureAwait(false);
+            var adminIdRaw = await settingsRepo.Read(AdminCertificateIdSettingKey).ConfigureAwait(false);
+            Guid? adminId = Guid.TryParse(adminIdRaw, out var parsedAdminId) ? parsedAdminId : null;
 
-            var certificate = X509CertificateLoader.LoadPkcs12(createdPfxBytes, ReadOnlySpan<char>.Empty);
-            _isAcmeCertificate = false;
-            Interlocked.Exchange(ref _currentCertificate, certificate);
-            logger.LogInformation(
-                "Generated and saved self-signed TLS certificate ({Algorithm}) to settings '{SettingKey}'.",
-                certificate.SignatureAlgorithm.FriendlyName ?? certificate.SignatureAlgorithm.Value,
-                AdminCertificateSettingKey);
-            return certificate;
+            var loadedEntries = BuildLoadedEntries(records);
+            var adminEntry = loadedEntries.FirstOrDefault(e => adminId.HasValue && e.Record.Id == adminId.Value)
+                ?? loadedEntries.FirstOrDefault();
+
+            if (adminEntry is not null && (!adminId.HasValue || adminEntry.Record.Id != adminId.Value))
+            {
+                await settingsRepo.Write(AdminCertificateIdSettingKey, adminEntry.Record.Id.ToString()).ConfigureAwait(false);
+            }
+
+            Interlocked.Exchange(ref _snapshot, new CertificateSnapshot(loadedEntries, adminEntry));
+        }
+
+        public async Task SetAdminCertificateAsync(Guid certificateId, CancellationToken cancellationToken = default)
+        {
+            await using var scope = serviceProvider.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+            var certRepo = scope.ServiceProvider.GetService<CertificateRepository>() ?? new CertificateRepository(db);
+            var settingsRepo = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
+
+            var record = await certRepo.GetByIdAsync(certificateId, cancellationToken).ConfigureAwait(false)
+                ?? throw new InvalidOperationException($"Certificate '{certificateId}' was not found.");
+
+            await settingsRepo.Write(AdminCertificateIdSettingKey, record.Id.ToString()).ConfigureAwait(false);
+            await ReloadSnapshotAsync(ensureFallback: true, cancellationToken).ConfigureAwait(false);
+        }
+
+        public async Task<TlsCertificate> EnsureSelfSignedAdminAsync(CancellationToken cancellationToken = default)
+        {
+            await using var scope = serviceProvider.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+            var certRepo = scope.ServiceProvider.GetService<CertificateRepository>() ?? new CertificateRepository(db);
+            var settingsRepo = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
+
+            var existing = (await certRepo.GetAllAsync(cancellationToken).ConfigureAwait(false))
+                .FirstOrDefault(c => string.Equals(c.ChallengeType, "self-signed", StringComparison.OrdinalIgnoreCase));
+
+            if (existing is null)
+            {
+                existing = CreateSelfSignedRecord();
+                await certRepo.AddAsync(existing, cancellationToken).ConfigureAwait(false);
+            }
+
+            await settingsRepo.Write(AdminCertificateIdSettingKey, existing.Id.ToString()).ConfigureAwait(false);
+            await ReloadSnapshotAsync(ensureFallback: true, cancellationToken).ConfigureAwait(false);
+            return existing;
+        }
+
+        public static X509Certificate2 LoadX509(string material, string format)
+        {
+            if (string.Equals(format, "pfx", StringComparison.OrdinalIgnoreCase))
+            {
+                var pfxBytes = Convert.FromBase64String(material.Trim());
+                return X509CertificateLoader.LoadPkcs12(pfxBytes, ReadOnlySpan<char>.Empty);
+            }
+
+            using var raw = X509Certificate2.CreateFromPem(material, material);
+            var exported = raw.Export(X509ContentType.Pfx);
+            return X509CertificateLoader.LoadPkcs12(exported, ReadOnlySpan<char>.Empty);
+        }
+
+        public static IReadOnlyList<string> ExtractSans(X509Certificate2? cert)
+        {
+            if (cert is null)
+            {
+                return [];
+            }
+
+            var results = new List<string>();
+            foreach (var ext in cert.Extensions)
+            {
+                if (ext is X509SubjectAlternativeNameExtension san)
+                {
+                    results.AddRange(san.EnumerateDnsNames());
+                    results.AddRange(san.EnumerateIPAddresses().Select(ip => ip.ToString()));
+                }
+            }
+
+            return results.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -132,7 +192,7 @@ namespace Mendako.Services
                 await Task.Delay(TimeSpan.FromSeconds(3), stoppingToken).ConfigureAwait(false);
                 while (!stoppingToken.IsCancellationRequested)
                 {
-                    await acmeService.TryAutoIssueOrRenewAsync(this, stoppingToken).ConfigureAwait(false);
+                    await acmeService.ProcessStartupAndRenewalsAsync(this, stoppingToken).ConfigureAwait(false);
                     await Task.Delay(TimeSpan.FromHours(6), stoppingToken).ConfigureAwait(false);
                 }
             }
@@ -142,9 +202,102 @@ namespace Mendako.Services
             }
         }
 
-        private byte[] CreateSelfSignedPfxBytes()
+        private List<LoadedCertEntry> BuildLoadedEntries(IReadOnlyList<TlsCertificate> records)
+        {
+            var entries = new List<LoadedCertEntry>();
+            foreach (var record in records)
+            {
+                try
+                {
+                    var cert = LoadX509(record.Pem, record.Format);
+                    var patterns = BuildPatterns(record.Domain, cert);
+                    entries.Add(new LoadedCertEntry(record, cert, patterns));
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Failed to load certificate '{Id}' ({Domain}).", record.Id, record.Domain);
+                }
+            }
+
+            return entries;
+        }
+
+        private static IReadOnlyList<string> BuildPatterns(string domainField, X509Certificate2 cert)
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var part in domainField.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries))
+            {
+                set.Add(part.Trim().TrimEnd('.'));
+            }
+
+            foreach (var san in ExtractSans(cert))
+            {
+                set.Add(san.Trim().TrimEnd('.'));
+            }
+
+            return set.ToList();
+        }
+
+        private static LoadedCertEntry? MatchByHost(CertificateSnapshot snapshot, string host)
+        {
+            var now = DateTime.UtcNow;
+            var candidates = snapshot.Entries.Where(e => e.Record.ExpiresAtUtc > now).ToList();
+            if (candidates.Count == 0)
+            {
+                candidates = snapshot.Entries.ToList();
+            }
+
+            if (snapshot.AdminEntry is not null
+                && candidates.Contains(snapshot.AdminEntry)
+                && snapshot.AdminEntry.Patterns.Any(p => string.Equals(p, host, StringComparison.OrdinalIgnoreCase)))
+            {
+                return snapshot.AdminEntry;
+            }
+
+            var exactMatch = candidates.FirstOrDefault(e =>
+                e.Patterns.Any(p => string.Equals(p, host, StringComparison.OrdinalIgnoreCase)));
+            if (exactMatch is not null)
+            {
+                return exactMatch;
+            }
+
+            if (snapshot.AdminEntry is not null
+                && candidates.Contains(snapshot.AdminEntry)
+                && snapshot.AdminEntry.Patterns.Any(p => IsWildcardMatch(p, host)))
+            {
+                return snapshot.AdminEntry;
+            }
+
+            return candidates
+                .SelectMany(e => e.Patterns
+                    .Where(p => IsWildcardMatch(p, host))
+                    .Select(p => (Entry: e, Length: p.Length)))
+                .OrderByDescending(x => x.Length)
+                .Select(x => x.Entry)
+                .FirstOrDefault();
+        }
+
+        private static bool IsWildcardMatch(string pattern, string host)
+        {
+            if (!pattern.StartsWith("*.", StringComparison.Ordinal) || pattern.Length <= 2)
+            {
+                return false;
+            }
+
+            var suffix = pattern[1..];
+            if (!host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) || host.Length <= suffix.Length)
+            {
+                return false;
+            }
+
+            var label = host[..^suffix.Length];
+            return !label.Contains('.', StringComparison.Ordinal);
+        }
+
+        private TlsCertificate CreateSelfSignedRecord()
         {
             var now = DateTimeOffset.UtcNow;
+            var expires = now.AddYears(1);
 
 #pragma warning disable SYSLIB5006 // Type is for evaluation purposes only and is subject to change or removal in future updates.
             if (MLDsa.IsSupported)
@@ -153,8 +306,19 @@ namespace Mendako.Services
                 var request = new CertificateRequest(new X500DistinguishedName("CN=localhost"), mldsa);
                 AddServerExtensions(request);
 
-                using var ephemeral = request.CreateSelfSigned(now.AddDays(-1), now.AddYears(1));
-                return ephemeral.Export(X509ContentType.Pfx);
+                using var ephemeral = request.CreateSelfSigned(now.AddDays(-1), expires);
+                var pfxBase64 = Convert.ToBase64String(ephemeral.Export(X509ContentType.Pfx));
+                return new TlsCertificate
+                {
+                    Domain = "localhost",
+                    Pem = pfxBase64,
+                    Format = "pfx",
+                    IssuedAtUtc = ephemeral.NotBefore.ToUniversalTime(),
+                    ExpiresAtUtc = ephemeral.NotAfter.ToUniversalTime(),
+                    ChallengeType = "self-signed",
+                    Environment = "self-signed",
+                    AutoRenew = false,
+                };
             }
 #pragma warning restore SYSLIB5006
 
@@ -164,8 +328,22 @@ namespace Mendako.Services
             var fallbackRequest = new CertificateRequest("CN=localhost", ecdsa, HashAlgorithmName.SHA256);
             AddServerExtensions(fallbackRequest);
 
-            using var fallbackEphemeral = fallbackRequest.CreateSelfSigned(now.AddDays(-1), now.AddYears(1));
-            return fallbackEphemeral.Export(X509ContentType.Pfx);
+            using var fallbackEphemeral = fallbackRequest.CreateSelfSigned(now.AddDays(-1), expires);
+            var pem = fallbackEphemeral.ExportCertificatePem().TrimEnd()
+                + "\n"
+                + ecdsa.ExportPkcs8PrivateKeyPem().TrimStart();
+
+            return new TlsCertificate
+            {
+                Domain = "localhost",
+                Pem = pem,
+                Format = "pem",
+                IssuedAtUtc = fallbackEphemeral.NotBefore.ToUniversalTime(),
+                ExpiresAtUtc = fallbackEphemeral.NotAfter.ToUniversalTime(),
+                ChallengeType = "self-signed",
+                Environment = "self-signed",
+                AutoRenew = false,
+            };
         }
 
         private static void AddServerExtensions(CertificateRequest request)
@@ -185,6 +363,18 @@ namespace Mendako.Services
             sanBuilder.AddIpAddress(IPAddress.Loopback);
             sanBuilder.AddIpAddress(IPAddress.IPv6Loopback);
             request.CertificateExtensions.Add(sanBuilder.Build());
+        }
+
+        private sealed record LoadedCertEntry(
+            TlsCertificate Record,
+            X509Certificate2 Certificate,
+            IReadOnlyList<string> Patterns);
+
+        private sealed record CertificateSnapshot(
+            IReadOnlyList<LoadedCertEntry> Entries,
+            LoadedCertEntry? AdminEntry)
+        {
+            public static CertificateSnapshot Empty { get; } = new([], null);
         }
     }
 }

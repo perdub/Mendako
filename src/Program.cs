@@ -25,6 +25,7 @@ builder.Services.AddSingleton<ScriptCompiler>();
 builder.Services.AddSingleton<ScriptManager<DnsScript>>();
 builder.Services.AddSingleton<GraphManager<DnsScript>>();
 builder.Services.AddScoped<SettingsRepository>();
+builder.Services.AddScoped<CertificateRepository>();
 
 builder.Services.AddDbContext<AppContext>();
 

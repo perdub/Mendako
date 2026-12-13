@@ -16,7 +16,7 @@ partial class AppContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261211191941_AddGraphObjectColor";
+    public override string LastMigrationId => "20261213090743_AddCertificatesTable";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -71,6 +71,52 @@ partial class AppContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("PipelineGraphs");
+            });
+
+        modelBuilder.Entity("Mendako.Models.TlsCertificate", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("AutoRenew")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("ChallengeType")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Domain")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Environment")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("ExpiresAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Format")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime>("IssuedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Pem")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.ToTable("Certificates");
             });
 
         modelBuilder.Entity("Mendako.Scripts.ScriptInstance", b =>
