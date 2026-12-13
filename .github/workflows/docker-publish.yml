@@ -18,7 +18,54 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  release:
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/dev')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      version: ${{ steps.resolve_version.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Run semantic-release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npx --yes \
+            -p semantic-release \
+            -p @semantic-release/commit-analyzer \
+            -p @semantic-release/release-notes-generator \
+            -p @semantic-release/github \
+            semantic-release
+
+      - name: Resolve version
+        id: resolve_version
+        run: |
+          git fetch --tags --force
+          TAG=$(git tag --list 'v*' --merged HEAD --sort=-v:refname | head -n 1 || true)
+          if [ -n "$TAG" ]; then
+            VERSION="${TAG#v}"
+          else
+            COUNT=$(git rev-list --count HEAD)
+            VERSION="0.0.${COUNT}"
+          fi
+          echo "Resolved APP_VERSION=${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
   build-and-push:
+    needs: release
+    if: always() && (needs.release.result == 'success' || needs.release.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -27,6 +74,29 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve application version
+        id: app_version
+        run: |
+          git fetch --tags --force
+          VERSION="${{ needs.release.outputs.version }}"
+          if [ -z "$VERSION" ] && [ -n "${{ github.event.release.tag_name }}" ]; then
+            VERSION="${{ github.event.release.tag_name }}"
+            VERSION="${VERSION#v}"
+          fi
+          if [ -z "$VERSION" ]; then
+            TAG=$(git tag --list 'v*' --merged HEAD --sort=-v:refname | head -n 1 || true)
+            if [ -n "$TAG" ]; then
+              VERSION="${TAG#v}"
+            else
+              COUNT=$(git rev-list --count HEAD)
+              VERSION="0.0.${COUNT}"
+            fi
+          fi
+          echo "Resolved APP_VERSION=${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -51,6 +121,7 @@ jobs:
             type=ref,event=branch,prefix=latest-
             type=ref,event=pr
             type=semver,pattern={{version}}
+            type=raw,value=${{ steps.app_version.outputs.version }},enable=${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/dev') }}
             type=sha,prefix=sha-
             type=raw,value=latest,enable={{is_default_branch}}
 
@@ -63,6 +134,7 @@ jobs:
             type=ref,event=branch,prefix=latest-,suffix=-debug
             type=ref,event=pr,suffix=-debug
             type=semver,pattern={{version}},suffix=-debug
+            type=raw,value=${{ steps.app_version.outputs.version }}-debug,enable=${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/dev') }}
             type=sha,prefix=sha-,suffix=-debug
             type=raw,value=latest-debug,enable={{is_default_branch}}
 
@@ -74,7 +146,7 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           build-args: |
             BUILD_CONFIGURATION=Release
-            APP_VERSION=${{ steps.meta_release.outputs.version || github.ref_name }}
+            APP_VERSION=${{ steps.app_version.outputs.version }}
             GIT_COMMIT=${{ github.sha }}
           tags: ${{ steps.meta_release.outputs.tags }}
           labels: ${{ steps.meta_release.outputs.labels }}
@@ -89,7 +161,7 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           build-args: |
             BUILD_CONFIGURATION=Debug
-            APP_VERSION=${{ steps.meta_debug.outputs.version || github.ref_name }}
+            APP_VERSION=${{ steps.app_version.outputs.version }}
             GIT_COMMIT=${{ github.sha }}
           tags: ${{ steps.meta_debug.outputs.tags }}
           labels: ${{ steps.meta_debug.outputs.labels }}
@@ -118,6 +190,7 @@ jobs:
 
           TEXT="${ICON} <b>${{ github.repository }}</b> (${{ github.ref_name }})
           Status: <code>${STATUS}</code>
+          Version: <code>${{ steps.app_version.outputs.version }}</code>
           Commit: <code>${{ github.sha }}</code>
           Actor: ${{ github.actor }}
           Tags:

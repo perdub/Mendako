@@ -30,6 +30,11 @@ namespace Mendako.Utils
             }
 
             version ??= Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "0.0.0-dev";
+            if (version.Length > 1 && (version[0] == 'v' || version[0] == 'V') && char.IsAsciiDigit(version[1]))
+            {
+                version = version[1..];
+            }
+
             if (!string.IsNullOrWhiteSpace(commit) && commit.Length > 7)
             {
                 commit = commit[..7];
