@@ -11,7 +11,8 @@ namespace Mendako.Endpoints
 
         public static IEndpointRouteBuilder MapLogsWebSocket(this IEndpointRouteBuilder app)
         {
-            app.MapGet("/api/logs/ws", async (HttpContext context, InMemoryLogStore logStore) =>
+            // GET for HTTP/1.1 WebSocket upgrade; CONNECT for HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220) WebSockets.
+            app.MapMethods("/api/logs/ws", ["GET", "CONNECT"], async (HttpContext context, InMemoryLogStore logStore) =>
             {
                 if (!context.WebSockets.IsWebSocketRequest)
                 {
@@ -63,8 +64,15 @@ namespace Mendako.Endpoints
                 sendLock.Dispose();
                 if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
                 {
-                    await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closed", CancellationToken.None)
-                        .ConfigureAwait(false);
+                    try
+                    {
+                        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closed", CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                    catch (WebSocketException)
+                    {
+                        // Client disconnected abruptly without close handshake.
+                    }
                 }
             }
         }

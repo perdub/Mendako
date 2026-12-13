@@ -1,9 +1,21 @@
+using System.Net;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using Mendako.DTOs;
+using Mendako.Endpoints;
 using Mendako.Models;
 using Mendako.Scripts;
 using Mendako.Scripts.Default.Dns;
 using Mendako.Scripts.Interfaces;
 using Mendako.Scripts.Source;
+using Mendako.Services;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -238,6 +250,83 @@ namespace tests.Scripts
             Assert.NotNull(sourceDef);
             Assert.Equal("source", sourceDef.Kind);
             Assert.Equal(3, sourceDef.StartLine);
+        }
+
+        [Fact]
+        public async Task WebSockets_SupportHttp11AndHttp2ExtendedConnect()
+        {
+            using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var req = new CertificateRequest("CN=localhost", ecdsa, HashAlgorithmName.SHA256);
+            using var ephemeralCert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
+            using var cert = X509CertificateLoader.LoadPkcs12(
+                ephemeralCert.Export(X509ContentType.Pfx, "test"),
+                "test");
+
+            var builder = WebApplication.CreateBuilder();
+            builder.Services.AddSingleton<ScriptLanguageService>();
+            builder.Services.AddSingleton<InMemoryLogStore>();
+            builder.WebHost.ConfigureKestrel(options =>
+            {
+                options.Listen(IPAddress.Loopback, 0, listenOptions =>
+                {
+                    listenOptions.Protocols = HttpProtocols.Http1AndHttp2;
+                    listenOptions.UseHttps(cert);
+                });
+            });
+
+            await using var app = builder.Build();
+            app.UseRouting();
+            app.UseWebSockets();
+            app.MapScriptLanguageWebSocket();
+            app.MapLogsWebSocket();
+
+            await app.StartAsync();
+            try
+            {
+                var address = app.Services.GetRequiredService<IServer>()
+                    .Features.Get<IServerAddressesFeature>()!
+                    .Addresses.Single();
+                var baseUri = new Uri(address.Replace("https://", "wss://", StringComparison.OrdinalIgnoreCase));
+
+                using var handler = new SocketsHttpHandler
+                {
+                    SslOptions =
+                    {
+                        RemoteCertificateValidationCallback = (_, _, _, _) => true,
+                    },
+                };
+                using var invoker = new HttpMessageInvoker(handler);
+
+                foreach (var version in new[] { HttpVersion.Version11, HttpVersion.Version20 })
+                {
+                    using var scriptWs = new ClientWebSocket();
+                    scriptWs.Options.HttpVersion = version;
+                    scriptWs.Options.HttpVersionPolicy = HttpVersionPolicy.RequestVersionExact;
+                    await scriptWs.ConnectAsync(new Uri(baseUri, "/api/scripts/ws"), invoker, CancellationToken.None);
+                    Assert.Equal(WebSocketState.Open, scriptWs.State);
+
+                    var syncPayload = Encoding.UTF8.GetBytes("""{"id":"1","type":"sync","code":"public class Foo : DnsScript { }"}""");
+                    await scriptWs.SendAsync(syncPayload, WebSocketMessageType.Text, true, CancellationToken.None);
+                    var recvBuf = new byte[16 * 1024];
+                    var recvResult = await scriptWs.ReceiveAsync(recvBuf, CancellationToken.None);
+                    var recvJson = Encoding.UTF8.GetString(recvBuf, 0, recvResult.Count);
+                    Assert.Contains("\"type\":\"diagnostics\"", recvJson, StringComparison.Ordinal);
+
+                    using var logsWs = new ClientWebSocket();
+                    logsWs.Options.HttpVersion = version;
+                    logsWs.Options.HttpVersionPolicy = HttpVersionPolicy.RequestVersionExact;
+                    await logsWs.ConnectAsync(new Uri(baseUri, "/api/logs/ws"), invoker, CancellationToken.None);
+                    Assert.Equal(WebSocketState.Open, logsWs.State);
+
+                    var logsResult = await logsWs.ReceiveAsync(recvBuf, CancellationToken.None);
+                    var logsJson = Encoding.UTF8.GetString(recvBuf, 0, logsResult.Count);
+                    Assert.Contains("\"type\":\"snapshot\"", logsJson, StringComparison.Ordinal);
+                }
+            }
+            finally
+            {
+                await app.StopAsync();
+            }
         }
     }
 }

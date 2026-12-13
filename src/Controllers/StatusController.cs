@@ -1,6 +1,4 @@
 using Mendako.DTOs;
-using Mendako.Scripts;
-using Mendako.Scripts.Interfaces;
 using Mendako.Services;
 using Mendako.Utils;
 using Microsoft.AspNetCore.Mvc;
@@ -10,16 +8,12 @@ namespace Mendako.Controllers
     [ApiController]
     [Route("api/status")]
     public class StatusController(
-        GraphManager<DnsScript> graphManager,
-        ScriptManager<DnsScript> scriptManager,
         NetworkInterfaceMonitorService networkMonitor,
         AppRuntimeInfo runtimeInfo) : ControllerBase
     {
         [HttpGet]
         public ActionResult<ServiceStatusDto> Get()
         {
-            var nodes = graphManager.CurrentGraph.GetAllNodes();
-            var scripts = scriptManager.GetScripts().ToList();
             var now = DateTime.UtcNow;
             var (version, commit) = runtimeInfo.GetVersionInfo();
 
@@ -42,15 +36,10 @@ namespace Mendako.Controllers
                 .ToList();
 
             return Ok(new ServiceStatusDto(
-                Service: "Mendako DNS",
-                Status: "running",
                 Version: version,
                 Commit: commit,
                 StartedAtUtc: runtimeInfo.StartedAtUtc,
                 UptimeSeconds: Math.Max(0, (now - runtimeInfo.StartedAtUtc).TotalSeconds),
-                Transports: ["UDP :53", "TCP :53", "DoH /dns-query"],
-                PipelineNodeCount: nodes.Count,
-                DiscoveredScriptCount: scripts.Count,
                 Interfaces: interfaces,
                 UtcTime: now));
         }

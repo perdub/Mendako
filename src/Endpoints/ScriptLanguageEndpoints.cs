@@ -6,7 +6,8 @@ namespace Mendako.Endpoints
     {
         public static IEndpointRouteBuilder MapScriptLanguageWebSocket(this IEndpointRouteBuilder app)
         {
-            app.MapGet("/api/scripts/ws", async (HttpContext context, ScriptLanguageService languageService) =>
+            // GET for HTTP/1.1 WebSocket upgrade; CONNECT for HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220) WebSockets.
+            app.MapMethods("/api/scripts/ws", ["GET", "CONNECT"], async (HttpContext context, ScriptLanguageService languageService) =>
             {
                 if (!context.WebSockets.IsWebSocketRequest)
                 {

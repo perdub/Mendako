@@ -16,21 +16,41 @@ namespace Mendako.Scripts
             using var session = languageService.CreateSession();
             var buffer = new byte[64 * 1024];
 
-            while (socket.State == WebSocketState.Open && !cancellationToken.IsCancellationRequested)
+            try
             {
-                var payload = await ReceiveTextMessageAsync(socket, buffer, cancellationToken).ConfigureAwait(false);
-                if (payload is null)
+                while (socket.State == WebSocketState.Open && !cancellationToken.IsCancellationRequested)
                 {
-                    break;
+                    var payload = await ReceiveTextMessageAsync(socket, buffer, cancellationToken).ConfigureAwait(false);
+                    if (payload is null)
+                    {
+                        break;
+                    }
+
+                    await ProcessPayloadAsync(socket, session, payload, cancellationToken).ConfigureAwait(false);
                 }
-
-                await ProcessPayloadAsync(socket, session, payload, cancellationToken).ConfigureAwait(false);
             }
-
-            if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closed", CancellationToken.None)
-                    .ConfigureAwait(false);
+                // Request aborted normally.
+            }
+            catch (WebSocketException)
+            {
+                // Client disconnected abruptly without close handshake.
+            }
+            finally
+            {
+                if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                {
+                    try
+                    {
+                        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closed", CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                    catch (WebSocketException)
+                    {
+                        // Client already gone.
+                    }
+                }
             }
         }
 

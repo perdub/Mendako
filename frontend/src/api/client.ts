@@ -159,15 +159,10 @@ export interface StatusInterface {
 }
 
 export interface ServiceStatus {
-  service: string;
-  status: string;
   version: string;
   commit: string | null;
   startedAtUtc: string;
   uptimeSeconds: number;
-  transports: string[];
-  pipelineNodeCount: number;
-  discoveredScriptCount: number;
   interfaces: StatusInterface[];
   utcTime: string;
 }
