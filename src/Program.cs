@@ -1,5 +1,6 @@
 global using AppContext = Mendako.AppContext;
 
+using System.Net.Quic;
 using System.Net.Security;
 using Mendako;
 using Mendako.Endpoints;
@@ -9,6 +10,7 @@ using Mendako.Scripts;
 using Mendako.Scripts.Interfaces;
 using Mendako.Services;
 using Mendako.Utils;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.EntityFrameworkCore;
 
@@ -56,6 +58,11 @@ builder.WebHost.ConfigureKestrel((_, serverOptions) =>
     serverOptions.ListenAnyIP(httpPort);
     serverOptions.ListenAnyIP(httpsPort, listenOptions =>
     {
+        listenOptions.Protocols = (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            && QuicListener.IsSupported
+            ? HttpProtocols.Http1AndHttp2AndHttp3
+            : HttpProtocols.Http1AndHttp2;
+
         var certificateService = serverOptions.ApplicationServices.GetRequiredService<CertificateService>();
         listenOptions.UseHttps(new TlsHandshakeCallbackOptions
         {

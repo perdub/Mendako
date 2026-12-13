@@ -41,7 +41,7 @@ const SECTIONS: SectionMeta[] = [
     id: 'dns-server',
     title: 'DNS Server',
     group: 'Server',
-    keywords: 'dns plain udp tcp listener listen address port 53',
+    keywords: 'dns plain udp tcp dot doq tls quic listener listen address port 53 853',
   },
   {
     id: 'doh-logging',
@@ -114,6 +114,10 @@ export function SettingsPage({
   const [plainDnsEnabled, setPlainDnsEnabled] = useState(true);
   const [dnsListenAddress, setDnsListenAddress] = useState('0.0.0.0');
   const [dnsPort, setDnsPort] = useState('53');
+  const [dotEnabled, setDotEnabled] = useState(true);
+  const [dotPort, setDotPort] = useState('853');
+  const [doqEnabled, setDoqEnabled] = useState(true);
+  const [doqPort, setDoqPort] = useState('853');
   const [dnsSaving, setDnsSaving] = useState(false);
   const [dnsStatus, setDnsStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -152,6 +156,10 @@ export function SettingsPage({
     );
     setDnsListenAddress(readStr(map, 'dns_listen_address', '0.0.0.0'));
     setDnsPort(readStr(map, 'dns_port', '53'));
+    setDotEnabled(readBool(map, 'dns_dot_enabled', true));
+    setDotPort(readStr(map, 'dns_dot_port', '853'));
+    setDoqEnabled(readBool(map, 'dns_doq_enabled', true));
+    setDoqPort(readStr(map, 'dns_doq_port', '853'));
 
     setDohEnabled(readBool(map, 'doh_enabled', true));
     setQueryLogging(readBool(map, 'dns_query_logging', true));
@@ -221,6 +229,10 @@ export function SettingsPage({
         api.setServerSetting('dns_plain_enabled', String(plainDnsEnabled)),
         api.setServerSetting('dns_listen_address', dnsListenAddress.trim() || '0.0.0.0'),
         api.setServerSetting('dns_port', dnsPort.trim() || '53'),
+        api.setServerSetting('dns_dot_enabled', String(dotEnabled)),
+        api.setServerSetting('dns_dot_port', dotPort.trim() || '853'),
+        api.setServerSetting('dns_doq_enabled', String(doqEnabled)),
+        api.setServerSetting('dns_doq_port', doqPort.trim() || '853'),
       ]);
       await api.reloadDns();
       setDnsStatus({ ok: true, text: 'DNS server configuration saved and applied.' });
@@ -535,6 +547,66 @@ export function SettingsPage({
                     type="number"
                     value={dnsPort}
                     onChange={(e) => setDnsPort(e.target.value)}
+                    className="mt-2 w-full max-w-md rounded border border-[#363636] bg-[#1e1e1e] px-3 py-2 font-mono text-xs text-white focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+
+                <label className="flex cursor-pointer items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={dotEnabled}
+                    onChange={(e) => setDotEnabled(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
+                  />
+                  <div>
+                    <div className="text-xs font-medium text-zinc-200">
+                      Enable DNS-over-TLS (DoT)
+                    </div>
+                    <div className="mt-0.5 text-xs text-zinc-400">
+                      Accept encrypted DNS queries over TLS using certificates from the store (SNI).
+                    </div>
+                  </div>
+                </label>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-200">DoT port</label>
+                  <p className="mt-0.5 text-xs text-zinc-400">
+                    TCP port number for DNS-over-TLS traffic (default is 853).
+                  </p>
+                  <input
+                    type="number"
+                    value={dotPort}
+                    onChange={(e) => setDotPort(e.target.value)}
+                    className="mt-2 w-full max-w-md rounded border border-[#363636] bg-[#1e1e1e] px-3 py-2 font-mono text-xs text-white focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+
+                <label className="flex cursor-pointer items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={doqEnabled}
+                    onChange={(e) => setDoqEnabled(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
+                  />
+                  <div>
+                    <div className="text-xs font-medium text-zinc-200">
+                      Enable DNS-over-QUIC (DoQ)
+                    </div>
+                    <div className="mt-0.5 text-xs text-zinc-400">
+                      Accept encrypted DNS queries over QUIC using certificates from the store (SNI).
+                    </div>
+                  </div>
+                </label>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-200">DoQ port</label>
+                  <p className="mt-0.5 text-xs text-zinc-400">
+                    UDP port number for DNS-over-QUIC traffic (default is 853).
+                  </p>
+                  <input
+                    type="number"
+                    value={doqPort}
+                    onChange={(e) => setDoqPort(e.target.value)}
                     className="mt-2 w-full max-w-md rounded border border-[#363636] bg-[#1e1e1e] px-3 py-2 font-mono text-xs text-white focus:border-[var(--accent)] focus:outline-none"
                   />
                 </div>

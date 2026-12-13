@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Menu, RefreshCw } from 'lucide-react';
 import {
@@ -14,8 +14,11 @@ import { Sidebar } from './components/Sidebar';
 import { AuthPage } from './pages/AuthPage';
 import { CertificatesPage } from './pages/CertificatesPage';
 import { DatabasePage } from './pages/DatabasePage';
-import { DnsPipelinePage } from './pages/DnsPipelinePage';
 import { LogsPage } from './pages/LogsPage';
+
+const DnsPipelinePage = lazy(() =>
+  import('./pages/DnsPipelinePage').then((m) => ({ default: m.DnsPipelinePage })),
+);
 import { MainPage } from './pages/MainPage';
 import { ScriptsPage } from './pages/ScriptsPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -264,15 +267,17 @@ export default function App() {
           <Route
             path="/dnspipeline"
             element={
-              <DnsPipelinePage
-                graph={pipelineGraph}
-                catalog={scriptCatalog}
-                settings={settings}
-                onApplied={(updated) => {
-                  setPipelineGraph(updated);
-                  void fetchAll();
-                }}
-              />
+              <Suspense fallback={<div className="flex-1 bg-[#1e1e1e] p-6 text-xs text-zinc-500">Loading pipeline editor...</div>}>
+                <DnsPipelinePage
+                  graph={pipelineGraph}
+                  catalog={scriptCatalog}
+                  settings={settings}
+                  onApplied={(updated) => {
+                    setPipelineGraph(updated);
+                    void fetchAll();
+                  }}
+                />
+              </Suspense>
             }
           />
           <Route

@@ -121,6 +121,7 @@ namespace Mendako.Services
                 await settingsRepo.Write(AdminCertificateIdSettingKey, adminEntry.Record.Id.ToString()).ConfigureAwait(false);
             }
 
+            SyncIntermediateUserStore(loadedEntries);
             Interlocked.Exchange(ref _snapshot, new CertificateSnapshot(loadedEntries, adminEntry));
         }
 
@@ -542,6 +543,36 @@ namespace Mendako.Services
             sanBuilder.AddIpAddress(IPAddress.Loopback);
             sanBuilder.AddIpAddress(IPAddress.IPv6Loopback);
             request.CertificateExtensions.Add(sanBuilder.Build());
+        }
+
+        private void SyncIntermediateUserStore(IReadOnlyList<LoadedCertEntry> entries)
+        {
+            var intermediates = entries
+                .SelectMany(e => e.Intermediates)
+                .DistinctBy(c => c.Thumbprint, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (intermediates.Count == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                using var store = new X509Store(StoreName.CertificateAuthority, StoreLocation.CurrentUser);
+                store.Open(OpenFlags.ReadWrite);
+                var existing = store.Certificates
+                    .Select(c => c.Thumbprint)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var cert in intermediates.Where(c => !existing.Contains(c.Thumbprint)))
+                {
+                    store.Add(cert);
+                }
+            }
+            catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException or UnauthorizedAccessException)
+            {
+                logger.LogDebug(ex, "Unable to sync intermediate CA certificates to CurrentUser CA store.");
+            }
         }
 
         private sealed record LoadedCertEntry(

@@ -15,8 +15,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Content Remove="D:\NugetCache\perdub.arsoft.tools.net.doq\3.6.1-doq-2\contentFiles\any\net11.0\LICENSE" />
-    <Content Remove="D:\NugetCache\perdub.arsoft.tools.net.doq\3.6.1-doq-2\contentFiles\any\net11.0\NOTICE" />
+    <Content Remove="D:\NugetCache\perdub.arsoft.tools.net.doq\3.6.1-doq-3\contentFiles\any\net11.0\LICENSE" />
+    <Content Remove="D:\NugetCache\perdub.arsoft.tools.net.doq\3.6.1-doq-3\contentFiles\any\net11.0\NOTICE" />
   </ItemGroup>
 
 
@@ -30,7 +30,7 @@
 		</PackageReference>
 		<PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.*" />
 		<PackageReference Include="Microsoft.VisualStudio.Azure.Containers.Tools.Targets" Version="1.24.2-preview.1" />
-		<PackageReference Include="perdub.ARSoft.Tools.Net.DoQ" Version="3.6.1-*" />
+		<PackageReference Include="perdub.ARSoft.Tools.Net.DoQ" Version="3.6.1-doq-3" />
 
 		<PackageReference Include="SonarAnalyzer.CSharp" Version="*" PrivateAssets="all" Condition="$(MSBuildProjectExtension) == '.csproj'" />
 		<PackageReference Include="Meziantou.Analyzer" Version="*" PrivateAssets="all" Condition="$(MSBuildProjectExtension) == '.csproj'" />

@@ -1,9 +1,20 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Quic;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using ARSoft.Tools.Net;
+using ARSoft.Tools.Net.Dns;
+using Mendako.Models;
 using Mendako.Repositories;
 using Mendako.Scripts;
 using Mendako.Scripts.Interfaces;
 using Mendako.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using AppContext = Mendako.AppContext;
 
@@ -89,6 +100,8 @@ namespace tests.Services
                     await db.Database.EnsureCreatedAsync();
                     var settings = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
                     await settings.Write("dns_plain_enabled", "false");
+                    await settings.Write("dns_dot_enabled", "false");
+                    await settings.Write("dns_doq_enabled", "false");
                     await settings.Write("doh_enabled", "false");
                     await settings.Write("dns_query_logging", "false");
                 }
@@ -96,6 +109,9 @@ namespace tests.Services
                 var dnsService = provider.GetRequiredService<DnsListenService>();
                 await dnsService.ReloadConfigurationAsync();
 
+                Assert.False(dnsService.IsPlainEnabled);
+                Assert.False(dnsService.IsDotEnabled);
+                Assert.False(dnsService.IsDoqEnabled);
                 Assert.False(dnsService.IsDohEnabled);
                 Assert.False(dnsService.IsQueryLoggingEnabled);
 
@@ -118,6 +134,149 @@ namespace tests.Services
                     File.Delete(tempDbPath);
                 }
             }
+        }
+
+        [Fact]
+        public async Task DnsListenService_ServesDotAndDoqQueries_UsingCertificateServiceSni()
+        {
+            var tempDbPath = Path.Combine(Path.GetTempPath(), $"mendako-dns-tls-{Guid.NewGuid():N}.db");
+            var tempKeyDir = Path.Combine(Path.GetTempPath(), $"mendako-dns-key-{Guid.NewGuid():N}");
+
+            try
+            {
+                var dotPort = GetFreeTcpPort();
+                var doqPort = GetFreeUdpPort();
+
+                var services = new ServiceCollection();
+                services.AddLogging();
+                services.AddDbContext<AppContext>(options => options.UseSqlite($"Data Source={tempDbPath}"));
+                services.AddScoped<SettingsRepository>();
+                services.AddScoped<CertificateRepository>();
+                var certConfig = new ConfigurationBuilder()
+                    .AddInMemoryCollection(new Dictionary<string, string?>
+                    {
+                        ["Certificates:SecretFilePath"] = Path.Combine(tempKeyDir, "pfx.key"),
+                    })
+                    .Build();
+                services.AddSingleton(new CertificateSecretProvider(certConfig));
+                services.AddSingleton<CertificateService>();
+                services.AddSingleton<ScriptCompiler>();
+                services.AddSingleton<ScriptManager<DnsScript>>();
+                services.AddSingleton<GraphManager<DnsScript>>();
+                services.AddSingleton<DnsListenService>();
+
+                using var provider = services.BuildServiceProvider();
+                var secretProvider = provider.GetRequiredService<CertificateSecretProvider>();
+                var certService = provider.GetRequiredService<CertificateService>();
+
+                using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                var req = new CertificateRequest("CN=dns.example.com", ecdsa, HashAlgorithmName.SHA256);
+                var san = new SubjectAlternativeNameBuilder();
+                san.AddDnsName("dns.example.com");
+                req.CertificateExtensions.Add(san.Build());
+                using var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+                var pfxBase64 = Convert.ToBase64String(cert.Export(X509ContentType.Pfx, secretProvider.GetOrCreatePassword()));
+
+                await using (var scope = provider.CreateAsyncScope())
+                {
+                    var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                    await db.Database.EnsureCreatedAsync();
+
+                    var certRepo = scope.ServiceProvider.GetRequiredService<CertificateRepository>();
+                    await certRepo.AddAsync(new TlsCertificate
+                    {
+                        Domain = "dns.example.com",
+                        Pem = pfxBase64,
+                        Format = "pfx",
+                        IssuedAtUtc = cert.NotBefore.ToUniversalTime(),
+                        ExpiresAtUtc = cert.NotAfter.ToUniversalTime(),
+                        ChallengeType = "manual",
+                        Environment = "manual",
+                        AutoRenew = false,
+                    });
+
+                    var settings = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
+                    await settings.Write("dns_listen_address", "127.0.0.1");
+                    await settings.Write("dns_plain_enabled", "false");
+                    await settings.Write("dns_dot_enabled", "true");
+                    await settings.Write("dns_dot_port", dotPort.ToString(CultureInfo.InvariantCulture));
+                    await settings.Write("dns_doq_enabled", "true");
+                    await settings.Write("dns_doq_port", doqPort.ToString(CultureInfo.InvariantCulture));
+                }
+
+                await certService.ReloadSnapshotAsync(ensureFallback: false);
+                var dnsService = provider.GetRequiredService<DnsListenService>();
+                await dnsService.ReloadConfigurationAsync();
+
+                try
+                {
+                    Assert.True(dnsService.IsDotEnabled);
+                    Assert.True(dnsService.IsDoqEnabled);
+
+                    string? dotPresentedThumbprint = null;
+                    var tlsClientTransport = new TlsClientTransport(new SslClientAuthenticationOptions
+                    {
+                        TargetHost = "dns.example.com",
+                        RemoteCertificateValidationCallback = (_, remoteCert, _, _) =>
+                        {
+                            dotPresentedThumbprint = remoteCert?.GetCertHashString();
+                            return true;
+                        },
+                    }, dotPort);
+                    var tlsClient = new DnsClient([IPAddress.Loopback], [tlsClientTransport], false, 5000);
+                    var dotResponse = await tlsClient.ResolveAsync(DomainName.Parse("example.com"), RecordType.A);
+                    Assert.NotNull(dotResponse);
+                    Assert.Equal(cert.Thumbprint, dotPresentedThumbprint, ignoreCase: true);
+
+                    if ((OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+                        && QuicListener.IsSupported)
+                    {
+                        string? doqPresentedThumbprint = null;
+                        var quicClientTransport = new QuicClientTransport(new SslClientAuthenticationOptions
+                        {
+                            TargetHost = "dns.example.com",
+                            RemoteCertificateValidationCallback = (_, remoteCert, _, _) =>
+                            {
+                                doqPresentedThumbprint = remoteCert?.GetCertHashString();
+                                return true;
+                            },
+                        }, doqPort);
+                        var quicClient = new DnsClient([IPAddress.Loopback], [quicClientTransport], false, 5000);
+                        var doqResponse = await quicClient.ResolveAsync(DomainName.Parse("example.com"), RecordType.A);
+                        Assert.NotNull(doqResponse);
+                        Assert.Equal(cert.Thumbprint, doqPresentedThumbprint, ignoreCase: true);
+                    }
+                }
+                finally
+                {
+                    await dnsService.StopAsync(CancellationToken.None);
+                }
+            }
+            finally
+            {
+                SqliteConnection.ClearAllPools();
+                if (File.Exists(tempDbPath))
+                {
+                    File.Delete(tempDbPath);
+                }
+                if (Directory.Exists(tempKeyDir))
+                {
+                    Directory.Delete(tempKeyDir, recursive: true);
+                }
+            }
+        }
+
+        private static int GetFreeTcpPort()
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            return ((IPEndPoint)listener.LocalEndpoint).Port;
+        }
+
+        private static int GetFreeUdpPort()
+        {
+            using var client = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            return ((IPEndPoint)client.Client.LocalEndPoint!).Port;
         }
     }
 }

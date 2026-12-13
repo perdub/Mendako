@@ -1,5 +1,7 @@
 ﻿using System.Globalization;
 using System.Net;
+using System.Net.Quic;
+using System.Net.Security;
 using ARSoft.Tools.Net.Dns;
 using Mendako.Dns;
 using Mendako.Repositories;
@@ -11,13 +13,22 @@ namespace Mendako.Services
     public class DnsListenService(
         IServiceProvider serviceProvider,
         GraphManager<DnsScript> graphManager,
-        ILogger<DnsListenService> logger) : IHostedService
+        ILogger<DnsListenService> logger,
+        CertificateService? certificateService = null) : IHostedService
     {
+        private const int DefaultDoqPort = 853;
+
         private readonly SemaphoreSlim _reloadLock = new(1, 1);
         private DnsServer? _dnsServer;
+        private volatile bool _plainEnabled = true;
+        private volatile bool _dotEnabled = true;
+        private volatile bool _doqEnabled = true;
         private volatile bool _queryLoggingEnabled = true;
         private volatile bool _dohEnabled = true;
 
+        public bool IsPlainEnabled => _plainEnabled;
+        public bool IsDotEnabled => _dotEnabled;
+        public bool IsDoqEnabled => _doqEnabled;
         public bool IsDohEnabled => _dohEnabled;
         public bool IsQueryLoggingEnabled => _queryLoggingEnabled;
 
@@ -31,42 +42,34 @@ namespace Mendako.Services
             await _reloadLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                var (plainEnabled, listenIp, port, dohEnabled, queryLogging) =
-                    await ReadConfigAsync(cancellationToken).ConfigureAwait(false);
+                var config = await ReadConfigAsync(cancellationToken).ConfigureAwait(false);
 
-                _dohEnabled = dohEnabled;
-                _queryLoggingEnabled = queryLogging;
+                _plainEnabled = config.PlainEnabled;
+                _dotEnabled = config.DotEnabled;
+                _doqEnabled = config.DoqEnabled;
+                _dohEnabled = config.DohEnabled;
+                _queryLoggingEnabled = config.QueryLogging;
 
-                if (_dnsServer is not null)
+                StopCurrentServer();
+
+                var transports = BuildTransports(config, out var activeListeners);
+                if (transports.Count == 0)
                 {
-                    _dnsServer.QueryReceived -= NewQuery;
-                    _dnsServer.Stop();
-                    _dnsServer = null;
-                }
-
-                if (!plainEnabled)
-                {
-                    logger.LogInformation("Plain DNS listener (UDP/TCP) is disabled in settings.");
+                    logger.LogInformation("All DNS socket listeners (UDP/TCP, DoT, DoQ) are disabled or unavailable.");
                     return;
                 }
 
-                var plainEndPoint = new IPEndPoint(listenIp, port);
-                var transports = new IServerTransport[]
-                {
-                    new UdpServerTransport(plainEndPoint),
-                    new TcpServerTransport(plainEndPoint),
-                };
-
-                var server = new DnsServer(transports);
+                var server = new DnsServer(transports.ToArray());
                 server.QueryReceived += NewQuery;
+                server.ExceptionThrown += OnServerException;
                 server.Start();
                 _dnsServer = server;
 
-                logger.LogInformation("DNS plain server listening on {Endpoint} (UDP, TCP).", plainEndPoint);
+                logger.LogInformation("DNS server listening on {Listeners}.", string.Join(", ", activeListeners));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                logger.LogError(ex, "Failed to start/reload plain DNS server.");
+                logger.LogError(ex, "Failed to start/reload DNS server.");
                 throw;
             }
             finally
@@ -75,43 +78,151 @@ namespace Mendako.Services
             }
         }
 
-        private async Task<(bool PlainEnabled, IPAddress ListenIp, int Port, bool DohEnabled, bool QueryLogging)>
-            ReadConfigAsync(CancellationToken cancellationToken)
+        private List<IServerTransport> BuildTransports(DnsListenerConfig config, out List<string> activeListeners)
         {
-            await using var scope = serviceProvider.CreateAsyncScope();
-            var settings = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
+            var transports = new List<IServerTransport>();
+            activeListeners = [];
 
-            var plainRaw = await settings.Read("dns_plain_enabled").ConfigureAwait(false);
-            bool plainEnabled;
-            if (!string.IsNullOrWhiteSpace(plainRaw))
+            if (config.PlainEnabled)
             {
-                plainEnabled = !string.Equals(plainRaw, "false", StringComparison.OrdinalIgnoreCase);
-            }
-            else
-            {
-                var udpRaw = await settings.Read("dns_udp_enabled").ConfigureAwait(false);
-                var tcpRaw = await settings.Read("dns_tcp_enabled").ConfigureAwait(false);
-                var udpOn = !string.Equals(udpRaw, "false", StringComparison.OrdinalIgnoreCase);
-                var tcpOn = !string.Equals(tcpRaw, "false", StringComparison.OrdinalIgnoreCase);
-                plainEnabled = udpOn || tcpOn;
+                var plainEndPoint = new IPEndPoint(config.ListenIp, config.PlainPort);
+                transports.Add(new UdpServerTransport(plainEndPoint));
+                transports.Add(new TcpServerTransport(plainEndPoint));
+                activeListeners.Add($"Plain {plainEndPoint} (UDP, TCP)");
             }
 
-            var addrRaw = await settings.Read("dns_listen_address").ConfigureAwait(false);
-            var listenIp = IPAddress.TryParse(addrRaw?.Trim(), out var parsedIp) ? parsedIp : IPAddress.Any;
+            if (config.DotEnabled)
+            {
+                if (certificateService is null)
+                {
+                    logger.LogWarning("DNS-over-TLS (DoT) is enabled in settings, but CertificateService is unavailable.");
+                }
+                else
+                {
+                    var dotEndPoint = new IPEndPoint(config.ListenIp, config.DotPort);
+                    transports.Add(new TlsServerTransport(dotEndPoint, CreateDnsSslOptions(certificateService)));
+                    activeListeners.Add($"DoT {dotEndPoint} (TLS)");
+                }
+            }
 
-            var portRaw = await settings.Read("dns_port").ConfigureAwait(false);
-            var port = int.TryParse(portRaw, CultureInfo.InvariantCulture, out var parsedPort)
-                && parsedPort is >= 1 and <= 65535
-                ? parsedPort
-                : 53;
+            if (config.DoqEnabled)
+            {
+                TryAddDoqTransport(config, transports, activeListeners);
+            }
 
-            var dohRaw = await settings.Read("doh_enabled").ConfigureAwait(false);
-            var dohEnabled = !string.Equals(dohRaw, "false", StringComparison.OrdinalIgnoreCase);
+            return transports;
+        }
 
-            var logRaw = await settings.Read("dns_query_logging").ConfigureAwait(false);
-            var queryLogging = !string.Equals(logRaw, "false", StringComparison.OrdinalIgnoreCase);
+        private void TryAddDoqTransport(
+            DnsListenerConfig config,
+            List<IServerTransport> transports,
+            List<string> activeListeners)
+        {
+            if (certificateService is null)
+            {
+                logger.LogWarning("DNS-over-QUIC (DoQ) is enabled in settings, but CertificateService is unavailable.");
+                return;
+            }
 
-            return (plainEnabled, listenIp, port, dohEnabled, queryLogging);
+            if (!(OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+                || !QuicListener.IsSupported)
+            {
+                logger.LogWarning("DNS-over-QUIC (DoQ) is enabled in settings, but QUIC is not supported on this host.");
+                return;
+            }
+
+            var doqEndPoint = new IPEndPoint(config.ListenIp, config.DoqPort);
+            transports.Add(new QuicServerTransport(doqEndPoint, CreateDnsSslOptions(certificateService)));
+            activeListeners.Add($"DoQ {doqEndPoint} (QUIC)");
+        }
+
+        private static SslServerAuthenticationOptions CreateDnsSslOptions(CertificateService certService)
+        {
+            return new SslServerAuthenticationOptions
+            {
+                ServerCertificateSelectionCallback = (_, hostName) => certService.SelectCertificate(null, hostName)!,
+            };
+        }
+
+        private async Task<DnsListenerConfig> ReadConfigAsync(CancellationToken cancellationToken)
+        {
+            var scope = serviceProvider.CreateAsyncScope();
+            await using (scope.ConfigureAwait(false))
+            {
+                var settings = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
+
+                var plainRaw = await settings.Read("dns_plain_enabled").ConfigureAwait(false);
+                bool plainEnabled;
+                if (!string.IsNullOrWhiteSpace(plainRaw))
+                {
+                    plainEnabled = ParseBool(plainRaw);
+                }
+                else
+                {
+                    var udpRaw = await settings.Read("dns_udp_enabled").ConfigureAwait(false);
+                    var tcpRaw = await settings.Read("dns_tcp_enabled").ConfigureAwait(false);
+                    plainEnabled = ParseBool(udpRaw) || ParseBool(tcpRaw);
+                }
+
+                var addrRaw = await settings.Read("dns_listen_address").ConfigureAwait(false);
+                var listenIp = IPAddress.TryParse(addrRaw?.Trim(), out var parsedIp) ? parsedIp : IPAddress.Any;
+
+                var plainPort = ParsePort(await settings.Read("dns_port").ConfigureAwait(false), 53);
+                var dotEnabled = ParseBool(await settings.Read("dns_dot_enabled").ConfigureAwait(false));
+                var dotPort = ParsePort(await settings.Read("dns_dot_port").ConfigureAwait(false), TlsServerTransport.DEFAULT_PORT);
+                var doqEnabled = ParseBool(await settings.Read("dns_doq_enabled").ConfigureAwait(false));
+                var doqPort = ParsePort(await settings.Read("dns_doq_port").ConfigureAwait(false), DefaultDoqPort);
+                var dohEnabled = ParseBool(await settings.Read("doh_enabled").ConfigureAwait(false));
+                var queryLogging = ParseBool(await settings.Read("dns_query_logging").ConfigureAwait(false));
+
+                return new DnsListenerConfig(
+                    plainEnabled,
+                    listenIp,
+                    plainPort,
+                    dotEnabled,
+                    dotPort,
+                    doqEnabled,
+                    doqPort,
+                    dohEnabled,
+                    queryLogging);
+            }
+        }
+
+        private static bool ParseBool(string? raw, bool fallback = true)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return fallback;
+            }
+
+            return !string.Equals(raw.Trim(), "false", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static int ParsePort(string? raw, int fallback)
+        {
+            return int.TryParse(raw, CultureInfo.InvariantCulture, out var parsed)
+                && parsed is >= 1 and <= 65535
+                ? parsed
+                : fallback;
+        }
+
+        private void StopCurrentServer()
+        {
+            if (_dnsServer is null)
+            {
+                return;
+            }
+
+            _dnsServer.QueryReceived -= NewQuery;
+            _dnsServer.ExceptionThrown -= OnServerException;
+            _dnsServer.Stop();
+            _dnsServer = null;
+        }
+
+        private Task OnServerException(object sender, ExceptionEventArgs eventArgs)
+        {
+            logger.LogDebug(eventArgs.Exception, "DNS transport exception.");
+            return Task.CompletedTask;
         }
 
         private async Task NewQuery(object sender, QueryReceivedEventArgs eventArgs)
@@ -156,8 +267,19 @@ namespace Mendako.Services
 
         public Task StopAsync(CancellationToken cancellationToken)
         {
-            _dnsServer?.Stop();
+            StopCurrentServer();
             return Task.CompletedTask;
         }
+
+        private readonly record struct DnsListenerConfig(
+            bool PlainEnabled,
+            IPAddress ListenIp,
+            int PlainPort,
+            bool DotEnabled,
+            int DotPort,
+            bool DoqEnabled,
+            int DoqPort,
+            bool DohEnabled,
+            bool QueryLogging);
     }
 }
