@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
-import { api, type ServerSetting } from '../api/client';
+import { api, type CertificateStatus, type ServerSetting } from '../api/client';
 import {
   ACCENT_THEMES,
   type AccentThemeId,
@@ -13,6 +13,7 @@ interface SettingsPageProps {
   onChangeVisual: (next: FrontendSettings) => void;
   serverSettings: ServerSetting[];
   onServerSettingsChanged: () => Promise<void>;
+  onResetDatabase: () => Promise<void>;
 }
 
 interface SectionMeta {
@@ -49,9 +50,15 @@ const SECTIONS: SectionMeta[] = [
   },
   {
     id: 'tls-certificate',
-    title: 'Admin TLS Certificate',
+    title: 'TLS & ACME Certificate',
     group: 'Server',
-    keywords: 'tls ssl certificate pfx pkcs12 base64 upload https 8081',
+    keywords: 'tls ssl acme certificate letsencrypt staging production http-01 dns-01 pfx https 443',
+  },
+  {
+    id: 'danger-zone',
+    title: 'Database Reset',
+    group: 'Server',
+    keywords: 'reset wipe delete database tables migrations restart factory',
   },
 ];
 
@@ -86,6 +93,7 @@ export function SettingsPage({
   onChangeVisual,
   serverSettings,
   onServerSettingsChanged,
+  onResetDatabase,
 }: SettingsPageProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
@@ -115,11 +123,26 @@ export function SettingsPage({
   const [dohSaving, setDohSaving] = useState(false);
   const [dohStatus, setDohStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Server TLS cert state
+  // Server TLS & ACME state
+  const [certStatus, setCertStatus] = useState<CertificateStatus | null>(null);
+  const [acmeEnabled, setAcmeEnabled] = useState(true);
+  const [acmeEnvironment, setAcmeEnvironment] = useState('production');
+  const [acmeChallenge, setAcmeChallenge] = useState('http-01');
+  const [acmeEmail, setAcmeEmail] = useState('');
+  const [acmeTargetMode, setAcmeTargetMode] = useState('auto');
+  const [acmeManualText, setAcmeManualText] = useState('');
+  const [acmeBusy, setAcmeBusy] = useState(false);
+  const [acmeMessage, setAcmeMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
   const [tlsPfxBase64, setTlsPfxBase64] = useState('');
   const [tlsUpdatedAt, setTlsUpdatedAt] = useState<string | null>(null);
   const [tlsSaving, setTlsSaving] = useState(false);
   const [tlsStatus, setTlsStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Database reset state
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
 
   useEffect(() => {
     setVisualDraft(visualSettings);
@@ -142,6 +165,25 @@ export function SettingsPage({
     setTlsPfxBase64(tlsEntry?.value ?? '');
     setTlsUpdatedAt(tlsEntry?.updatedAtUtc ?? null);
   }, [serverSettings]);
+
+  const applyCertStatus = (next: CertificateStatus) => {
+    setCertStatus(next);
+    setAcmeEnabled(next.acme.enabled);
+    setAcmeEnvironment(next.acme.environment);
+    setAcmeChallenge(next.acme.challengeType);
+    setAcmeEmail(next.acme.email ?? '');
+    setAcmeTargetMode(next.acme.targetMode);
+    setAcmeManualText(next.acme.manualIdentifiers.join('\n'));
+  };
+
+  useEffect(() => {
+    void api
+      .getCertificateStatus()
+      .then(applyCertStatus)
+      .catch(() => {
+        // Ignore initial fetch errors
+      });
+  }, []);
 
   const matchingSectionIds = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -263,7 +305,9 @@ export function SettingsPage({
     try {
       const saved = await api.setServerSetting('admin_tls_pfx', tlsPfxBase64.trim());
       setTlsUpdatedAt(saved.updatedAtUtc ?? null);
-      setTlsStatus({ ok: true, text: 'Admin TLS certificate saved.' });
+      const updated = await api.useSelfSignedCertificate();
+      applyCertStatus(updated);
+      setTlsStatus({ ok: true, text: 'Fallback TLS certificate saved and activated.' });
       await onServerSettingsChanged();
     } catch (err) {
       setTlsStatus({
@@ -272,6 +316,83 @@ export function SettingsPage({
       });
     } finally {
       setTlsSaving(false);
+    }
+  };
+
+  const buildAcmePayload = () => ({
+    enabled: acmeEnabled,
+    environment: acmeEnvironment,
+    challengeType: acmeChallenge,
+    email: acmeEmail.trim() || null,
+    targetMode: acmeTargetMode,
+    manualIdentifiers: acmeManualText
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean),
+  });
+
+  const handleSaveAcmeConfig = async () => {
+    setAcmeBusy(true);
+    setAcmeMessage(null);
+    try {
+      const updated = await api.saveAcmeConfig(buildAcmePayload());
+      applyCertStatus(updated);
+      setAcmeMessage({ ok: true, text: 'ACME settings saved.' });
+      await onServerSettingsChanged();
+    } catch (err) {
+      setAcmeMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to save ACME settings.',
+      });
+    } finally {
+      setAcmeBusy(false);
+    }
+  };
+
+  const handleIssueAcme = async () => {
+    setAcmeBusy(true);
+    setAcmeMessage(null);
+    try {
+      const updated = await api.issueAcmeCertificate(buildAcmePayload());
+      applyCertStatus(updated);
+      setAcmeMessage({ ok: true, text: 'ACME certificate issued and activated.' });
+      await onServerSettingsChanged();
+    } catch (err) {
+      setAcmeMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : 'ACME certificate issuance failed.',
+      });
+    } finally {
+      setAcmeBusy(false);
+    }
+  };
+
+  const handleUseSelfSigned = async () => {
+    setAcmeBusy(true);
+    setAcmeMessage(null);
+    try {
+      const updated = await api.useSelfSignedCertificate();
+      applyCertStatus(updated);
+      setAcmeMessage({ ok: true, text: 'Switched to self-signed TLS certificate.' });
+      await onServerSettingsChanged();
+    } catch (err) {
+      setAcmeMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to switch to self-signed certificate.',
+      });
+    } finally {
+      setAcmeBusy(false);
+    }
+  };
+
+  const handleResetAll = async () => {
+    setResetting(true);
+    setResetError(null);
+    try {
+      await onResetDatabase();
+    } catch (err) {
+      setResetError(err instanceof Error ? err.message : 'Failed to reset database.');
+      setResetting(false);
     }
   };
 
@@ -612,7 +733,7 @@ export function SettingsPage({
             </section>
           )}
 
-          {/* 5. Admin TLS certificate */}
+          {/* 5. TLS & ACME Certificate */}
           {showSection('tls-certificate') && (
             <section
               ref={(el) => {
@@ -620,16 +741,176 @@ export function SettingsPage({
               }}
               className="rounded border border-[#2a2a2a] p-6"
             >
-              <h2 className="text-base font-medium text-white">Admin TLS certificate</h2>
+              <h2 className="text-base font-medium text-white">TLS &amp; ACME certificate</h2>
               <p className="mt-1 text-xs text-zinc-400">
-                Manage the PKCS#12 (PFX) certificate used by the HTTPS web server on port 8081.
+                Configure automatic Let&apos;s Encrypt certificates for public IP addresses (HTTP-01 on port 80)
+                or manage the fallback self-signed PFX used on port 443.
               </p>
 
-              <div className="mt-5 space-y-5">
+              {certStatus && (
+                <div className="mt-4 space-y-1.5 rounded border border-[#2b2b2b] bg-[#181818] p-3.5 text-xs">
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <span className="text-zinc-400">Active certificate</span>
+                    <span className="font-mono text-zinc-100">
+                      {certStatus.source === 'acme' ? 'ACME (Let’s Encrypt)' : 'Self-signed'} ·{' '}
+                      {certStatus.algorithm}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <span className="text-zinc-400">SANs / IPs</span>
+                    <span className="font-mono text-zinc-200">
+                      {certStatus.subjectAlternativeNames.join(', ') || certStatus.subject || '—'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <span className="text-zinc-400">Valid until</span>
+                    <span className="font-mono text-zinc-200">
+                      {new Date(certStatus.notAfterUtc).toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <span className="text-zinc-400">Detected public IPs</span>
+                    <span className="font-mono text-zinc-200">
+                      {certStatus.detectedPublicIps.length > 0
+                        ? certStatus.detectedPublicIps.join(', ')
+                        : 'None detected'}
+                    </span>
+                  </div>
+                  {certStatus.lastAcmeError && (
+                    <div className="pt-1 text-red-400">
+                      Last ACME error: {certStatus.lastAcmeError}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="mt-5 space-y-4">
+                <label className="flex cursor-pointer items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={acmeEnabled}
+                    onChange={(e) => setAcmeEnabled(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
+                  />
+                  <div>
+                    <div className="text-xs font-medium text-zinc-200">
+                      Auto-issue &amp; renew ACME certificate
+                    </div>
+                    <div className="mt-0.5 text-xs text-zinc-400">
+                      Automatically obtains a short-lived IP certificate on startup when a public IP is
+                      available, falling back to self-signed otherwise.
+                    </div>
+                  </div>
+                </label>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-200">ACME Server</label>
+                    <select
+                      value={acmeEnvironment}
+                      onChange={(e) => setAcmeEnvironment(e.target.value)}
+                      className="mt-1.5 w-full rounded border border-[#363636] bg-[#1e1e1e] px-3 py-1.5 text-xs text-white focus:border-[var(--accent)] focus:outline-none"
+                    >
+                      <option value="production">Let&apos;s Encrypt Production</option>
+                      <option value="staging">Let&apos;s Encrypt Staging (test)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-200">Challenge Type</label>
+                    <select
+                      value={acmeChallenge}
+                      onChange={(e) => setAcmeChallenge(e.target.value)}
+                      className="mt-1.5 w-full rounded border border-[#363636] bg-[#1e1e1e] px-3 py-1.5 text-xs text-white focus:border-[var(--accent)] focus:outline-none"
+                    >
+                      <option value="http-01">HTTP-01 (port 80)</option>
+                      <option value="dns-01" disabled>
+                        DNS-01 (requires authoritative DNS node)
+                      </option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-200">
+                      ACME Account Email (optional)
+                    </label>
+                    <input
+                      type="email"
+                      value={acmeEmail}
+                      onChange={(e) => setAcmeEmail(e.target.value)}
+                      placeholder="admin@example.com"
+                      className="mt-1.5 w-full rounded border border-[#363636] bg-[#1e1e1e] px-3 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-200">Target Mode</label>
+                    <select
+                      value={acmeTargetMode}
+                      onChange={(e) => setAcmeTargetMode(e.target.value)}
+                      className="mt-1.5 w-full rounded border border-[#363636] bg-[#1e1e1e] px-3 py-1.5 text-xs text-white focus:border-[var(--accent)] focus:outline-none"
+                    >
+                      <option value="auto">Auto-detect public IPs</option>
+                      <option value="manual">Manual IP / identifier list</option>
+                    </select>
+                  </div>
+                </div>
+
+                {acmeTargetMode === 'manual' && (
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-200">
+                      Identifiers (one IP or domain per line)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={acmeManualText}
+                      onChange={(e) => setAcmeManualText(e.target.value)}
+                      placeholder="2.26.76.191"
+                      className="mt-1.5 w-full rounded border border-[#363636] bg-[#1e1e1e] p-3 font-mono text-xs text-white placeholder-zinc-500 focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveAcmeConfig()}
+                    disabled={acmeBusy}
+                    className="rounded border border-[#363636] px-3.5 py-1.5 text-xs text-zinc-200 transition hover:border-[var(--accent)] hover:text-white disabled:opacity-50"
+                  >
+                    Save ACME config
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleIssueAcme()}
+                    disabled={acmeBusy}
+                    className="rounded bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  >
+                    {acmeBusy ? 'Working...' : 'Issue / Renew now'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleUseSelfSigned()}
+                    disabled={acmeBusy}
+                    className="rounded border border-[#363636] px-3 py-1.5 text-xs text-zinc-400 transition hover:border-zinc-500 hover:text-zinc-200 disabled:opacity-50"
+                  >
+                    Use self-signed
+                  </button>
+                  {acmeMessage && (
+                    <span className={`text-xs ${acmeMessage.ok ? 'text-zinc-300' : 'text-red-400'}`}>
+                      {acmeMessage.text}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-6 space-y-4 border-t border-[#2a2a2a] pt-5">
                 <div>
                   <div className="flex items-baseline justify-between">
                     <label className="block text-xs font-medium text-zinc-200">
-                      PFX container (Base64)
+                      Fallback self-signed PFX container (Base64)
                     </label>
                     {tlsUpdatedAt && (
                       <span className="font-mono text-[11px] text-zinc-500">
@@ -642,7 +923,7 @@ export function SettingsPage({
                     <code className="text-zinc-300">.pfx</code> file.
                   </p>
                   <textarea
-                    rows={4}
+                    rows={3}
                     value={tlsPfxBase64}
                     onChange={(e) => setTlsPfxBase64(e.target.value)}
                     placeholder="Base64 PFX certificate..."
@@ -650,14 +931,14 @@ export function SettingsPage({
                   />
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
                     onClick={() => void handleSaveTlsBlock()}
                     disabled={tlsSaving || !tlsPfxBase64.trim()}
-                    className="rounded bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                    className="rounded border border-[#363636] px-3.5 py-1.5 text-xs text-zinc-200 transition hover:border-[var(--accent)] hover:text-white disabled:opacity-50"
                   >
-                    {tlsSaving ? 'Saving...' : 'Save configuration'}
+                    {tlsSaving ? 'Saving...' : 'Save PFX'}
                   </button>
 
                   <label className="cursor-pointer rounded border border-[#363636] px-3 py-1.5 text-xs text-zinc-200 transition hover:border-[var(--accent)] hover:text-white">
@@ -676,6 +957,57 @@ export function SettingsPage({
                     </span>
                   )}
                 </div>
+              </div>
+            </section>
+          )}
+
+          {/* 6. Database Reset */}
+          {showSection('danger-zone') && (
+            <section
+              ref={(el) => {
+                sectionRefs.current['danger-zone'] = el;
+              }}
+              className="rounded border border-red-900/50 p-6"
+            >
+              <h2 className="text-base font-medium text-white">Database reset</h2>
+              <p className="mt-1 text-xs text-zinc-400">
+                Deletes the SQLite database completely (all tables, certificates, settings, DNS pipeline
+                nodes, and EF migration history), restarts the service from scratch, and redirects to the
+                home page.
+              </p>
+
+              <div className="mt-5 flex flex-wrap items-center gap-3">
+                {!confirmReset ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(true)}
+                    disabled={resetting}
+                    className="rounded border border-red-700/70 bg-red-950/40 px-4 py-1.5 text-xs font-medium text-red-200 transition hover:bg-red-900/50 disabled:opacity-50"
+                  >
+                    Reset database &amp; restart
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleResetAll()}
+                      disabled={resetting}
+                      className="rounded bg-red-600 px-4 py-1.5 text-xs font-medium text-white transition hover:bg-red-500 disabled:opacity-50"
+                    >
+                      {resetting ? 'Resetting...' : 'Confirm full wipe & restart'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmReset(false)}
+                      disabled={resetting}
+                      className="rounded border border-[#363636] px-3 py-1.5 text-xs text-zinc-300 hover:border-zinc-500 disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                  </>
+                )}
+
+                {resetError && <span className="text-xs text-red-400">{resetError}</span>}
               </div>
             </section>
           )}

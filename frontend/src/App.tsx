@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Menu, RefreshCw } from 'lucide-react';
 import {
   api,
@@ -34,12 +34,14 @@ const ROUTE_TITLES: Record<string, string> = {
 
 export default function App() {
   const location = useLocation();
+  const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [settings, setSettings] = useState<FrontendSettings>(() => loadSettings());
   const [isDebug, setIsDebug] = useState(false);
   const [status, setStatus] = useState<ServiceStatus | null>(null);
+  const [statusClockOffsetMs, setStatusClockOffsetMs] = useState(0);
   const [pipelineGraph, setPipelineGraph] = useState<PipelineGraphDetails | null>(null);
   const [scripts, setScripts] = useState<string[]>([]);
   const [scriptCatalog, setScriptCatalog] = useState<ScriptDescriptor[]>([]);
@@ -47,6 +49,7 @@ export default function App() {
   const [dbTables, setDbTables] = useState<DbTable[]>([]);
   const [selectedTable, setSelectedTable] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [restartingBanner, setRestartingBanner] = useState<string | null>(null);
 
   useEffect(() => {
     applyAccentTheme(settings.accentTheme);
@@ -58,18 +61,29 @@ export default function App() {
     applyAccentTheme(next.accentTheme);
   };
 
+  const fetchStatus = useCallback(async () => {
+    try {
+      const statusData = await api.getStatus();
+      const serverNowMs = Date.parse(statusData.utcTime);
+      setStatusClockOffsetMs(Number.isNaN(serverNowMs) ? 0 : serverNowMs - Date.now());
+      setStatus(statusData);
+    } catch {
+      // Ignore network errors when backend is offline
+    }
+  }, []);
+
   const fetchAll = useCallback(async () => {
     setLoading(true);
     try {
+      void fetchStatus();
+
       const [
-        statusData,
         pipelineData,
         scriptsData,
         catalogData,
         serverSettingsData,
         debugInfo,
       ] = await Promise.all([
-        api.getStatus(),
         api.getPipeline(),
         api.getScripts(),
         api.getScriptCatalog(),
@@ -77,7 +91,6 @@ export default function App() {
         api.getDebugInfo(),
       ]);
 
-      setStatus(statusData);
       setPipelineGraph(pipelineData);
       setScripts(scriptsData);
       setScriptCatalog(catalogData);
@@ -98,11 +111,32 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [fetchStatus]);
 
   useEffect(() => {
     void fetchAll();
   }, [fetchAll]);
+
+  const handleResetDatabase = useCallback(async () => {
+    await api.resetDatabase();
+    setStatus(null);
+    setRestartingBanner('Database deleted. Waiting for application restart...');
+    navigate('/main', { replace: true });
+
+    for (let attempt = 0; attempt < 30; attempt++) {
+      await new Promise((resolve) => window.setTimeout(resolve, 1000));
+      try {
+        await api.getStatus();
+        setRestartingBanner(null);
+        await fetchAll();
+        return;
+      } catch {
+        // Backend is still restarting
+      }
+    }
+
+    setRestartingBanner('Application stopped. Start or refresh once it is back online.');
+  }, [fetchAll, navigate]);
 
   const pageTitle = ROUTE_TITLES[location.pathname] ?? 'Mendako';
 
@@ -140,9 +174,15 @@ export default function App() {
           </button>
         </header>
 
+        {restartingBanner && (
+          <div className="border-b border-amber-700/50 bg-amber-950/40 px-4 py-2 text-xs text-amber-200">
+            {restartingBanner}
+          </div>
+        )}
+
         <Routes>
           <Route path="/" element={<Navigate to="/main" replace />} />
-          <Route path="/main" element={<MainPage status={status} />} />
+          <Route path="/main" element={<MainPage status={status} clockOffsetMs={statusClockOffsetMs} />} />
           <Route
             path="/dnspipeline"
             element={
@@ -170,6 +210,7 @@ export default function App() {
                 onChangeVisual={handleSettingsChange}
                 serverSettings={serverSettings}
                 onServerSettingsChanged={fetchAll}
+                onResetDatabase={handleResetDatabase}
               />
             }
           />

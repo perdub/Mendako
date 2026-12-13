@@ -3,6 +3,7 @@ import type { ServiceStatus, StatusAddress, StatusInterface } from '../api/clien
 
 interface MainPageProps {
   status: ServiceStatus | null;
+  clockOffsetMs: number;
 }
 
 function formatUptime(totalSeconds: number): string {
@@ -96,7 +97,7 @@ function PrimaryInterfaceRow({ iface }: { iface: StatusInterface }) {
   );
 }
 
-export function MainPage({ status }: MainPageProps) {
+export function MainPage({ status, clockOffsetMs }: MainPageProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -112,10 +113,10 @@ export function MainPage({ status }: MainPageProps) {
     }
     const startedMs = Date.parse(status.startedAtUtc);
     if (!Number.isNaN(startedMs)) {
-      return Math.max(status.uptimeSeconds, Math.floor((nowMs - startedMs) / 1000));
+      return Math.max(0, Math.floor((nowMs + clockOffsetMs - startedMs) / 1000));
     }
     return status.uptimeSeconds;
-  }, [status, nowMs]);
+  }, [status, nowMs, clockOffsetMs]);
 
   const primaryInterfaces = useMemo(() => {
     const list = status?.interfaces ?? [];
@@ -148,7 +149,7 @@ export function MainPage({ status }: MainPageProps) {
                 </p>
               </div>
 
-              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="border border-neutral-800 bg-[#181818] px-4 py-3">
                   <div className="text-[11px] text-neutral-500">Uptime</div>
                   <div className="mt-1 font-mono text-base font-medium text-neutral-100">
@@ -168,13 +169,6 @@ export function MainPage({ status }: MainPageProps) {
                     >
                       {shortCommit}
                     </span>
-                  </div>
-                </div>
-
-                <div className="border border-neutral-800 bg-[#181818] px-4 py-3">
-                  <div className="text-[11px] text-neutral-500">Listeners</div>
-                  <div className="mt-1.5 font-mono text-xs text-neutral-200">
-                    {status.transports.join(' · ')}
                   </div>
                 </div>
               </div>

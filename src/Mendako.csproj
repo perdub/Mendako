@@ -22,6 +22,7 @@
 
 	<ItemGroup>
 		<PackageReference Include="Basic.Reference.Assemblies.Net110" Version="*" />
+		<PackageReference Include="Certes" Version="4.1.0" />
 		<PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.9.0" />
 		<PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.*">
 			<PrivateAssets>all</PrivateAssets>

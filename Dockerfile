@@ -24,16 +24,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=cert-gen /https/aspnetapp.pfx /https/aspnetapp.pfx
 
-ENV ASPNETCORE_URLS="https://+:8081;http://+:8080"
-ENV ASPNETCORE_HTTP_PORTS=8080
-ENV ASPNETCORE_HTTPS_PORT=8081
+ENV ASPNETCORE_URLS="https://+:443;http://+:80"
+ENV ASPNETCORE_HTTP_PORTS=80
+ENV ASPNETCORE_HTTPS_PORT=443
 ENV ASPNETCORE_Kestrel__Certificates__Default__Path=/https/aspnetapp.pfx
 ENV ASPNETCORE_Kestrel__Certificates__Default__Password=mendako
 
 EXPOSE 53/udp
 EXPOSE 53/tcp
-EXPOSE 8080/tcp
-EXPOSE 8081/tcp
+EXPOSE 80/tcp
+EXPOSE 443/tcp
 EXPOSE 8443/tcp
 EXPOSE 8443/udp
 

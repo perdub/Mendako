@@ -131,6 +131,38 @@ export interface LogsResponse {
   entries: LogEntry[];
 }
 
+export interface AcmeSettings {
+  enabled: boolean;
+  environment: 'production' | 'staging' | string;
+  challengeType: 'http-01' | 'dns-01' | string;
+  email: string | null;
+  targetMode: 'auto' | 'manual' | string;
+  manualIdentifiers: string[];
+}
+
+export interface CertificateStatus {
+  source: 'acme' | 'self-signed' | string;
+  subject: string;
+  subjectAlternativeNames: string[];
+  algorithm: string;
+  thumbprint: string;
+  notBeforeUtc: string;
+  notAfterUtc: string;
+  detectedPublicIps: string[];
+  acme: AcmeSettings;
+  lastAcmeAttemptUtc: string | null;
+  lastAcmeError: string | null;
+}
+
+export interface UpdateAcmeSettingsRequest {
+  enabled: boolean;
+  environment: string;
+  challengeType: string;
+  email: string | null;
+  targetMode: string;
+  manualIdentifiers: string[];
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
   if (!response.ok) {
@@ -199,4 +231,25 @@ export const api = {
     });
     return (await response.json()) as CompileResult;
   },
+  getCertificateStatus: () => requestJson<CertificateStatus>('/api/certificates/status'),
+  saveAcmeConfig: (payload: UpdateAcmeSettingsRequest) =>
+    requestJson<CertificateStatus>('/api/certificates/acme/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  issueAcmeCertificate: (payload?: UpdateAcmeSettingsRequest) =>
+    requestJson<CertificateStatus>('/api/certificates/acme/issue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload ?? null),
+    }),
+  useSelfSignedCertificate: () =>
+    requestJson<CertificateStatus>('/api/certificates/self-signed', {
+      method: 'POST',
+    }),
+  resetDatabase: () =>
+    requestJson<{ reset: boolean; restarting: boolean }>('/api/system/reset', {
+      method: 'POST',
+    }),
 };

@@ -30,14 +30,15 @@ builder.Services.AddDbContext<AppContext>();
 
 builder.Services.AddHostedServiceAsSingletone<CertificateService>();
 builder.Services.AddHostedServiceAsSingletone<NetworkInterfaceMonitorService>();
+builder.Services.AddSingleton<AcmeService>();
 builder.Services.AddHostedServiceAsSingletone<DnsListenService>();
 
 var httpsPort = builder.Configuration.GetValue<int?>("WebServer:HttpsPort")
     ?? builder.Configuration.GetValue<int?>("ASPNETCORE_HTTPS_PORT")
-    ?? 8081;
+    ?? 443;
 var httpPort = builder.Configuration.GetValue<int?>("WebServer:HttpPort")
     ?? builder.Configuration.GetValue<int?>("ASPNETCORE_HTTP_PORT")
-    ?? 8080;
+    ?? 80;
 
 builder.Services.AddHttpsRedirection(options =>
 {
@@ -59,18 +60,21 @@ builder.WebHost.ConfigureKestrel((_, serverOptions) =>
 
 var app = builder.Build();
 
+app.Services.GetRequiredService<AppRuntimeInfo>();
 app.Services.GetRequiredService<ScriptManager<DnsScript>>().FindAllPlugins();
 
 await using (var scope = app.Services.CreateAsyncScope())
 {
-    var db = scope.ServiceProvider.GetService<AppContext>();
+    var db = scope.ServiceProvider.GetRequiredService<AppContext>();
     await db.Database.MigrateAsync().ConfigureAwait(false);
 }
 
 await app.Services.GetRequiredService<CertificateService>().LoadOrCreateCertificateAsync().ConfigureAwait(false);
 await app.Services.GetRequiredService<GraphManager<DnsScript>>().LoadFromDb().ConfigureAwait(false);
 
-app.UseHttpsRedirection();
+app.UseWhen(
+    context => !context.Request.Path.StartsWithSegments("/.well-known/acme-challenge", StringComparison.OrdinalIgnoreCase),
+    branch => branch.UseHttpsRedirection());
 app.UseRouting();
 
 app.UseDefaultFiles();

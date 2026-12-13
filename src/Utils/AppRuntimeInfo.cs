@@ -4,7 +4,9 @@ namespace Mendako.Utils
 {
     public sealed class AppRuntimeInfo(IConfiguration configuration)
     {
-        public DateTime StartedAtUtc { get; } = DateTime.UtcNow;
+        private static readonly DateTime ProcessStartedAtUtc = DateTime.UtcNow;
+
+        public DateTime StartedAtUtc => ProcessStartedAtUtc;
 
         public (string Version, string? Commit) GetVersionInfo()
         {
