@@ -30,6 +30,7 @@ export interface PipelineNode {
   graphObject: GraphObjectData;
   properties: NodeProperty[];
   links: NodeLink[];
+  isMissing?: boolean;
 }
 
 export interface PipelineGraphDetails {
@@ -65,6 +66,48 @@ export interface CompileResult {
   success: boolean;
   compiledTypes?: string[];
   error?: string;
+}
+
+export interface ScriptVersionDto {
+  id: string;
+  versionNumber: number;
+  contentHash: string;
+  note?: string | null;
+  createdAtUtc: string;
+  sourceCode: string;
+}
+
+export interface ScriptSourceSummary {
+  id: string;
+  scriptName: string;
+  description: string;
+  enabled: boolean;
+  activeVersionId?: string | null;
+  activeVersionNumber?: number | null;
+  lastCompileError?: string | null;
+  updatedAtUtc: string;
+  hasDraftChanges: boolean;
+}
+
+export interface ScriptSourceDetails {
+  id: string;
+  scriptName: string;
+  description: string;
+  enabled: boolean;
+  draftCode: string;
+  activeVersionId?: string | null;
+  activeVersionNumber?: number | null;
+  lastCompileError?: string | null;
+  updatedAtUtc: string;
+  versions: ScriptVersionDto[];
+}
+
+export interface PublishScriptResponse {
+  success: boolean;
+  version?: ScriptVersionDto | null;
+  compiledTypes?: string[];
+  fromCache?: boolean;
+  error?: string | null;
 }
 
 export interface DbTable {
@@ -249,6 +292,66 @@ export const api = {
     }),
   getScripts: () => requestJson<string[]>('/api/scripts'),
   getScriptCatalog: () => requestJson<ScriptDescriptor[]>('/api/scripts/catalog'),
+  getScriptSources: () => requestJson<ScriptSourceSummary[]>('/api/scripts/sources'),
+  getScriptSource: (id: string) =>
+    requestJson<ScriptSourceDetails>(`/api/scripts/sources/${encodeURIComponent(id)}`),
+  createScriptSource: (payload: { scriptName: string; description?: string; sourceCode?: string }) =>
+    requestJson<ScriptSourceDetails>('/api/scripts/sources', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateScriptDraft: (
+    id: string,
+    payload: { scriptName?: string; description?: string; draftCode?: string; enabled?: boolean },
+  ) =>
+    requestJson<ScriptSourceDetails>(`/api/scripts/sources/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  publishScript: async (
+    id: string,
+    payload: { code?: string; note?: string },
+  ): Promise<PublishScriptResponse> => {
+    const response = await fetch(`/api/scripts/sources/${encodeURIComponent(id)}/publish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (response.status === 401) {
+      window.dispatchEvent(new Event('mendako:unauthorized'));
+    }
+    return (await response.json()) as PublishScriptResponse;
+  },
+  rollbackScriptVersion: async (
+    id: string,
+    versionId: string,
+  ): Promise<PublishScriptResponse> => {
+    const response = await fetch(
+      `/api/scripts/sources/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/rollback`,
+      { method: 'POST' },
+    );
+    if (response.status === 401) {
+      window.dispatchEvent(new Event('mendako:unauthorized'));
+    }
+    return (await response.json()) as PublishScriptResponse;
+  },
+  unloadScriptSource: (id: string) =>
+    requestJson<ScriptSourceDetails>(`/api/scripts/sources/${encodeURIComponent(id)}/unload`, {
+      method: 'POST',
+    }),
+  deleteScriptSource: async (id: string): Promise<void> => {
+    const response = await fetch(`/api/scripts/sources/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (response.status === 401) {
+      window.dispatchEvent(new Event('mendako:unauthorized'));
+    }
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on DELETE script source`);
+    }
+  },
   getDebugInfo: () => requestJson<DebugInfo>('/api/debug/info'),
   getDebugDb: () => requestJson<{ tables: DbTable[] }>('/api/debug/db'),
   getServerSettings: () => requestJson<ServerSetting[]>('/api/settings'),

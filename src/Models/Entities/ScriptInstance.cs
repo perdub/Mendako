@@ -1,4 +1,5 @@
 ﻿using Mendako.Models;
+using Mendako.Scripts.Default.Dns;
 using Mendako.Scripts.Interfaces;
 using System.ComponentModel.DataAnnotations.Schema;
 
@@ -28,7 +29,9 @@ namespace Mendako.Scripts
 
         public ScriptInstance(Script script)
         {
-            FullName = script.GetType().FullName!;
+            FullName = script is MissingScriptPlaceholder missing
+                ? missing.MissingFullName
+                : script.GetType().FullName!;
             Id = script.Id;
             Script = script;
         }

@@ -5,12 +5,16 @@ import {
   useUpdateNodeInternals,
   type NodeProps,
 } from '@xyflow/react';
+import { AlertTriangle } from 'lucide-react';
 import type { PipelineNode } from '../../api/client';
 import type { NodeOrientation } from '../../settings/storage';
+import { getMissingScriptInfo } from './pipelineClipboard';
 
 export interface PipelineNodeCardData {
   node: PipelineNode;
   orientation?: NodeOrientation;
+  scriptFullName?: string;
+  missingScriptFullName?: string;
   [key: string]: unknown;
 }
 
@@ -18,9 +22,16 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
   const { node, orientation = 'horizontal' } = data as PipelineNodeCardData;
   const updateNodeInternals = useUpdateNodeInternals();
 
+  const { isMissing, missingScriptFullName } = getMissingScriptInfo(
+    data as Record<string, unknown>,
+    node,
+  );
   const shortName = node.scriptFullName.split('.').pop() ?? node.scriptFullName;
+  const missingShortName = missingScriptFullName
+    ? (missingScriptFullName.split('.').pop() ?? missingScriptFullName)
+    : null;
   const visibleName = node.graphObject.visibleName?.trim();
-  const title = visibleName || shortName;
+  const title = visibleName || missingShortName || shortName;
   const accentColor = node.graphObject.color;
   const isVertical = orientation === 'vertical';
   const hasMultiLinks = node.links.length > 1;
@@ -32,7 +43,9 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
   return (
     <div
       style={{
-        borderColor: selected ? '#ffffff' : (accentColor ?? '#3c3c3c'),
+        borderColor: selected
+          ? '#ffffff'
+          : (accentColor ?? (isMissing ? '#d97706' : '#3c3c3c')),
       }}
       className={`relative min-w-[170px] max-w-[260px] rounded-md border bg-[#181818] text-xs text-white shadow-lg transition ${
         selected ? 'ring-1 ring-white' : ''
@@ -54,9 +67,28 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
       )}
 
       <div className="px-4 py-2.5 text-center">
+        {isMissing && (
+          <div
+            title={missingScriptFullName ?? node.scriptFullName}
+            className="mb-1 inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+          >
+            <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+            Missing Script
+          </div>
+        )}
         <div className="truncate font-medium text-white">{title}</div>
         {visibleName && visibleName !== shortName && (
-          <div className="mt-0.5 truncate text-[10px] text-zinc-400">{shortName}</div>
+          <div className="mt-0.5 truncate text-[10px] text-zinc-400">
+            {missingShortName ?? shortName}
+          </div>
+        )}
+        {!visibleName && isMissing && missingScriptFullName && (
+          <div
+            title={missingScriptFullName}
+            className="mt-0.5 truncate font-mono text-[10px] text-amber-300/75"
+          >
+            {missingScriptFullName}
+          </div>
         )}
       </div>
 

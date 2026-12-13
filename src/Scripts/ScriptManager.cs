@@ -1,13 +1,18 @@
 ﻿using Mendako.Scripts.Attributes;
+using Mendako.Scripts.Default.Dns;
 using Mendako.Scripts.Interfaces;
 using Mendako.Utils;
 using System.Reflection;
+using System.Runtime.Loader;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace Mendako.Scripts
 {
-    public class ScriptManager<T>(IServiceProvider provider, ILogger<ScriptManager<T>> logger) where T : Interfaces.Script
+    public class ScriptManager<T>(
+        IServiceProvider provider,
+        ILogger<ScriptManager<T>> logger,
+        ScriptCompiler? scriptCompiler = null) where T : Interfaces.Script
     {
         private Dictionary<string, Type> _scripts = new Dictionary<string, Type>();
 
@@ -16,7 +21,7 @@ namespace Mendako.Scripts
         {
             logger.LogInformation("Init plugin finding.");
 
-            var assemblies = AppDomain.CurrentDomain.GetAssemblies();
+            var assemblies = GetDiscoveryAssemblies();
 
             var newScriptDictionary = new Dictionary<string, Type>();
 
@@ -40,6 +45,16 @@ namespace Mendako.Scripts
             Interlocked.Exchange(ref _scripts, newScriptDictionary);
 
 
+        }
+
+        private IEnumerable<Assembly> GetDiscoveryAssemblies()
+        {
+            var baseAssemblies = AppDomain.CurrentDomain.GetAssemblies()
+                .Where(a => scriptCompiler is null || AssemblyLoadContext.GetLoadContext(a)?.IsCollectible != true);
+
+            return scriptCompiler is null
+                ? baseAssemblies
+                : baseAssemblies.Concat(scriptCompiler.GetLoadedAssemblies()).Distinct();
         }
 
         public T GetScriptInstance(string fullName) {
@@ -91,6 +106,11 @@ namespace Mendako.Scripts
 
         public string SerializeScript(T instance)
         {
+            if (instance is MissingScriptPlaceholder missing)
+            {
+                return SerializeMissingPlaceholder(missing);
+            }
+
             var type = instance.GetType();
             var properties = GetScriptProperties(type);
 
@@ -108,6 +128,24 @@ namespace Mendako.Scripts
             }
 
             return serialize.ToJsonString(serializerOptions);
+        }
+
+        private static string SerializeMissingPlaceholder(MissingScriptPlaceholder missing)
+        {
+            JsonObject obj;
+            try
+            {
+                obj = string.IsNullOrWhiteSpace(missing.RawSerializedValues)
+                    ? new JsonObject()
+                    : (JsonNode.Parse(missing.RawSerializedValues) as JsonObject ?? new JsonObject());
+            }
+            catch (JsonException)
+            {
+                obj = new JsonObject();
+            }
+
+            obj["Next"] = JsonSerializer.SerializeToNode(missing.Next?.Id, typeof(Guid?), serializerOptions);
+            return obj.ToJsonString(serializerOptions);
         }
 
         /// <summary>
@@ -182,7 +220,9 @@ namespace Mendako.Scripts
                 {
                     instance.PipelineGraphId = pipelineGraphId;
                 }
-                instance.FullName = script.GetType().FullName!;
+                instance.FullName = script is MissingScriptPlaceholder missing
+                    ? missing.MissingFullName
+                    : script.GetType().FullName!;
                 instance.IsEnter = ReferenceEquals(script, enter);
                 instance.Script = script;
                 instance.SerializedValues = SerializeScript(script);
@@ -219,13 +259,12 @@ namespace Mendako.Scripts
                     continue;
                 }
 
-                if (!HasScript(instance.FullName))
+                var script = TryCreateScriptForInstance(instance);
+                if (script is null)
                 {
-                    logger.LogDebug("Skipping script instance {ScriptId} with unregistered type {FullName}.", instance.Id, instance.FullName);
                     continue;
                 }
 
-                var script = DeserializeScript(instance.FullName, instance.SerializedValues);
                 script.Id = instance.Id;
                 instance.Script = script;
 
@@ -249,6 +288,34 @@ namespace Mendako.Scripts
             return new ScriptGraph<T>(enter, instanceList);
         }
 
+        private T? TryCreateScriptForInstance(ScriptInstance instance)
+        {
+            if (HasScript(instance.FullName))
+            {
+                return DeserializeScript(instance.FullName, instance.SerializedValues);
+            }
+
+            if (IsOtherScriptDomain(instance.FullName))
+            {
+                logger.LogDebug("Skipping script instance {ScriptId} with non-matching domain type {FullName}.", instance.Id, instance.FullName);
+                return null;
+            }
+
+            if (typeof(T).IsAssignableFrom(typeof(DnsScript)))
+            {
+                logger.LogWarning("Creating placeholder node for missing script {FullName} ({ScriptId}).", instance.FullName, instance.Id);
+                return (T)(Script)new MissingScriptPlaceholder
+                {
+                    Id = instance.Id,
+                    MissingFullName = instance.FullName,
+                    RawSerializedValues = instance.SerializedValues,
+                };
+            }
+
+            logger.LogDebug("Skipping script instance {ScriptId} with unregistered type {FullName}.", instance.Id, instance.FullName);
+            return null;
+        }
+
         internal static IEnumerable<PropertyInfo> GetScriptProperties(Type type)
         {
             return type
@@ -259,6 +326,27 @@ namespace Mendako.Scripts
         internal static bool IsScriptLinkProperty(PropertyInfo property)
         {
             return typeof(Script).IsAssignableFrom(property.PropertyType);
+        }
+
+        private bool IsOtherScriptDomain(string fullName)
+        {
+            if (string.IsNullOrWhiteSpace(fullName))
+            {
+                return false;
+            }
+
+            foreach (var assembly in GetDiscoveryAssemblies())
+            {
+                var candidate = assembly.GetType(fullName, throwOnError: false, ignoreCase: false);
+                if (candidate is not null
+                    && typeof(Script).IsAssignableFrom(candidate)
+                    && !typeof(T).IsAssignableFrom(candidate))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static void ResolveLinks(ScriptInstance instance, T script, Dictionary<Guid, T> nodesById)

@@ -1,7 +1,9 @@
 ﻿using Mendako.Models;
 using Mendako.Scripts;
+using Mendako.Scripts.Source;
 using Mendako.Utils;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace Mendako
 {
@@ -22,6 +24,12 @@ namespace Mendako
         public DbSet<ScriptInstance> ScriptInstances { get; set; }
 
         public DbSet<TlsCertificate> Certificates { get; set; }
+
+        public DbSet<ScriptSource> ScriptSources { get; set; }
+
+        public DbSet<LocalScriptSource> LocalScriptSources { get; set; }
+
+        public DbSet<ScriptVersion> ScriptVersions { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -47,10 +55,32 @@ namespace Mendako
                             value => value.HasValue ? new NodeColor((uint)value.Value) : null);
                 });
             });
+
+            modelBuilder.Entity<ScriptSource>(entity =>
+            {
+                entity.HasIndex(source => source.ScriptName).IsUnique();
+
+                entity.HasMany(source => source.Versions)
+                    .WithOne(version => version.ScriptSource)
+                    .HasForeignKey(version => version.ScriptSourceId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<ScriptVersion>(entity =>
+            {
+                entity.HasIndex(version => new { version.ScriptSourceId, version.VersionNumber }).IsUnique();
+            });
         }
 
         protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
         {
+            optionsBuilder.ConfigureWarnings(warnings => warnings.Log(
+                (RelationalEventId.CommandCreating, LogLevel.Debug),
+                (RelationalEventId.CommandCreated, LogLevel.Debug),
+                (RelationalEventId.CommandInitialized, LogLevel.Debug),
+                (RelationalEventId.CommandExecuting, LogLevel.Debug),
+                (RelationalEventId.CommandExecuted, LogLevel.Debug)));
+
             if (!optionsBuilder.IsConfigured)
             {
                 Directory.CreateDirectory(AppPaths.DataDirectory);

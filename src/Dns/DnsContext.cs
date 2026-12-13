@@ -11,6 +11,11 @@ namespace Mendako.Dns
         public TransportProtocol TransportProtocol { get; private set; }
         public IPEndPoint RemoteEndpoint { get; private set; }
 
+        /// <summary>
+        /// Assumed if RFC 9619 is correct, we can use this.
+        /// </summary>
+        public string Domain => Request?.Questions.FirstOrDefault()?.Name.ToString().TrimEnd('.') ?? string.Empty;
+
 
         public DnsContext()
         {

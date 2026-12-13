@@ -27,6 +27,7 @@ builder.Configuration.AddCommandLine(args);
 builder.Services.AddSingleton<AppRuntimeInfo>();
 builder.Services.AddControllers();
 builder.Services.AddSingleton<ScriptCompiler>();
+builder.Services.AddSingleton<ScriptLanguageService>();
 builder.Services.AddSingleton<ScriptManager<DnsScript>>();
 builder.Services.AddSingleton<GraphManager<DnsScript>>();
 builder.Services.AddScoped<SettingsRepository>();
@@ -81,7 +82,6 @@ builder.WebHost.ConfigureKestrel((_, serverOptions) =>
 var app = builder.Build();
 
 app.Services.GetRequiredService<AppRuntimeInfo>();
-app.Services.GetRequiredService<ScriptManager<DnsScript>>().FindAllPlugins();
 
 await using (var scope = app.Services.CreateAsyncScope())
 {
@@ -89,6 +89,8 @@ await using (var scope = app.Services.CreateAsyncScope())
     await db.Database.MigrateAsync().ConfigureAwait(false);
 }
 
+await app.Services.GetRequiredService<ScriptCompiler>().LoadAllFromDbAsync(app.Services).ConfigureAwait(false);
+app.Services.GetRequiredService<ScriptManager<DnsScript>>().FindAllPlugins();
 await app.Services.GetRequiredService<AuthService>().InitializeAsync().ConfigureAwait(false);
 await app.Services.GetRequiredService<CertificateService>().LoadOrCreateCertificateAsync().ConfigureAwait(false);
 await app.Services.GetRequiredService<GraphManager<DnsScript>>().LoadFromDb().ConfigureAwait(false);
@@ -97,6 +99,7 @@ app.UseWhen(
     context => !context.Request.Path.StartsWithSegments("/.well-known/acme-challenge", StringComparison.OrdinalIgnoreCase),
     branch => branch.UseHttpsRedirection());
 app.UseRouting();
+app.UseWebSockets();
 
 app.UseMiddleware<ApiAuthMiddleware>();
 
@@ -104,6 +107,7 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 
 app.MapControllers();
+app.MapScriptLanguageWebSocket();
 app.MapDoH();
 app.MapFallbackToFile("index.html");
 

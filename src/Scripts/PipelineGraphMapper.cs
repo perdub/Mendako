@@ -50,7 +50,10 @@ namespace Mendako.Scripts
 
             var result = new List<ScriptDescriptorDto>();
 
-            foreach (var fullName in scriptManager.GetScripts().OrderBy(s => s, StringComparer.Ordinal))
+            var missingTypeName = typeof(MissingScriptPlaceholder).FullName;
+            foreach (var fullName in scriptManager.GetScripts()
+                .Where(s => !string.Equals(s, missingTypeName, StringComparison.Ordinal))
+                .OrderBy(s => s, StringComparer.Ordinal))
             {
                 using var instance = scriptManager.GetScriptInstance(fullName);
                 var (properties, links) = ExtractNodeMembers(instance);
@@ -98,15 +101,23 @@ namespace Mendako.Scripts
                     throw new ArgumentException($"Duplicate node ID '{nodeDto.Id}'.");
                 }
 
-                if (!scriptManager.HasScript(nodeDto.ScriptFullName))
+                DnsScript script;
+                if (scriptManager.HasScript(nodeDto.ScriptFullName)
+                    && !string.Equals(nodeDto.ScriptFullName, typeof(MissingScriptPlaceholder).FullName, StringComparison.Ordinal))
                 {
-                    throw new ArgumentException($"Unknown script type '{nodeDto.ScriptFullName}'.");
+                    script = scriptManager.GetScriptInstance(nodeDto.ScriptFullName);
+                    script.Id = nodeDto.Id;
+                    ApplyScalarProperties(script, nodeDto.Properties);
                 }
-
-                var script = scriptManager.GetScriptInstance(nodeDto.ScriptFullName);
-                script.Id = nodeDto.Id;
-
-                ApplyScalarProperties(script, nodeDto.Properties);
+                else
+                {
+                    script = new MissingScriptPlaceholder
+                    {
+                        Id = nodeDto.Id,
+                        MissingFullName = nodeDto.ScriptFullName,
+                        RawSerializedValues = BuildMissingRawJson(nodeDto),
+                    };
+                }
 
                 if (script is DnsEnter dnsEnter)
                 {
@@ -151,7 +162,10 @@ namespace Mendako.Scripts
 
         private static PipelineNodeDto ToNodeDto(ScriptInstance instance, DnsScript node, bool isEnter)
         {
-            var (properties, links) = ExtractNodeMembers(node);
+            var isMissing = node is MissingScriptPlaceholder;
+            var (properties, links) = node is MissingScriptPlaceholder missing
+                ? ExtractMissingMembers(missing)
+                : ExtractNodeMembers(node);
 
             var graphObjectDto = new GraphObjectDto(
                 VisibleName: instance.graphObject.VisibleName,
@@ -161,11 +175,84 @@ namespace Mendako.Scripts
 
             return new PipelineNodeDto(
                 Id: node.Id,
-                ScriptFullName: node.ScriptName(),
+                ScriptFullName: node is MissingScriptPlaceholder m ? m.MissingFullName : node.ScriptName(),
                 IsEnter: isEnter,
                 GraphObject: graphObjectDto,
                 Properties: properties,
-                Links: links);
+                Links: links,
+                IsMissing: isMissing);
+        }
+
+        private static (IReadOnlyList<PipelineNodePropertyDto> Properties, IReadOnlyList<PipelineNodeLinkDto> Links)
+            ExtractMissingMembers(MissingScriptPlaceholder missing)
+        {
+            var properties = new List<PipelineNodePropertyDto>();
+            var links = new List<PipelineNodeLinkDto>
+            {
+                new("Next", "Next", missing.Next?.Id),
+            };
+
+            if (!string.IsNullOrWhiteSpace(missing.RawSerializedValues))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(missing.RawSerializedValues);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var prop in doc.RootElement.EnumerateObject())
+                        {
+                            if (string.Equals(prop.Name, "Next", StringComparison.OrdinalIgnoreCase))
+                            {
+                                continue;
+                            }
+
+                            var kind = prop.Value.ValueKind switch
+                            {
+                                JsonValueKind.True or JsonValueKind.False => "boolean",
+                                JsonValueKind.Number => "number",
+                                JsonValueKind.Array => "array",
+                                _ => "string",
+                            };
+                            properties.Add(new PipelineNodePropertyDto(
+                                Key: prop.Name,
+                                Label: prop.Name,
+                                Description: "Preserved value while script is unavailable",
+                                ReadOnly: true,
+                                Kind: kind,
+                                ElementKind: string.Equals(kind, "array", StringComparison.Ordinal) ? "string" : null,
+                                Value: prop.Value.Clone()));
+                        }
+                    }
+                }
+                catch (JsonException)
+                {
+                    // Ignore malformed preserved JSON
+                }
+            }
+
+            return (properties, links);
+        }
+
+        private static string BuildMissingRawJson(SavePipelineNodeDto nodeDto)
+        {
+            var payload = new Dictionary<string, object?>(StringComparer.Ordinal);
+            if (nodeDto.Properties is not null)
+            {
+                foreach (var (key, value) in nodeDto.Properties)
+                {
+                    payload[key] = value;
+                }
+            }
+
+            if (nodeDto.Links is not null)
+            {
+                foreach (var (key, targetId) in nodeDto.Links)
+                {
+                    payload[key] = targetId;
+                }
+            }
+
+            return JsonSerializer.Serialize(payload, JsonOptions);
         }
 
         private static (IReadOnlyList<PipelineNodePropertyDto> Properties, IReadOnlyList<PipelineNodeLinkDto> Links)

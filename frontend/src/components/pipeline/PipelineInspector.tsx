@@ -1,7 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronRight,
+  ClipboardPaste,
+  Copy,
   Minus,
   Plus,
   Trash2,
@@ -10,6 +13,7 @@ import {
 import type { NodeProperty, PipelineNode } from '../../api/client';
 import type { NodeOrientation } from '../../settings/storage';
 import { ColorWheelPicker } from './ColorWheelPicker';
+import { getMissingScriptInfo } from './pipelineClipboard';
 
 interface ArrayPropertyEditorProps {
   prop: NodeProperty;
@@ -138,22 +142,62 @@ function ArrayPropertyEditor({ prop, onChange }: ArrayPropertyEditorProps) {
 interface PipelineInspectorProps {
   node: PipelineNode;
   orientation: NodeOrientation;
+  missingScriptFullName?: string;
+  hasCopiedConfig: boolean;
   onChangeOrientation: (orientation: NodeOrientation) => void;
   onClose: () => void;
   onUpdateNode: (updated: PipelineNode) => void;
   onDeleteNode: (nodeId: string) => void;
+  onCopyConfig: (node: PipelineNode, orientation: NodeOrientation) => Promise<void>;
+  onPasteConfig: (node: PipelineNode) => Promise<{ ok: boolean; message: string }>;
 }
 
 export function PipelineInspector({
   node,
   orientation,
+  missingScriptFullName: missingScriptProp,
+  hasCopiedConfig,
   onChangeOrientation,
   onClose,
   onUpdateNode,
   onDeleteNode,
+  onCopyConfig,
+  onPasteConfig,
 }: PipelineInspectorProps) {
+  const { isMissing, missingScriptFullName } = getMissingScriptInfo(
+    missingScriptProp ? { missingScriptFullName: missingScriptProp } : undefined,
+    node,
+  );
   const shortName = node.scriptFullName.split('.').pop() ?? node.scriptFullName;
   const [colorExpanded, setColorExpanded] = useState(Boolean(node.graphObject.color));
+  const [configFeedback, setConfigFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setColorExpanded(Boolean(node.graphObject.color));
+    setConfigFeedback(null);
+  }, [node.id]);
+
+  useEffect(() => {
+    if (!configFeedback) return;
+    const timer = window.setTimeout(() => setConfigFeedback(null), 2200);
+    return () => window.clearTimeout(timer);
+  }, [configFeedback]);
+
+  const handleCopyConfigClick = async () => {
+    await onCopyConfig(node, orientation);
+    setConfigFeedback({ ok: true, text: 'Config copied' });
+  };
+
+  const handlePasteConfigClick = async () => {
+    const result = await onPasteConfig(node);
+    setConfigFeedback({ ok: result.ok, text: result.message });
+    if (result.ok) {
+      setColorExpanded(true);
+    }
+  };
 
   const updateGraphObject = (patch: Partial<PipelineNode['graphObject']>) => {
     onUpdateNode({
@@ -193,7 +237,62 @@ export function PipelineInspector({
         </button>
       </div>
 
+      <div className="flex items-center gap-1.5 border-b border-[#2b2b2b] bg-[#1a1a1a] px-3 py-2">
+        <button
+          type="button"
+          onClick={() => void handleCopyConfigClick()}
+          title="Copy node config (color, layout, name, properties)"
+          className="inline-flex items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:border-white hover:text-white"
+        >
+          <Copy className="h-3 w-3" />
+          Copy Config
+        </button>
+        <button
+          type="button"
+          onClick={() => void handlePasteConfigClick()}
+          title={
+            hasCopiedConfig
+              ? 'Paste copied node config onto this node'
+              : 'Paste node config from clipboard or saved config'
+          }
+          className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition ${
+            hasCopiedConfig
+              ? 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-200 hover:border-[var(--accent)] hover:text-white'
+              : 'border-[#2b2b2b] bg-[#181818] text-zinc-500 hover:border-[#3c3c3c] hover:text-zinc-300'
+          }`}
+        >
+          <ClipboardPaste className="h-3 w-3" />
+          Paste Config
+        </button>
+        {configFeedback && (
+          <span
+            className={`ml-auto truncate font-mono text-[10px] ${
+              configFeedback.ok ? 'text-[var(--accent)]' : 'text-zinc-400'
+            }`}
+          >
+            {configFeedback.text}
+          </span>
+        )}
+      </div>
+
       <div className="flex-1 space-y-4 overflow-y-auto p-3">
+        {isMissing && (
+          <div className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200">
+            <div className="flex items-center gap-1.5 font-medium text-amber-300">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              Missing Script Placeholder
+            </div>
+            {missingScriptFullName && (
+              <div className="mt-1 break-all font-mono text-[10px] text-amber-200/80">
+                {missingScriptFullName}
+              </div>
+            )}
+            <div className="mt-1 text-[10px] text-zinc-400">
+              Original script was not found. Node data and connections are preserved read-only.
+            </div>
+          </div>
+        )}
+
         <div>
           <label className="block text-[11px] font-medium text-zinc-300">
             Visible Name
@@ -272,11 +371,13 @@ export function PipelineInspector({
           ) : (
             <div className="space-y-3">
               {node.properties.map((prop) => {
+                const effectiveReadOnly = prop.readOnly || isMissing;
+
                 if (prop.kind === 'array') {
                   return (
                     <ArrayPropertyEditor
                       key={prop.key}
-                      prop={prop}
+                      prop={effectiveReadOnly ? { ...prop, readOnly: true } : prop}
                       onChange={(nextArr) => updatePropertyValue(prop.key, nextArr)}
                     />
                   );
@@ -301,7 +402,7 @@ export function PipelineInspector({
                       </div>
                       <button
                         type="button"
-                        disabled={prop.readOnly}
+                        disabled={effectiveReadOnly}
                         onClick={() => updatePropertyValue(prop.key, !boolVal)}
                         className={`shrink-0 rounded border px-2.5 py-1 text-xs font-medium transition ${
                           boolVal
@@ -327,7 +428,7 @@ export function PipelineInspector({
                     )}
                     <input
                       type={prop.kind === 'number' ? 'number' : 'text'}
-                      disabled={prop.readOnly}
+                      disabled={effectiveReadOnly}
                       value={
                         prop.value === null || prop.value === undefined
                           ? ''

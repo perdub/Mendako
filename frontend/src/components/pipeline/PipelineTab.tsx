@@ -6,6 +6,7 @@ import {
   Panel,
   ReactFlow,
   ReactFlowProvider,
+  SelectionMode,
   useEdgesState,
   useNodesState,
   useReactFlow,
@@ -16,7 +17,17 @@ import {
   type OnConnectStartParams,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Check, ChevronRight, Plus, RotateCcw, Search } from 'lucide-react';
+import {
+  Check,
+  ChevronRight,
+  ClipboardCopy,
+  ClipboardPaste,
+  Copy,
+  Plus,
+  RotateCcw,
+  Search,
+  Trash2,
+} from 'lucide-react';
 import {
   api,
   type PipelineGraphDetails,
@@ -35,20 +46,46 @@ import {
 import { PipelineEdge } from './PipelineEdge';
 import { PipelineInspector } from './PipelineInspector';
 import { PipelineNodeCard } from './PipelineNodeCard';
+import {
+  applyCopiedNodeConfig,
+  buildCopiedGraphNodes,
+  buildCopiedNodeConfig,
+  hasStoredGraphNodes,
+  hasStoredNodeConfig,
+  isEnterPipelineNode,
+  loadCopiedGraphNodes,
+  loadCopiedNodeConfig,
+  materializePastedGraph,
+  saveCopiedGraphNodes,
+  saveCopiedNodeConfig,
+} from './pipelineClipboard';
 
 interface PendingConnection {
   source: string;
   sourceHandle: string;
 }
 
-interface ContextMenuState {
-  clientX: number;
-  clientY: number;
-  flowX: number;
-  flowY: number;
-  directAddSubmenu: boolean;
-  pendingConnection?: PendingConnection;
-}
+type ContextMenuState =
+  | {
+      kind: 'pane';
+      clientX: number;
+      clientY: number;
+      flowX: number;
+      flowY: number;
+      directAddSubmenu: boolean;
+      pendingConnection?: PendingConnection;
+    }
+  | {
+      kind: 'node';
+      clientX: number;
+      clientY: number;
+      nodeId: string;
+    }
+  | {
+      kind: 'selection';
+      clientX: number;
+      clientY: number;
+    };
 
 const NODE_TYPES = {
   pipelineNode: PipelineNodeCard,
@@ -81,6 +118,14 @@ function getPointerClientPosition(event: MouseEvent | TouchEvent): { x: number; 
   return { x: mouse.clientX, y: mouse.clientY };
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName.toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+  if (target.isContentEditable) return true;
+  return Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
+}
+
 interface PipelineCanvasProps {
   graph: PipelineGraphDetails | null;
   catalog: ScriptDescriptor[];
@@ -94,16 +139,28 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<Node>([]);
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<Edge>([]);
 
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [applying, setApplying] = useState(false);
   const [applyStatus, setApplyStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [clipboardStatus, setClipboardStatus] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+  const [hasCopiedConfig, setHasCopiedConfig] = useState(() => hasStoredNodeConfig());
+  const [hasCopiedNodes, setHasCopiedNodes] = useState(() => hasStoredGraphNodes());
 
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [submenuOpen, setSubmenuOpen] = useState(false);
   const [search, setSearch] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
   const connectStartRef = useRef<OnConnectStartParams | null>(null);
+  const lastPasteRef = useRef<{ signature: string; count: number } | null>(null);
+
+  useEffect(() => {
+    if (!clipboardStatus) return;
+    const timer = window.setTimeout(() => setClipboardStatus(null), 2400);
+    return () => window.clearTimeout(timer);
+  }, [clipboardStatus]);
 
   const handleDeleteEdgeById = useCallback(
     (edgeId: string) => {
@@ -129,6 +186,8 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           cloned.graphObject.x === 0 && cloned.graphObject.y === 0 && index > 0
             ? { x: 80 + index * 320, y: 140 }
             : { x: cloned.graphObject.x, y: cloned.graphObject.y };
+        const rawMissing = (cloned as unknown as Record<string, unknown>)
+          .missingScriptFullName;
 
         return {
           id: cloned.id,
@@ -138,6 +197,9 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           data: {
             node: cloned,
             orientation: savedOrientations[cloned.id] ?? 'horizontal',
+            ...(typeof rawMissing === 'string' && rawMissing.trim()
+              ? { missingScriptFullName: rawMissing.trim() }
+              : {}),
           },
         };
       });
@@ -216,31 +278,59 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
   ]);
 
   useEffect(() => {
-    if (menu && (menu.directAddSubmenu || submenuOpen)) {
+    if (menu?.kind === 'pane' && (menu.directAddSubmenu || submenuOpen)) {
       setTimeout(() => searchInputRef.current?.focus(), 0);
     }
   }, [menu, submenuOpen]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMenu(null);
-        setSubmenuOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  const selectedRfNodes = useMemo(
+    () => rfNodes.filter((n) => Boolean(n.selected)),
+    [rfNodes],
+  );
+
+  const selectedCopyableNodes = useMemo(
+    () =>
+      selectedRfNodes.filter((n) => {
+        const pNode = n.data?.node as PipelineNode | undefined;
+        return Boolean(pNode && !isEnterPipelineNode(pNode));
+      }),
+    [selectedRfNodes],
+  );
 
   const selectedNodeInfo = useMemo(() => {
-    if (!selectedNodeId) return null;
-    const rfNode = rfNodes.find((n) => n.id === selectedNodeId);
+    if (selectedRfNodes.length !== 1) return null;
+    const rfNode = selectedRfNodes[0];
     const node = rfNode?.data?.node as PipelineNode | undefined;
     if (!node) return null;
     const orientation =
       (rfNode?.data?.orientation as NodeOrientation | undefined) ?? 'horizontal';
-    return { node, orientation };
-  }, [rfNodes, selectedNodeId]);
+    const missingScriptFullName =
+      typeof rfNode.data?.missingScriptFullName === 'string'
+        ? rfNode.data.missingScriptFullName
+        : undefined;
+    return { node, orientation, missingScriptFullName };
+  }, [selectedRfNodes]);
+
+  const clearSelection = useCallback(() => {
+    setRfNodes((nds) => nds.map((n) => (n.selected ? { ...n, selected: false } : n)));
+  }, [setRfNodes]);
+
+  const selectOnlyNode = useCallback(
+    (nodeId: string) => {
+      setRfNodes((nds) =>
+        nds.map((n) =>
+          n.id === nodeId
+            ? n.selected
+              ? n
+              : { ...n, selected: true }
+            : n.selected
+              ? { ...n, selected: false }
+              : n,
+        ),
+      );
+    },
+    [setRfNodes],
+  );
 
   const handleChangeNodeOrientation = useCallback(
     (nodeId: string, orientation: NodeOrientation) => {
@@ -286,16 +376,36 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
         }),
       );
       setRfEdges((eds) => eds.filter((e) => e.source !== nodeId && e.target !== nodeId));
-      setSelectedNodeId((prev) => (prev === nodeId ? null : prev));
       setDirty(true);
     },
     [setRfEdges, setRfNodes],
   );
 
+  const handleDeleteSelectedNodes = useCallback(() => {
+    const deletableIds = new Set(selectedCopyableNodes.map((n) => n.id));
+    if (deletableIds.size === 0) return;
+
+    setRfNodes((nds) => nds.filter((n) => !deletableIds.has(n.id)));
+    setRfEdges((eds) =>
+      eds.filter((e) => !deletableIds.has(e.source) && !deletableIds.has(e.target)),
+    );
+    setDirty(true);
+    setMenu(null);
+  }, [selectedCopyableNodes, setRfEdges, setRfNodes]);
+
   const createEdgeObject = useCallback(
-    (source: string, sourceHandle: string, target: string): Edge => {
-      const sourceRfNode = rfNodes.find((n) => n.id === source);
-      const sourcePNode = sourceRfNode?.data?.node as PipelineNode | undefined;
+    (
+      source: string,
+      sourceHandle: string,
+      target: string,
+      sourceNodeOverride?: PipelineNode,
+      targetHandle?: string | null,
+    ): Edge => {
+      const sourceRfNode = sourceNodeOverride
+        ? undefined
+        : rfNodes.find((n) => n.id === source);
+      const sourcePNode =
+        sourceNodeOverride ?? (sourceRfNode?.data?.node as PipelineNode | undefined);
       const hasMultiLinks = (sourcePNode?.links.length ?? 0) > 1;
       const matchedLink = sourcePNode?.links.find((l) => l.key === sourceHandle);
 
@@ -304,6 +414,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
         source,
         sourceHandle,
         target,
+        ...(targetHandle ? { targetHandle } : {}),
         type: 'pipeline',
         animated: settings.animatedEdges,
         markerEnd: {
@@ -328,6 +439,187 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       settings.edgeType,
     ],
   );
+
+  const handleCopyNodeConfig = useCallback(
+    async (node: PipelineNode, orientation: NodeOrientation) => {
+      const payload = buildCopiedNodeConfig(node, orientation);
+      await saveCopiedNodeConfig(payload);
+      setHasCopiedConfig(true);
+      setClipboardStatus({ ok: true, text: 'Config copied' });
+    },
+    [],
+  );
+
+  const handlePasteNodeConfig = useCallback(
+    async (node: PipelineNode): Promise<{ ok: boolean; message: string }> => {
+      const config = await loadCopiedNodeConfig();
+      if (!config) {
+        setClipboardStatus({ ok: false, text: 'No copied config' });
+        return { ok: false, message: 'No copied config' };
+      }
+
+      const { updatedNode, orientation, copiedPropCount } = applyCopiedNodeConfig(
+        node,
+        config,
+        catalog,
+      );
+      handleChangeNodeOrientation(node.id, orientation);
+      handleUpdatePipelineNode(updatedNode);
+      const message =
+        copiedPropCount > 0 ? `Config pasted (${copiedPropCount})` : 'Config pasted';
+      setClipboardStatus({ ok: true, text: message });
+      return { ok: true, message };
+    },
+    [catalog, handleChangeNodeOrientation, handleUpdatePipelineNode],
+  );
+
+  const handleCopySelection = useCallback(async () => {
+    if (selectedRfNodes.length === 0) return;
+
+    const payload = buildCopiedGraphNodes(selectedRfNodes, rfEdges);
+    if (payload.nodes.length === 0) {
+      setClipboardStatus({ ok: false, text: 'Enter node cannot be copied' });
+      return;
+    }
+
+    const signature = await saveCopiedGraphNodes(payload);
+    setHasCopiedNodes(true);
+    lastPasteRef.current = { signature, count: 0 };
+    setClipboardStatus({
+      ok: true,
+      text: `Copied ${payload.nodes.length} node${payload.nodes.length === 1 ? '' : 's'}`,
+    });
+  }, [rfEdges, selectedRfNodes]);
+
+  const handleCopyGraph = useCallback(async () => {
+    const payload = buildCopiedGraphNodes(rfNodes, rfEdges);
+    if (payload.nodes.length === 0) {
+      setClipboardStatus({ ok: false, text: 'No copyable nodes in graph' });
+      return;
+    }
+
+    const signature = await saveCopiedGraphNodes(payload);
+    setHasCopiedNodes(true);
+    lastPasteRef.current = { signature, count: 0 };
+    setClipboardStatus({
+      ok: true,
+      text: `Copied graph (${payload.nodes.length} node${payload.nodes.length === 1 ? '' : 's'})`,
+    });
+  }, [rfEdges, rfNodes]);
+
+  const handlePasteNodes = useCallback(
+    async (anchor?: { flowX: number; flowY: number }) => {
+      const loaded = await loadCopiedGraphNodes();
+      if (!loaded) {
+        setClipboardStatus({ ok: false, text: 'Nothing to paste' });
+        return;
+      }
+
+      let placement:
+        | { mode: 'offset'; offsetX: number; offsetY: number }
+        | { mode: 'anchor'; flowX: number; flowY: number };
+
+      if (anchor) {
+        placement = { mode: 'anchor', flowX: anchor.flowX, flowY: anchor.flowY };
+      } else {
+        const nextCount =
+          lastPasteRef.current?.signature === loaded.signature
+            ? lastPasteRef.current.count + 1
+            : 1;
+        lastPasteRef.current = { signature: loaded.signature, count: nextCount };
+        placement = {
+          mode: 'offset',
+          offsetX: 40 * nextCount,
+          offsetY: 40 * nextCount,
+        };
+      }
+
+      const result = materializePastedGraph(loaded.payload, catalog, placement);
+      if (result.nodes.length === 0) {
+        setClipboardStatus({ ok: false, text: 'No pasteable nodes in clipboard' });
+        return;
+      }
+
+      const nodeMap = new Map<string, PipelineNode>();
+      const newRfNodes: Node[] = result.nodes.map((item) => {
+        saveNodeOrientation(item.pipelineNode.id, item.orientation);
+        nodeMap.set(item.pipelineNode.id, item.pipelineNode);
+        return {
+          id: item.pipelineNode.id,
+          type: 'pipelineNode',
+          position: {
+            x: item.pipelineNode.graphObject.x,
+            y: item.pipelineNode.graphObject.y,
+          },
+          selected: true,
+          deletable: true,
+          data: {
+            node: item.pipelineNode,
+            orientation: item.orientation,
+            ...(item.missingScriptFullName
+              ? { missingScriptFullName: item.missingScriptFullName }
+              : {}),
+          },
+        };
+      });
+
+      const newRfEdges: Edge[] = result.edges.map((edge) =>
+        createEdgeObject(
+          edge.source,
+          edge.sourceHandle,
+          edge.target,
+          nodeMap.get(edge.source),
+          edge.targetHandle,
+        ),
+      );
+
+      setRfNodes((nds) => [
+        ...nds.map((n) => (n.selected ? { ...n, selected: false } : n)),
+        ...newRfNodes,
+      ]);
+      setRfEdges((eds) => [
+        ...eds.map((e) => (e.selected ? { ...e, selected: false } : e)),
+        ...newRfEdges,
+      ]);
+      setHasCopiedNodes(true);
+      setDirty(true);
+      setClipboardStatus({
+        ok: true,
+        text: `Pasted ${newRfNodes.length} node${newRfNodes.length === 1 ? '' : 's'}`,
+      });
+    },
+    [catalog, createEdgeObject, setRfEdges, setRfNodes],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenu(null);
+        setSubmenuOpen(false);
+        return;
+      }
+
+      if (isEditableTarget(e.target)) return;
+      const domSelection = window.getSelection()?.toString();
+      if (domSelection && domSelection.trim().length > 0) return;
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'c') {
+          if (selectedRfNodes.length > 0) {
+            e.preventDefault();
+            void handleCopySelection();
+          }
+        } else if (lower === 'v') {
+          e.preventDefault();
+          void handlePasteNodes();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleCopySelection, handlePasteNodes, selectedRfNodes.length]);
 
   const handleConnect = useCallback(
     (connection: Connection) => {
@@ -368,6 +660,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       setSearch('');
       setSubmenuOpen(true);
       setMenu({
+        kind: 'pane',
         clientX: clientPos.x,
         clientY: clientPos.y,
         flowX: flowPos.x,
@@ -392,6 +685,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       setSearch('');
       setSubmenuOpen(false);
       setMenu({
+        kind: 'pane',
         clientX: event.clientX,
         clientY: event.clientY,
         flowX: flowPos.x,
@@ -402,8 +696,53 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
     [screenToFlowPosition],
   );
 
+  const handleNodeContextMenu = useCallback(
+    (event: React.MouseEvent, node: Node) => {
+      event.preventDefault();
+      setSubmenuOpen(false);
+      if (selectedRfNodes.length > 1 && node.selected) {
+        setMenu({
+          kind: 'selection',
+          clientX: event.clientX,
+          clientY: event.clientY,
+        });
+        return;
+      }
+      selectOnlyNode(node.id);
+      setMenu({
+        kind: 'node',
+        clientX: event.clientX,
+        clientY: event.clientY,
+        nodeId: node.id,
+      });
+    },
+    [selectOnlyNode, selectedRfNodes.length],
+  );
+
+  const handleSelectionContextMenu = useCallback(
+    (event: React.MouseEvent, nodes: Node[]) => {
+      event.preventDefault();
+      setSubmenuOpen(false);
+      if (nodes.length === 1) {
+        setMenu({
+          kind: 'node',
+          clientX: event.clientX,
+          clientY: event.clientY,
+          nodeId: nodes[0].id,
+        });
+      } else if (nodes.length > 1) {
+        setMenu({
+          kind: 'selection',
+          clientX: event.clientX,
+          clientY: event.clientY,
+        });
+      }
+    },
+    [],
+  );
+
   const handleAddScriptNode = (descriptor: ScriptDescriptor) => {
-    if (!menu) return;
+    if (!menu || menu.kind !== 'pane') return;
 
     const newId = crypto.randomUUID();
     const newPipelineNode: PipelineNode = {
@@ -427,6 +766,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       id: newId,
       type: 'pipelineNode',
       position: { x: Math.round(menu.flowX), y: Math.round(menu.flowY) },
+      selected: true,
       deletable: true,
       data: {
         node: newPipelineNode,
@@ -434,7 +774,10 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       },
     };
 
-    setRfNodes((nds) => [...nds, newRfNode]);
+    setRfNodes((nds) => [
+      ...nds.map((n) => (n.selected ? { ...n, selected: false } : n)),
+      newRfNode,
+    ]);
 
     if (menu.pendingConnection) {
       const { source, sourceHandle } = menu.pendingConnection;
@@ -446,7 +789,6 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       });
     }
 
-    setSelectedNodeId(newId);
     setDirty(true);
     setMenu(null);
     setSubmenuOpen(false);
@@ -507,8 +849,8 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
 
   const handleReset = () => {
     buildFlowStateFromGraph(graph);
-    setSelectedNodeId(null);
     setApplyStatus(null);
+    setClipboardStatus(null);
     setMenu(null);
   };
 
@@ -524,6 +866,16 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
     );
   }, [catalog, search]);
 
+  const contextMenuNodeInfo = useMemo(() => {
+    if (!menu || menu.kind !== 'node') return null;
+    const rfNode = rfNodes.find((n) => n.id === menu.nodeId);
+    const node = rfNode?.data?.node as PipelineNode | undefined;
+    if (!node) return null;
+    const orientation =
+      (rfNode?.data?.orientation as NodeOrientation | undefined) ?? 'horizontal';
+    return { node, orientation };
+  }, [menu, rfNodes]);
+
   return (
     <div className="flex min-h-0 flex-1 bg-[#1e1e1e]">
       <div className="relative min-w-0 flex-1">
@@ -533,29 +885,30 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
           deleteKeyCode={['Backspace', 'Delete']}
+          panOnDrag={true}
+          selectionKeyCode="Shift"
+          multiSelectionKeyCode={['Control', 'Meta']}
+          selectionMode={SelectionMode.Partial}
           onNodesChange={onNodesChange}
           onNodeDragStop={() => setDirty(true)}
+          onSelectionDragStop={() => setDirty(true)}
           onEdgesChange={onEdgesChange}
           onConnect={handleConnect}
           onConnectStart={handleConnectStart}
           onConnectEnd={handleConnectEnd}
-          onNodeClick={(_, node) => {
-            setSelectedNodeId(node.id);
+          onNodeClick={() => {
             setMenu(null);
+            setSubmenuOpen(false);
           }}
           onPaneClick={() => {
-            setSelectedNodeId(null);
             setMenu(null);
             setSubmenuOpen(false);
           }}
           onPaneContextMenu={handlePaneContextMenu}
+          onNodeContextMenu={handleNodeContextMenu}
+          onSelectionContextMenu={handleSelectionContextMenu}
           onEdgesDelete={() => setDirty(true)}
-          onNodesDelete={(deleted) => {
-            if (selectedNodeId && deleted.some((d) => d.id === selectedNodeId)) {
-              setSelectedNodeId(null);
-            }
-            setDirty(true);
-          }}
+          onNodesDelete={() => setDirty(true)}
           onMoveEnd={(_, viewport) => savePipelineViewport(viewport)}
           defaultViewport={initialViewport ?? undefined}
           fitView={!initialViewport}
@@ -564,15 +917,35 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           <Controls />
 
           <Panel position="top-left">
-            {graph?.hash && (
-              <div className="rounded border border-[#2b2b2b] bg-[#181818] px-2.5 py-1 font-mono text-[11px] text-zinc-400">
-                {graph.name} · #{graph.hash}
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {graph?.hash && (
+                <div className="rounded border border-[#2b2b2b] bg-[#181818] px-2.5 py-1 font-mono text-[11px] text-zinc-400">
+                  {graph.name} · #{graph.hash}
+                </div>
+              )}
+
+              {selectedRfNodes.length > 1 && (
+                <div className="rounded border border-[#3c3c3c] bg-[#181818] px-2.5 py-1 font-mono text-[11px] text-white">
+                  {selectedRfNodes.length} selected
+                </div>
+              )}
+
+              {clipboardStatus && (
+                <div
+                  className={`rounded border px-2.5 py-1 font-mono text-[11px] ${
+                    clipboardStatus.ok
+                      ? 'border-[var(--accent)] bg-[#181818] text-white'
+                      : 'border-[#3c3c3c] bg-[#181818] text-zinc-300'
+                  }`}
+                >
+                  {clipboardStatus.text}
+                </div>
+              )}
+            </div>
           </Panel>
 
           <Panel position="top-right">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
               {applyStatus && (
                 <div
                   className={`rounded border px-2.5 py-1.5 font-mono text-xs ${
@@ -585,6 +958,43 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
                   {applyStatus.text}
                 </div>
               )}
+
+              <button
+                type="button"
+                disabled={selectedCopyableNodes.length === 0}
+                onClick={() => void handleCopySelection()}
+                title="Copy selected nodes (Ctrl+C). Hold Shift+Drag or Ctrl+Click to multi-select."
+                className="inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#181818] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-white hover:text-white disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[#3c3c3c] disabled:hover:text-zinc-300"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                {selectedCopyableNodes.length > 1
+                  ? `Copy (${selectedCopyableNodes.length})`
+                  : 'Copy'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleCopyGraph()}
+                title="Copy entire graph (excluding DnsEnter) to clipboard"
+                className="inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#181818] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-white hover:text-white"
+              >
+                <ClipboardCopy className="h-3.5 w-3.5" />
+                Copy Graph
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handlePasteNodes()}
+                title={
+                  hasCopiedNodes
+                    ? 'Paste copied nodes (Ctrl+V)'
+                    : 'Paste nodes from clipboard (Ctrl+V)'
+                }
+                className="inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#181818] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-white hover:text-white"
+              >
+                <ClipboardPaste className="h-3.5 w-3.5" />
+                Paste
+              </button>
 
               <button
                 type="button"
@@ -613,13 +1023,13 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           </Panel>
         </ReactFlow>
 
-        {menu && (
+        {menu?.kind === 'pane' && (
           <div
             style={{ left: menu.clientX, top: menu.clientY }}
             className="fixed z-50 flex items-start"
           >
             {!menu.directAddSubmenu && (
-              <div className="w-44 overflow-hidden rounded border border-[#3c3c3c] bg-[#181818] py-1 shadow-2xl">
+              <div className="w-48 overflow-hidden rounded border border-[#3c3c3c] bg-[#181818] py-1 shadow-2xl">
                 <button
                   type="button"
                   onMouseEnter={() => setSubmenuOpen(true)}
@@ -640,10 +1050,27 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
                 <button
                   type="button"
                   onClick={() => {
+                    const anchor = { flowX: menu.flowX, flowY: menu.flowY };
+                    setMenu(null);
+                    setSubmenuOpen(false);
+                    void handlePasteNodes(anchor);
+                  }}
+                  className="flex w-full items-center justify-between px-3 py-2 text-left text-xs text-zinc-200 transition hover:bg-[#2a2d2e] hover:text-white"
+                >
+                  <span className="flex items-center gap-2">
+                    <ClipboardPaste className="h-3.5 w-3.5" />
+                    Paste
+                  </span>
+                  <span className="font-mono text-[10px] text-zinc-500">Ctrl+V</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
                     void fitView({ duration: 200 });
                     setMenu(null);
                   }}
-                  className="block w-full px-3 py-2 text-left text-xs text-zinc-400 transition hover:bg-[#2a2d2e] hover:text-white"
+                  className="block w-full border-t border-[#2b2b2b] px-3 py-2 text-left text-xs text-zinc-400 transition hover:bg-[#2a2d2e] hover:text-white"
                 >
                   Fit View
                 </button>
@@ -701,18 +1128,127 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
             )}
           </div>
         )}
+
+        {menu?.kind === 'node' && contextMenuNodeInfo && (
+          <div
+            style={{ left: menu.clientX, top: menu.clientY }}
+            className="fixed z-50 w-52 overflow-hidden rounded border border-[#3c3c3c] bg-[#181818] py-1 shadow-2xl"
+          >
+            {!isEnterPipelineNode(contextMenuNodeInfo.node) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenu(null);
+                  void handleCopySelection();
+                }}
+                className="flex w-full items-center justify-between px-3 py-2 text-left text-xs text-zinc-200 transition hover:bg-[#2a2d2e] hover:text-white"
+              >
+                <span className="flex items-center gap-2">
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy Node
+                </span>
+                <span className="font-mono text-[10px] text-zinc-500">Ctrl+C</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                const { node, orientation } = contextMenuNodeInfo;
+                setMenu(null);
+                void handleCopyNodeConfig(node, orientation);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-zinc-200 transition hover:bg-[#2a2d2e] hover:text-white"
+            >
+              <ClipboardCopy className="h-3.5 w-3.5" />
+              Copy Config
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const { node } = contextMenuNodeInfo;
+                setMenu(null);
+                void handlePasteNodeConfig(node);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-zinc-200 transition hover:bg-[#2a2d2e] hover:text-white"
+            >
+              <ClipboardPaste className="h-3.5 w-3.5" />
+              Paste Config
+            </button>
+
+            {!isEnterPipelineNode(contextMenuNodeInfo.node) && (
+              <button
+                type="button"
+                onClick={() => {
+                  const id = contextMenuNodeInfo.node.id;
+                  setMenu(null);
+                  handleDeleteNodeById(id);
+                }}
+                className="flex w-full items-center justify-between border-t border-[#2b2b2b] px-3 py-2 text-left text-xs text-zinc-300 transition hover:bg-[#2a2d2e] hover:text-white"
+              >
+                <span className="flex items-center gap-2">
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete Node
+                </span>
+                <span className="font-mono text-[10px] text-zinc-500">Del</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {menu?.kind === 'selection' && (
+          <div
+            style={{ left: menu.clientX, top: menu.clientY }}
+            className="fixed z-50 w-52 overflow-hidden rounded border border-[#3c3c3c] bg-[#181818] py-1 shadow-2xl"
+          >
+            <button
+              type="button"
+              disabled={selectedCopyableNodes.length === 0}
+              onClick={() => {
+                setMenu(null);
+                void handleCopySelection();
+              }}
+              className="flex w-full items-center justify-between px-3 py-2 text-left text-xs text-zinc-200 transition hover:bg-[#2a2d2e] hover:text-white disabled:opacity-40"
+            >
+              <span className="flex items-center gap-2">
+                <Copy className="h-3.5 w-3.5" />
+                Copy Selection ({selectedCopyableNodes.length})
+              </span>
+              <span className="font-mono text-[10px] text-zinc-500">Ctrl+C</span>
+            </button>
+
+            {selectedCopyableNodes.length > 0 && (
+              <button
+                type="button"
+                onClick={handleDeleteSelectedNodes}
+                className="flex w-full items-center justify-between border-t border-[#2b2b2b] px-3 py-2 text-left text-xs text-zinc-300 transition hover:bg-[#2a2d2e] hover:text-white"
+              >
+                <span className="flex items-center gap-2">
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete Selected ({selectedCopyableNodes.length})
+                </span>
+                <span className="font-mono text-[10px] text-zinc-500">Del</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {selectedNodeInfo && (
         <PipelineInspector
           node={selectedNodeInfo.node}
           orientation={selectedNodeInfo.orientation}
+          missingScriptFullName={selectedNodeInfo.missingScriptFullName}
+          hasCopiedConfig={hasCopiedConfig}
           onChangeOrientation={(mode) =>
             handleChangeNodeOrientation(selectedNodeInfo.node.id, mode)
           }
-          onClose={() => setSelectedNodeId(null)}
+          onClose={clearSelection}
           onUpdateNode={handleUpdatePipelineNode}
           onDeleteNode={handleDeleteNodeById}
+          onCopyConfig={handleCopyNodeConfig}
+          onPasteConfig={handlePasteNodeConfig}
         />
       )}
     </div>

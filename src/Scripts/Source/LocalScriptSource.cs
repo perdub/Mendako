@@ -2,7 +2,6 @@
 {
     public class LocalScriptSource : ScriptSource
     {
-        public string SourceCode { get; set; }
-        
+        public string SourceCode { get; set; } = string.Empty;
     }
 }

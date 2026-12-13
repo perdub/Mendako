@@ -16,7 +16,7 @@ partial class AppContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261213090743_AddCertificatesTable";
+    public override string LastMigrationId => "20261213132044_AddScriptSourcesAndVersions";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -174,6 +174,103 @@ partial class AppContextModelSnapshot : ModelSnapshot
                 b.ToTable("ScriptInstances");
             });
 
+        modelBuilder.Entity("Mendako.Scripts.Source.ScriptSource", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<Guid?>("ActiveVersionId")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Description")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Discriminator")
+                    .IsRequired()
+                    .HasMaxLength(21)
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("Enabled")
+                    .HasColumnType("INTEGER");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("LastCompileError")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("ScriptName")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("ScriptName")
+                    .IsUnique();
+
+                b.ToTable("ScriptSources");
+
+                b.HasDiscriminator<string>("Discriminator").HasValue("ScriptSource");
+
+                b.UseTphMappingStrategy();
+            });
+
+        modelBuilder.Entity("Mendako.Scripts.Source.ScriptVersion", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("ContentHash")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("CreatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Note")
+                    .HasColumnType("TEXT");
+
+                b.Property<Guid>("ScriptSourceId")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("SourceCode")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<int>("VersionNumber")
+                    .HasColumnType("INTEGER");
+
+                b.HasKey("Id");
+
+                b.HasIndex("ScriptSourceId", "VersionNumber")
+                    .IsUnique();
+
+                b.ToTable("ScriptVersions");
+            });
+
+        modelBuilder.Entity("Mendako.Scripts.Source.LocalScriptSource", b =>
+            {
+                b.HasBaseType("Mendako.Scripts.Source.ScriptSource");
+
+                b.Property<string>("SourceCode")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasDiscriminator().HasValue("LocalScriptSource");
+            });
+
         modelBuilder.Entity("Mendako.Scripts.ScriptInstance", b =>
             {
                 b.HasOne("Mendako.Models.PipelineGraph", "PipelineGraph")
@@ -185,9 +282,25 @@ partial class AppContextModelSnapshot : ModelSnapshot
                 b.Navigation("PipelineGraph");
             });
 
+        modelBuilder.Entity("Mendako.Scripts.Source.ScriptVersion", b =>
+            {
+                b.HasOne("Mendako.Scripts.Source.ScriptSource", "ScriptSource")
+                    .WithMany("Versions")
+                    .HasForeignKey("ScriptSourceId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("ScriptSource");
+            });
+
         modelBuilder.Entity("Mendako.Models.PipelineGraph", b =>
             {
                 b.Navigation("ScriptInstances");
+            });
+
+        modelBuilder.Entity("Mendako.Scripts.Source.ScriptSource", b =>
+            {
+                b.Navigation("Versions");
             });
 #pragma warning restore 612, 618
     }

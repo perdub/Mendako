@@ -24,7 +24,8 @@ export default defineConfig({
     proxy: {
       '/api': {
         target: 'https://localhost:8081',
-        secure: false
+        secure: false,
+        ws: true
       },
       '/dns-query': {
         target: 'https://localhost:8081',

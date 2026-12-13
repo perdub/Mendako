@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Mendako.DTOs
 {
     public sealed record PipelineNodeDto(
@@ -6,5 +8,7 @@ namespace Mendako.DTOs
         bool IsEnter,
         GraphObjectDto GraphObject,
         IReadOnlyList<PipelineNodePropertyDto> Properties,
-        IReadOnlyList<PipelineNodeLinkDto> Links);
+        IReadOnlyList<PipelineNodeLinkDto> Links,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        bool IsMissing = false);
 }
