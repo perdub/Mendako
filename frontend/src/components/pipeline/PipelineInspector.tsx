@@ -25,9 +25,17 @@ function ArrayPropertyEditor({ prop, onChange }: ArrayPropertyEditorProps) {
   const items = Array.isArray(prop.value) ? (prop.value as unknown[]) : [];
   const elemKind = prop.elementKind ?? 'string';
 
+  const enumOptions = prop.options ?? [];
+
   const handleAdd = () => {
     const defaultItem =
-      elemKind === 'number' ? 0 : elemKind === 'boolean' ? false : '';
+      elemKind === 'number'
+        ? 0
+        : elemKind === 'boolean'
+          ? false
+          : elemKind === 'enum'
+            ? (enumOptions[0] ?? '')
+            : '';
     onChange([...items, defaultItem]);
     setExpanded(true);
   };
@@ -103,6 +111,19 @@ function ArrayPropertyEditor({ prop, onChange }: ArrayPropertyEditorProps) {
                   >
                     {item ? 'True' : 'False'}
                   </button>
+                ) : elemKind === 'enum' ? (
+                  <select
+                    disabled={prop.readOnly}
+                    value={item === null || item === undefined ? '' : String(item)}
+                    onChange={(e) => handleUpdate(index, e.target.value)}
+                    className="min-w-0 flex-1 rounded border border-[#3c3c3c] bg-[#181818] px-2 py-1 font-mono text-xs text-white focus:border-white focus:outline-none disabled:opacity-50"
+                  >
+                    {enumOptions.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
                 ) : (
                   <input
                     type={elemKind === 'number' ? 'number' : 'text'}
@@ -308,6 +329,19 @@ export function PipelineInspector({
 
         <div>
           <label className="block text-[11px] font-medium text-zinc-300">
+            Description
+          </label>
+          <textarea
+            rows={2}
+            value={node.graphObject.description ?? ''}
+            onChange={(e) => updateGraphObject({ description: e.target.value })}
+            placeholder="Optional node description..."
+            className="mt-1 w-full resize-y rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-white focus:outline-none"
+          />
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-medium text-zinc-300">
             Layout
           </label>
           <div className="mt-1 grid grid-cols-2 gap-1.5">
@@ -412,6 +446,38 @@ export function PipelineInspector({
                       >
                         {boolVal ? 'On' : 'Off'}
                       </button>
+                    </div>
+                  );
+                }
+
+                if (prop.kind === 'enum') {
+                  const selectOptions = prop.options ?? [];
+                  return (
+                    <div key={prop.key}>
+                      <label className="block text-xs font-medium text-zinc-300">
+                        {prop.label}
+                      </label>
+                      {prop.description && (
+                        <div className="mt-0.5 text-[11px] text-zinc-500">
+                          {prop.description}
+                        </div>
+                      )}
+                      <select
+                        disabled={effectiveReadOnly}
+                        value={
+                          prop.value === null || prop.value === undefined
+                            ? (selectOptions[0] ?? '')
+                            : String(prop.value)
+                        }
+                        onChange={(e) => updatePropertyValue(prop.key, e.target.value)}
+                        className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white focus:border-white focus:outline-none disabled:opacity-50"
+                      >
+                        {selectOptions.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   );
                 }

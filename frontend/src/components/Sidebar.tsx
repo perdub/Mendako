@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Code2,
   Database,
+  Globe,
   Home,
   Layers,
   LogOut,
@@ -121,6 +122,15 @@ export function Sidebar({
                 >
                   <Code2 className="h-4 w-4 shrink-0" />
                   {sidebarOpen && <span>Scripts</span>}
+                </NavLink>
+
+                <NavLink
+                  to="/dnszones"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
+                >
+                  <Globe className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>DNS Zones</span>}
                 </NavLink>
               </div>
             )}

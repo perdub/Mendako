@@ -16,6 +16,7 @@ namespace Mendako.Scripts
         {
             PropertyNameCaseInsensitive = true,
             NumberHandling = JsonNumberHandling.AllowReadingFromString,
+            Converters = { new JsonStringEnumConverter() },
         };
 
         public static PipelineGraphDetailsDto ToGraphDto(ScriptGraph<DnsScript> graph)
@@ -154,10 +155,13 @@ namespace Mendako.Scripts
                 }
 
                 instance.IsEnter = script.Id == enter.Id;
-                ResolveNodeLinks(script, nodesById[script.Id].Links, scriptsById);
+                var nodeDto = nodesById[script.Id];
+                ResolveNodeLinks(script, nodeDto.Links, nodeDto.MultiLinks, scriptsById);
             }
 
-            return new ScriptGraph<DnsScript>(graphName, enter, instances, existingGraphId);
+            var graph = new ScriptGraph<DnsScript>(graphName, enter, instances, existingGraphId);
+            graph.AttachNodes();
+            return graph;
         }
 
         private static PipelineNodeDto ToNodeDto(ScriptInstance instance, DnsScript node, bool isEnter)
@@ -171,7 +175,8 @@ namespace Mendako.Scripts
                 VisibleName: instance.graphObject.VisibleName,
                 X: instance.graphObject.Position.X,
                 Y: instance.graphObject.Position.Y,
-                Color: instance.graphObject.Color?.ToHex());
+                Color: instance.graphObject.Color?.ToHex(),
+                Description: instance.graphObject.Description);
 
             return new PipelineNodeDto(
                 Id: node.Id,
@@ -252,6 +257,14 @@ namespace Mendako.Scripts
                 }
             }
 
+            if (nodeDto.MultiLinks is not null)
+            {
+                foreach (var (key, targetIds) in nodeDto.MultiLinks)
+                {
+                    payload[key] = targetIds;
+                }
+            }
+
             return JsonSerializer.Serialize(payload, JsonOptions);
         }
 
@@ -265,7 +278,7 @@ namespace Mendako.Scripts
             {
                 var attr = prop.GetCustomAttribute<PropertyAttribute>()!;
 
-                if (ScriptManager<DnsScript>.IsScriptLinkProperty(prop))
+                if (ScriptManager<DnsScript>.IsSingleScriptLinkProperty(prop))
                 {
                     links.Add(new PipelineNodeLinkDto(
                         Key: prop.Name,
@@ -274,7 +287,21 @@ namespace Mendako.Scripts
                     continue;
                 }
 
-                var (kind, elementKind) = DescribePropertyType(prop.PropertyType);
+                if (ScriptManager<DnsScript>.IsMultiScriptLinkProperty(prop))
+                {
+                    var ids = ScriptManager<DnsScript>.EnumerateScriptLinks(prop, node)
+                        .Select(s => (Guid?)s.Id)
+                        .ToList();
+                    links.Add(new PipelineNodeLinkDto(
+                        Key: prop.Name,
+                        Label: attr.Name ?? prop.Name,
+                        TargetId: ids.FirstOrDefault(),
+                        IsCollection: true,
+                        TargetIds: ids));
+                    continue;
+                }
+
+                var (kind, elementKind, options) = DescribePropertyType(prop.PropertyType);
                 var rawValue = prop.GetValue(node);
                 JsonElement? serializedValue = rawValue is null
                     ? null
@@ -287,24 +314,36 @@ namespace Mendako.Scripts
                     ReadOnly: attr.ReadOnly,
                     Kind: kind,
                     ElementKind: elementKind,
-                    Value: serializedValue));
+                    Value: serializedValue,
+                    Options: options));
             }
 
             return (properties, links);
         }
 
-        private static (string Kind, string? ElementKind) DescribePropertyType(Type propertyType)
+        private static (string Kind, string? ElementKind, IReadOnlyList<string>? Options) DescribePropertyType(Type propertyType)
         {
             var underlying = Nullable.GetUnderlyingType(propertyType) ?? propertyType;
 
             if (underlying != typeof(string) && typeof(IEnumerable).IsAssignableFrom(underlying))
             {
                 var elementType = ResolveCollectionElementType(underlying);
-                var elementKind = elementType is null ? "string" : GetScalarKind(elementType);
-                return ("array", elementKind);
+                var underlyingElem = elementType is null ? null : Nullable.GetUnderlyingType(elementType) ?? elementType;
+                if (underlyingElem?.IsEnum == true)
+                {
+                    return ("array", "enum", Enum.GetNames(underlyingElem));
+                }
+
+                var elementKind = underlyingElem is null ? "string" : GetScalarKind(underlyingElem);
+                return ("array", elementKind, null);
             }
 
-            return (GetScalarKind(underlying), null);
+            if (underlying.IsEnum)
+            {
+                return ("enum", null, Enum.GetNames(underlying));
+            }
+
+            return (GetScalarKind(underlying), null, null);
         }
 
         private static Type? ResolveCollectionElementType(Type collectionType)
@@ -376,6 +415,7 @@ namespace Mendako.Scripts
             return new GraphObject
             {
                 VisibleName = string.IsNullOrWhiteSpace(dto.VisibleName) ? null : dto.VisibleName.Trim(),
+                Description = string.IsNullOrWhiteSpace(dto.Description) ? null : dto.Description.Trim(),
                 Color = parsedColor,
                 Position = new Position
                 {
@@ -434,32 +474,71 @@ namespace Mendako.Scripts
         private static void ResolveNodeLinks(
             DnsScript script,
             IReadOnlyDictionary<string, Guid?>? links,
+            IReadOnlyDictionary<string, IReadOnlyList<Guid?>?>? multiLinks,
             Dictionary<Guid, DnsScript> scriptsById)
         {
-            var lookup = links is null
+            var singleLookup = links is null
                 ? null
                 : new Dictionary<string, Guid?>(links, StringComparer.OrdinalIgnoreCase);
+
+            var multiLookup = multiLinks is null
+                ? null
+                : new Dictionary<string, IReadOnlyList<Guid?>?>(multiLinks, StringComparer.OrdinalIgnoreCase);
 
             foreach (var prop in ScriptManager<DnsScript>.GetScriptProperties(script.GetType())
                 .Where(p => p.CanWrite && ScriptManager<DnsScript>.IsScriptLinkProperty(p)))
             {
-                if (lookup is null || !lookup.TryGetValue(prop.Name, out var targetId) || targetId is null)
+                if (ScriptManager<DnsScript>.IsMultiScriptLinkProperty(prop))
+                {
+                    var elemType = ScriptManager<DnsScript>.ResolveScriptLinkElementType(prop)!;
+                    var resolved = new List<DnsScript>();
+
+                    if (multiLookup is not null
+                        && multiLookup.TryGetValue(prop.Name, out var targetIds)
+                        && targetIds is not null)
+                    {
+                        foreach (var maybeId in targetIds)
+                        {
+                            if (maybeId is not Guid id)
+                            {
+                                continue;
+                            }
+
+                            if (!scriptsById.TryGetValue(id, out var targetScript))
+                            {
+                                throw new ArgumentException($"Link '{prop.Name}' on '{script.ScriptName()}' references unknown node '{id}'.");
+                            }
+
+                            if (!elemType.IsInstanceOfType(targetScript))
+                            {
+                                throw new ArgumentException($"Link '{prop.Name}' on '{script.ScriptName()}' cannot target '{targetScript.ScriptName()}'.");
+                            }
+
+                            resolved.Add(targetScript);
+                        }
+                    }
+
+                    prop.SetValue(script, ScriptManager<DnsScript>.BuildScriptLinkCollection(prop.PropertyType, elemType, resolved));
+                    continue;
+                }
+
+                if (singleLookup is null || !singleLookup.TryGetValue(prop.Name, out var targetId) || targetId is null)
                 {
                     prop.SetValue(script, null);
                     continue;
                 }
 
-                if (!scriptsById.TryGetValue(targetId.Value, out var targetScript))
+                if (!scriptsById.TryGetValue(targetId.Value, out var singleTarget))
                 {
                     throw new ArgumentException($"Link '{prop.Name}' on '{script.ScriptName()}' references unknown node '{targetId.Value}'.");
                 }
 
-                if (!prop.PropertyType.IsInstanceOfType(targetScript))
+                if (!prop.PropertyType.IsInstanceOfType(singleTarget))
                 {
-                    throw new ArgumentException($"Link '{prop.Name}' on '{script.ScriptName()}' cannot target '{targetScript.ScriptName()}'.");
+                    throw new ArgumentException($"Link '{prop.Name}' on '{script.ScriptName()}' cannot target '{singleTarget.ScriptName()}'.");
                 }
 
-                prop.SetValue(script, targetScript);
+                prop.SetValue(script, singleTarget);
             }
         }
     }

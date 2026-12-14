@@ -9,5 +9,6 @@ namespace Mendako.DTOs
         bool ReadOnly,
         string Kind,
         string? ElementKind,
-        JsonElement? Value);
+        JsonElement? Value,
+        IReadOnlyList<string>? Options = null);
 }

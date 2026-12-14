@@ -1,0 +1,255 @@
+namespace Mendako.Dns.Filtering
+{
+    /// <summary>
+    /// Immutable, flattened array-based reverse domain trie providing zero-allocation lookups over <see cref="ReadOnlySpan{Char}"/>.
+    /// No managed reference pointers live inside the hot lookup arrays so GC scanning overhead is eliminated.
+    /// </summary>
+    public sealed class FlatDomainTrie : IDomainMatcher
+    {
+        public static FlatDomainTrie Empty { get; } = new([new TrieNode(0, 0, TrieNodeFlags.None)], [], 0);
+
+        [Flags]
+        private enum TrieNodeFlags : byte
+        {
+            None = 0,
+            Terminal = 1,
+            MatchSubdomains = 2,
+        }
+
+        private readonly record struct TrieNode(int EdgeStart, ushort EdgeCount, TrieNodeFlags Flags);
+
+        private readonly record struct TrieEdge(char Key, int ChildIndex);
+
+        private readonly TrieNode[] _nodes;
+        private readonly TrieEdge[] _edges;
+
+        public int DomainCount { get; }
+
+        public int NodeCount => _nodes.Length;
+
+        public int EdgeCount => _edges.Length;
+
+        private FlatDomainTrie(TrieNode[] nodes, TrieEdge[] edges, int domainCount)
+        {
+            _nodes = nodes;
+            _edges = edges;
+            DomainCount = domainCount;
+        }
+
+        public static FlatDomainTrie Build(IEnumerable<DomainPattern> patterns)
+        {
+            ArgumentNullException.ThrowIfNull(patterns);
+
+            var builders = new List<BuildNode> { new() };
+            var domainCount = 0;
+
+            foreach (var pattern in patterns)
+            {
+                var span = pattern.Domain.AsSpan().Trim().Trim('.');
+                if (span.IsEmpty)
+                {
+                    continue;
+                }
+
+                var nodeIdx = 0;
+                for (var i = span.Length - 1; i >= 0; i--)
+                {
+                    var ch = AsciiToLower(span[i]);
+                    var current = builders[nodeIdx];
+                    var childIdx = current.FindChild(ch);
+                    if (childIdx < 0)
+                    {
+                        childIdx = builders.Count;
+                        builders.Add(new BuildNode());
+                        current.AddChild(ch, childIdx);
+                        builders[nodeIdx] = current;
+                    }
+
+                    nodeIdx = childIdx;
+                }
+
+                var terminalNode = builders[nodeIdx];
+                if ((terminalNode.Flags & TrieNodeFlags.Terminal) == 0)
+                {
+                    domainCount++;
+                }
+
+                terminalNode.Flags |= TrieNodeFlags.Terminal;
+                if (pattern.MatchSubdomains)
+                {
+                    terminalNode.Flags |= TrieNodeFlags.MatchSubdomains;
+                }
+
+                builders[nodeIdx] = terminalNode;
+            }
+
+            if (domainCount == 0)
+            {
+                return Empty;
+            }
+
+            var nodes = new TrieNode[builders.Count];
+            var totalEdges = 0;
+            for (var i = 0; i < builders.Count; i++)
+            {
+                totalEdges += builders[i].EdgeCount;
+            }
+
+            var edges = totalEdges == 0 ? [] : new TrieEdge[totalEdges];
+            var edgeCursor = 0;
+
+            for (var i = 0; i < builders.Count; i++)
+            {
+                var b = builders[i];
+                var count = b.EdgeCount;
+                if (count > 0)
+                {
+                    b.CopySortedEdgesTo(edges, edgeCursor);
+                }
+
+                nodes[i] = new TrieNode(edgeCursor, (ushort)count, b.Flags);
+                edgeCursor += count;
+            }
+
+            return new FlatDomainTrie(nodes, edges, domainCount);
+        }
+
+        public bool IsMatch(ReadOnlySpan<char> domain)
+        {
+            var span = domain.Trim('.');
+            if (span.IsEmpty || _nodes.Length == 0)
+            {
+                return false;
+            }
+
+            var nodeIdx = 0;
+            for (var i = span.Length - 1; i >= 0; i--)
+            {
+                var ch = AsciiToLower(span[i]);
+                var node = _nodes[nodeIdx];
+                var nextIdx = FindChild(_edges, node.EdgeStart, node.EdgeCount, ch);
+                if (nextIdx < 0)
+                {
+                    return false;
+                }
+
+                nodeIdx = nextIdx;
+                var flags = _nodes[nodeIdx].Flags;
+                if (i == 0)
+                {
+                    return (flags & TrieNodeFlags.Terminal) != 0;
+                }
+
+                if (span[i - 1] == '.' && (flags & TrieNodeFlags.MatchSubdomains) != 0)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static int FindChild(TrieEdge[] edges, int start, int count, char key)
+        {
+            if (count == 0)
+            {
+                return -1;
+            }
+
+            if (count <= 8)
+            {
+                var end = start + count;
+                for (var i = start; i < end; i++)
+                {
+                    var edgeKey = edges[i].Key;
+                    if (edgeKey == key)
+                    {
+                        return edges[i].ChildIndex;
+                    }
+
+                    if (edgeKey > key)
+                    {
+                        return -1;
+                    }
+                }
+
+                return -1;
+            }
+
+            var lo = start;
+            var hi = start + count - 1;
+            while (lo <= hi)
+            {
+                var mid = lo + ((hi - lo) >> 1);
+                var midKey = edges[mid].Key;
+                if (midKey == key)
+                {
+                    return edges[mid].ChildIndex;
+                }
+
+                if (midKey < key)
+                {
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid - 1;
+                }
+            }
+
+            return -1;
+        }
+
+        private static char AsciiToLower(char c)
+        {
+            return c is >= 'A' and <= 'Z' ? (char)(c | 0x20) : c;
+        }
+
+        private struct BuildNode
+        {
+            private List<TrieEdge>? _edges;
+
+            public TrieNodeFlags Flags;
+
+            public readonly int EdgeCount => _edges?.Count ?? 0;
+
+            public readonly int FindChild(char ch)
+            {
+                if (_edges is null)
+                {
+                    return -1;
+                }
+
+                for (var i = 0; i < _edges.Count; i++)
+                {
+                    if (_edges[i].Key == ch)
+                    {
+                        return _edges[i].ChildIndex;
+                    }
+                }
+
+                return -1;
+            }
+
+            public void AddChild(char ch, int childIndex)
+            {
+                _edges ??= new List<TrieEdge>(2);
+                _edges.Add(new TrieEdge(ch, childIndex));
+            }
+
+            public readonly void CopySortedEdgesTo(TrieEdge[] destination, int offset)
+            {
+                if (_edges is null || _edges.Count == 0)
+                {
+                    return;
+                }
+
+                _edges.Sort(static (a, b) => a.Key.CompareTo(b.Key));
+                for (var i = 0; i < _edges.Count; i++)
+                {
+                    destination[offset + i] = _edges[i];
+                }
+            }
+        }
+    }
+}

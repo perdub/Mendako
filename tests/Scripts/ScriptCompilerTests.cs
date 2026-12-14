@@ -22,7 +22,7 @@ namespace tests.Scripts
                         throw new NotImplementedException();
                     }
 
-                    public override ValueTask Process(DnsContext dnsContext)
+                    public override ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
                     {
                         throw new NotImplementedException();
                     }

@@ -36,5 +36,6 @@
 
 		<PackageReference Include="SonarAnalyzer.CSharp" Version="*" PrivateAssets="all" Condition="$(MSBuildProjectExtension) == '.csproj'" />
 		<PackageReference Include="Meziantou.Analyzer" Version="*" PrivateAssets="all" Condition="$(MSBuildProjectExtension) == '.csproj'" />
+		<PackageReference Include="ZiggyCreatures.FusionCache" Version="2.10.0" />
 	</ItemGroup>
 </Project>

@@ -25,6 +25,7 @@ builder.Configuration.AddCommandLine(args);
 
 // Add services to the container.
 builder.Services.AddSingleton<AppRuntimeInfo>();
+builder.Services.AddHttpClient();
 builder.Services.AddControllers();
 builder.Services.AddSingleton<ScriptCompiler>();
 builder.Services.AddSingleton<ScriptLanguageService>();
@@ -32,6 +33,8 @@ builder.Services.AddSingleton<ScriptManager<DnsScript>>();
 builder.Services.AddSingleton<GraphManager<DnsScript>>();
 builder.Services.AddScoped<SettingsRepository>();
 builder.Services.AddScoped<CertificateRepository>();
+builder.Services.AddSingleton<AuthoritativeDnsStore>();
+builder.Services.AddScoped<DnsZoneRepository>();
 
 builder.Services.AddDbContext<AppContext>();
 
@@ -89,6 +92,7 @@ await using (var scope = app.Services.CreateAsyncScope())
     await db.Database.MigrateAsync().ConfigureAwait(false);
 }
 
+await app.Services.GetRequiredService<AuthoritativeDnsStore>().ReloadAsync().ConfigureAwait(false);
 await app.Services.GetRequiredService<ScriptCompiler>().LoadAllFromDbAsync(app.Services).ConfigureAwait(false);
 app.Services.GetRequiredService<ScriptManager<DnsScript>>().FindAllPlugins();
 await app.Services.GetRequiredService<AuthService>().InitializeAsync().ConfigureAwait(false);

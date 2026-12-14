@@ -33,6 +33,10 @@ namespace Mendako
 
         public DbSet<ScriptVersion> ScriptVersions { get; set; }
 
+        public DbSet<DnsZone> DnsZones { get; set; }
+
+        public DbSet<DnsRecord> DnsRecords { get; set; }
+
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
@@ -81,6 +85,21 @@ namespace Mendako
             modelBuilder.Entity<ScriptVersion>(entity =>
             {
                 entity.HasIndex(version => new { version.ScriptSourceId, version.VersionNumber }).IsUnique();
+            });
+
+            modelBuilder.Entity<DnsZone>(entity =>
+            {
+                entity.HasIndex(zone => zone.Name).IsUnique();
+
+                entity.HasMany(zone => zone.Records)
+                    .WithOne(record => record.DnsZone)
+                    .HasForeignKey(record => record.DnsZoneId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<DnsRecord>(entity =>
+            {
+                entity.HasIndex(record => new { record.DnsZoneId, record.Name, record.Type });
             });
         }
 

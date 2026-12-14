@@ -225,7 +225,12 @@ namespace Mendako.Services
             return Task.CompletedTask;
         }
 
-        private async Task NewQuery(object sender, QueryReceivedEventArgs eventArgs)
+        private Task NewQuery(object sender, QueryReceivedEventArgs eventArgs)
+        {
+            return ProcessQueryInternalAsync(eventArgs, CancellationToken.None);
+        }
+
+        private async Task ProcessQueryInternalAsync(QueryReceivedEventArgs eventArgs, CancellationToken cancellationToken)
         {
             try
             {
@@ -243,10 +248,14 @@ namespace Mendako.Services
                 var enter = graphManager.CurrentGraph.Enter;
                 if (enter is not null)
                 {
-                    await enter.Process(dnsContext).ConfigureAwait(false);
+                    await enter.Process(dnsContext, cancellationToken).ConfigureAwait(false);
                 }
 
                 eventArgs.Response = dnsContext.Response;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                logger.LogDebug("DNS query from {Remote} cancelled.", eventArgs.RemoteEndpoint);
             }
             catch (Exception ex)
             {
@@ -254,13 +263,19 @@ namespace Mendako.Services
             }
         }
 
-        public async Task<DnsMessageBase?> ProcessMessage(DnsMessageBase dnsMessage, IPEndPoint remoteClient)
+        public async Task<DnsMessageBase?> ProcessMessage(
+            DnsMessageBase dnsMessage,
+            IPEndPoint remoteClient,
+            CancellationToken cancellationToken = default)
         {
             QueryReceivedEventArgs query = new QueryReceivedEventArgs(dnsMessage, TransportProtocol.Https, remoteClient);
-            await NewQuery(this, query).ConfigureAwait(false);
+            await ProcessQueryInternalAsync(query, cancellationToken).ConfigureAwait(false);
 
             // curl requires 0 in transaction id because DoH already matches requests and responses
-            query.Response!.TransactionID = 0;
+            if (query.Response is not null)
+            {
+                query.Response.TransactionID = 0;
+            }
 
             return query.Response;
         }

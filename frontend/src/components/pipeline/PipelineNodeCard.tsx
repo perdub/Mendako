@@ -19,6 +19,37 @@ export interface PipelineNodeCardData {
   [key: string]: unknown;
 }
 
+interface ExpandedHandlePort {
+  id: string;
+  label: string;
+  isAddPort: boolean;
+}
+
+function expandLinkPorts(links: PipelineNode['links']): ExpandedHandlePort[] {
+  const ports: ExpandedHandlePort[] = [];
+  for (const link of links) {
+    if (!link.isCollection) {
+      ports.push({ id: link.key, label: link.label, isAddPort: false });
+      continue;
+    }
+
+    const targets = link.targetIds ?? [];
+    for (let idx = 0; idx < targets.length; idx++) {
+      ports.push({
+        id: `${link.key}:${idx}`,
+        label: `${link.label} #${idx + 1}`,
+        isAddPort: false,
+      });
+    }
+    ports.push({
+      id: `${link.key}:${targets.length}`,
+      label: `+ ${link.label}`,
+      isAddPort: true,
+    });
+  }
+  return ports;
+}
+
 export function PipelineNodeCard({ id, data, selected }: NodeProps) {
   const { node, orientation = 'horizontal' } = data as PipelineNodeCardData;
   const updateNodeInternals = useUpdateNodeInternals();
@@ -35,7 +66,9 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
   const title = visibleName || missingShortName || shortName;
   const accentColor = node.graphObject.color;
   const isVertical = orientation === 'vertical';
-  const hasMultiLinks = node.links.length > 1;
+  const ports = expandLinkPorts(node.links);
+  const hasMultiLinks = ports.length > 1 || node.links.some((l) => Boolean(l.isCollection));
+  const visibleDescription = node.graphObject.description?.trim();
   const isConnectionCandidate = useConnection(
     (connection) =>
       connection.inProgress &&
@@ -45,7 +78,7 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
 
   useEffect(() => {
     updateNodeInternals(id);
-  }, [id, orientation, node.links.length, updateNodeInternals]);
+  }, [id, orientation, ports.length, updateNodeInternals]);
 
   return (
     <div
@@ -92,6 +125,14 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
           </div>
         )}
         <div className="truncate font-medium text-white">{title}</div>
+        {visibleDescription && (
+          <div
+            title={visibleDescription}
+            className="mt-0.5 line-clamp-2 text-[10px] text-zinc-400"
+          >
+            {visibleDescription}
+          </div>
+        )}
         {visibleName && visibleName !== shortName && (
           <div className="mt-0.5 truncate text-[10px] text-zinc-400">
             {missingShortName ?? shortName}
@@ -108,49 +149,51 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
       </div>
 
       {isVertical ? (
-        node.links.length > 0 && (
-          <div className="flex items-center justify-around border-t border-[#2b2b2b] px-2 py-1.5">
-            {node.links.map((link) => (
+        ports.length > 0 && (
+          <div className="flex flex-wrap items-center justify-around gap-y-1 border-t border-[#2b2b2b] px-2 py-1.5">
+            {ports.map((port) => (
               <div
-                key={link.key}
+                key={port.id}
                 className="relative flex flex-col items-center px-2"
               >
                 {hasMultiLinks && (
-                  <span className="mb-1 text-[10px] text-zinc-400">{link.label}</span>
+                  <span className={`mb-1 text-[10px] ${port.isAddPort ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                    {port.label}
+                  </span>
                 )}
                 <Handle
                   type="source"
-                  id={link.key}
+                  id={port.id}
                   position={Position.Bottom}
                   isConnectableEnd={false}
                   style={{ position: 'relative', left: 'auto', bottom: 'auto', transform: 'none' }}
-                  className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white"
+                  className={`!h-2.5 !w-2.5 !border !border-[#181818] ${port.isAddPort ? '!bg-zinc-400' : '!bg-white'}`}
                 />
               </div>
             ))}
           </div>
         )
       ) : (
-        node.links.length > 0 && (
+        ports.length > 0 && (
           <div className={hasMultiLinks ? 'divide-y divide-[#252526] border-t border-[#2b2b2b]' : ''}>
-            {node.links.map((link) => (
+            {ports.map((port) => (
               <div
-                key={link.key}
+                key={port.id}
                 className={
                   hasMultiLinks
-                    ? 'relative flex items-center justify-end px-3 py-1.5 text-[11px] text-zinc-300'
+                    ? `relative flex items-center justify-end px-3 py-1.5 text-[11px] ${port.isAddPort ? 'text-zinc-500' : 'text-zinc-300'}`
                     : 'static'
                 }
               >
                 {hasMultiLinks && (
-                  <span className="mr-1.5 truncate">{link.label}</span>
+                  <span className="mr-1.5 truncate">{port.label}</span>
                 )}
                 <Handle
                   type="source"
-                  id={link.key}
+                  id={port.id}
                   position={Position.Right}
                   isConnectableEnd={false}
-                  className="!h-2.5 !w-2.5 !border !border-[#181818] !bg-white"
+                  className={`!h-2.5 !w-2.5 !border !border-[#181818] ${port.isAddPort ? '!bg-zinc-400' : '!bg-white'}`}
                 />
               </div>
             ))}

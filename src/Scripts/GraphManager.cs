@@ -394,11 +394,33 @@ namespace Mendako.Scripts
 
         private async Task PublishGraphAsync(ScriptGraph<T> graph)
         {
+            graph.AttachNodes();
             await InitializeNodesAsync(graph).ConfigureAwait(false);
+            var previousGraph = _graphs.TryGetValue(graph.Name, out var existingGraph) ? existingGraph : null;
             _graphs[graph.Name] = graph;
             if (string.Equals(graph.Name, DefaultGraphName, StringComparison.Ordinal))
             {
                 Interlocked.Exchange(ref _currentGraph, graph);
+            }
+
+            if (previousGraph is not null && !ReferenceEquals(previousGraph, graph))
+            {
+                DisposeGraphNodes(previousGraph);
+            }
+        }
+
+        private void DisposeGraphNodes(ScriptGraph<T> graph)
+        {
+            foreach (var node in graph.GetAllNodes())
+            {
+                try
+                {
+                    node.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    logger.LogDebug(ex, "Error disposing replaced script node {NodeId}.", node.Id);
+                }
             }
         }
 
@@ -415,6 +437,7 @@ namespace Mendako.Scripts
             return new GraphObject
             {
                 VisibleName = source.VisibleName,
+                Description = source.Description,
                 Color = source.Color,
                 Position = new Position
                 {
@@ -438,6 +461,7 @@ namespace Mendako.Scripts
                     .Append('|').Append(instance.IsEnter)
                     .Append('|').Append(instance.SerializedValues)
                     .Append('|').Append(instance.graphObject.VisibleName)
+                    .Append('|').Append(instance.graphObject.Description)
                     .Append('|').Append(instance.graphObject.Position.X.ToString(CultureInfo.InvariantCulture))
                     .Append(',').Append(instance.graphObject.Position.Y.ToString(CultureInfo.InvariantCulture))
                     .Append('|').Append(instance.graphObject.Color?.Value.ToString(CultureInfo.InvariantCulture) ?? "none")
@@ -494,7 +518,8 @@ namespace Mendako.Scripts
                     i.graphObject.VisibleName,
                     i.graphObject.Position.X,
                     i.graphObject.Position.Y,
-                    i.graphObject.Color?.Value))).ToList();
+                    i.graphObject.Color?.Value,
+                    i.graphObject.Description))).ToList();
 
             var snapshot = new GraphVersionSnapshot(graph.Enter?.Id, nodes);
             return JsonSerializer.Serialize(snapshot, SnapshotJsonOptions);
@@ -519,6 +544,7 @@ namespace Mendako.Scripts
                 graphObject = new GraphObject
                 {
                     VisibleName = n.GraphObject.VisibleName,
+                    Description = n.GraphObject.Description,
                     Color = n.GraphObject.Color.HasValue ? new NodeColor(n.GraphObject.Color.Value) : null,
                     Position = new Position { X = n.GraphObject.X, Y = n.GraphObject.Y },
                 },
@@ -540,6 +566,6 @@ namespace Mendako.Scripts
             string SerializedValues,
             GraphObjectSnapshot GraphObject);
 
-        private sealed record GraphObjectSnapshot(string? VisibleName, int X, int Y, uint? Color);
+        private sealed record GraphObjectSnapshot(string? VisibleName, int X, int Y, uint? Color, string? Description = null);
     }
 }

@@ -22,7 +22,8 @@ namespace Mendako.Endpoints
 
                 return await resolver.ProcessMessage(
                     query,
-                    new IPEndPoint(remoteIp, context.Connection.RemotePort)).ConfigureAwait(false);
+                    new IPEndPoint(remoteIp, context.Connection.RemotePort),
+                    cancellationToken).ConfigureAwait(false);
             });
 
             return app;

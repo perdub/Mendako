@@ -7,6 +7,7 @@ namespace Mendako.Models
     {
         public Position Position { get; set; } = new Position();
         public string? VisibleName { get; set; }
+        public string? Description { get; set; }
         public NodeColor? Color { get; set; }
     }
     [ComplexType]

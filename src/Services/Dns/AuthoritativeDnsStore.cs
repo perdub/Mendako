@@ -1,0 +1,525 @@
+using System.Net.Sockets;
+using ARSoft.Tools.Net;
+using ARSoft.Tools.Net.Dns;
+using Mendako.Dns;
+using Mendako.Models;
+using Mendako.Utils;
+using Microsoft.EntityFrameworkCore;
+using IPAddress = System.Net.IPAddress;
+
+namespace Mendako.Services
+{
+    public sealed class AuthoritativeDnsStore(
+        IServiceProvider serviceProvider,
+        NetworkInterfaceMonitorService networkMonitor,
+        ILogger<AuthoritativeDnsStore> logger)
+    {
+        private CompiledZone[] _zones = [];
+
+        public IReadOnlyList<string> LoadedZoneNames => Volatile.Read(ref _zones).Select(z => z.ZoneName).ToList();
+
+        public async Task ReloadAsync(CancellationToken cancellationToken = default)
+        {
+            await using var scope = serviceProvider.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+            var zones = await db.DnsZones
+                .AsNoTracking()
+                .Where(z => z.Enabled)
+                .Include(z => z.Records.Where(r => r.Enabled))
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            UpdateFromZones(zones);
+        }
+
+        public void UpdateFromZones(IEnumerable<DnsZone> zones)
+        {
+            var compiled = zones
+                .Where(z => z.Enabled && !string.IsNullOrWhiteSpace(z.Name))
+                .Select(CompileZone)
+                .OrderByDescending(z => z.ZoneName.Length)
+                .ToArray();
+
+            Interlocked.Exchange(ref _zones, compiled);
+            logger.LogDebug("Authoritative DNS store updated with {ZoneCount} zone(s).", compiled.Length);
+        }
+
+        public bool TryResolve(DnsContext dnsContext, out DnsMessage? response)
+        {
+            response = null;
+            var question = dnsContext.Request?.Questions.FirstOrDefault();
+            if (question is null)
+            {
+                return false;
+            }
+
+            var normalizedDomain = dnsContext.NormalizedDomain;
+            if (string.IsNullOrEmpty(normalizedDomain))
+            {
+                return false;
+            }
+
+            var zones = Volatile.Read(ref _zones);
+            var zone = FindLongestMatchingZone(zones, normalizedDomain, out var relativeName);
+            if (zone is null)
+            {
+                return false;
+            }
+
+            var qName = question.Name;
+            var qType = question.RecordType;
+            var msg = dnsContext.CreateResponse(ReturnCode.NoError);
+            msg.IsAuthoritiveAnswer = true;
+
+            if (TryFindMatchingOwnerRecords(zone, relativeName, out var ownerRecords))
+            {
+                var emitted = EmitRecordsForQuestion(zones, zone, qName, relativeName, qType, ownerRecords, msg.AnswerRecords);
+                if (!emitted && relativeName == "@")
+                {
+                    emitted = TryEmitSynthesizedApexRecords(zone, qName, qType, msg.AnswerRecords);
+                }
+
+                if (!emitted)
+                {
+                    // NODATA (RFC 2308)
+                    msg.AuthorityRecords.Add(BuildSoaRecord(zone));
+                }
+
+                response = msg;
+                return true;
+            }
+
+            // Apex SOA/NS even if no explicit rows exist for "@"
+            if (relativeName == "@" && TryEmitSynthesizedApexRecords(zone, qName, qType, msg.AnswerRecords))
+            {
+                response = msg;
+                return true;
+            }
+
+            if (relativeName == "@")
+            {
+                // Zone apex exists even with zero records -> NODATA
+                msg.AuthorityRecords.Add(BuildSoaRecord(zone));
+                response = msg;
+                return true;
+            }
+
+            // Check if relativeName is an empty non-terminal (subdomain exists below it, e.g. a.b.zone exists and query is b.zone)
+            var prefixDot = $".{relativeName}";
+            if (zone.RecordsByOwner.Keys.Any(k => k.EndsWith(prefixDot, StringComparison.Ordinal)))
+            {
+                msg.AuthorityRecords.Add(BuildSoaRecord(zone));
+                response = msg;
+                return true;
+            }
+
+            // NXDOMAIN (RFC 2308)
+            msg.ReturnCode = ReturnCode.NxDomain;
+            msg.AuthorityRecords.Add(BuildSoaRecord(zone));
+            response = msg;
+            return true;
+        }
+
+        private bool EmitRecordsForQuestion(
+            CompiledZone[] allZones,
+            CompiledZone currentZone,
+            DomainName qName,
+            string relativeName,
+            RecordType qType,
+            List<DnsRecord> ownerRecords,
+            List<DnsRecordBase> answers)
+        {
+            var matchedDirect = false;
+            DnsRecord? cnameRecord = null;
+
+            foreach (var rec in ownerRecords)
+            {
+                if (rec.Type == DnsRecordKind.CName)
+                {
+                    cnameRecord ??= rec;
+                }
+
+                if (qType == RecordType.Any || MatchesKind(rec.Type, qType))
+                {
+                    AddMaterializedRecords(qName, rec, answers);
+                    matchedDirect = true;
+                }
+            }
+
+            if (matchedDirect)
+            {
+                if (qType == RecordType.Any && relativeName == "@")
+                {
+                    _ = TryEmitSynthesizedApexRecords(currentZone, qName, RecordType.Soa, answers);
+                }
+                return true;
+            }
+
+            if (cnameRecord is not null && qType != RecordType.CName)
+            {
+                AddMaterializedRecords(qName, cnameRecord, answers);
+                FollowIntraZoneCName(allZones, cnameRecord.Value, qType, answers, depth: 0);
+                return true;
+            }
+
+            return false;
+        }
+
+        private void FollowIntraZoneCName(
+            CompiledZone[] allZones,
+            string targetFqdn,
+            RecordType qType,
+            List<DnsRecordBase> answers,
+            int depth)
+        {
+            if (depth >= 5 || string.IsNullOrWhiteSpace(targetFqdn))
+            {
+                return;
+            }
+
+            var normalizedTarget = targetFqdn.Trim().TrimEnd('.').ToLowerInvariant();
+            var targetZone = FindLongestMatchingZone(allZones, normalizedTarget, out var targetRelative);
+            if (targetZone is null || !TryFindMatchingOwnerRecords(targetZone, targetRelative, out var targetRecords))
+            {
+                return;
+            }
+
+            var targetName = DomainName.Parse(normalizedTarget);
+            DnsRecord? nextCname = null;
+            var added = false;
+
+            foreach (var rec in targetRecords)
+            {
+                if (rec.Type == DnsRecordKind.CName)
+                {
+                    nextCname ??= rec;
+                }
+
+                if (MatchesKind(rec.Type, qType))
+                {
+                    AddMaterializedRecords(targetName, rec, answers);
+                    added = true;
+                }
+            }
+
+            if (!added && nextCname is not null)
+            {
+                AddMaterializedRecords(targetName, nextCname, answers);
+                FollowIntraZoneCName(allZones, nextCname.Value, qType, answers, depth + 1);
+            }
+        }
+
+        private void AddMaterializedRecords(DomainName qName, DnsRecord rec, List<DnsRecordBase> answers)
+        {
+            var ttl = Math.Max(0, rec.Ttl);
+
+            switch (rec.Type)
+            {
+                case DnsRecordKind.A when IPAddress.TryParse(rec.Value, out var ip4) && ip4.AddressFamily == AddressFamily.InterNetwork:
+                    answers.Add(new ARecord(qName, ttl, ip4));
+                    break;
+
+                case DnsRecordKind.Aaaa when IPAddress.TryParse(rec.Value, out var ip6) && ip6.AddressFamily == AddressFamily.InterNetworkV6:
+                    answers.Add(new AaaaRecord(qName, ttl, ip6));
+                    break;
+
+                case DnsRecordKind.CName when !string.IsNullOrWhiteSpace(rec.Value):
+                    answers.Add(new CNameRecord(qName, ttl, DomainName.Parse(rec.Value.Trim())));
+                    break;
+
+                case DnsRecordKind.Txt:
+                    answers.Add(new TxtRecord(qName, ttl, rec.Value));
+                    break;
+
+                case DnsRecordKind.Mx when !string.IsNullOrWhiteSpace(rec.Value):
+                    answers.Add(new MxRecord(qName, ttl, rec.Priority, DomainName.Parse(rec.Value.Trim())));
+                    break;
+
+                case DnsRecordKind.Ns when !string.IsNullOrWhiteSpace(rec.Value):
+                    answers.Add(new NsRecord(qName, ttl, DomainName.Parse(rec.Value.Trim())));
+                    break;
+
+                case DnsRecordKind.Ptr when !string.IsNullOrWhiteSpace(rec.Value):
+                    answers.Add(new PtrRecord(qName, ttl, DomainName.Parse(rec.Value.Trim())));
+                    break;
+
+                case DnsRecordKind.Srv when !string.IsNullOrWhiteSpace(rec.Value):
+                    answers.Add(new SrvRecord(qName, ttl, rec.Priority, rec.Weight, rec.Port, DomainName.Parse(rec.Value.Trim())));
+                    break;
+
+                case DnsRecordKind.Caa:
+                {
+                    var parts = rec.Value.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length == 2)
+                    {
+                        answers.Add(new CAARecord(qName, ttl, (byte)Math.Clamp((int)rec.Priority, 0, 255), parts[0], parts[1].Trim('"')));
+                    }
+                    break;
+                }
+
+                case DnsRecordKind.InterfaceA:
+                    foreach (var ip in ResolveInterfaceIps(rec.Value, AddressFamily.InterNetwork))
+                    {
+                        answers.Add(new ARecord(qName, ttl, ip));
+                    }
+                    break;
+
+                case DnsRecordKind.InterfaceAAAA:
+                    foreach (var ip in ResolveInterfaceIps(rec.Value, AddressFamily.InterNetworkV6))
+                    {
+                        answers.Add(new AaaaRecord(qName, ttl, ip));
+                    }
+                    break;
+            }
+        }
+
+        private IReadOnlyList<IPAddress> ResolveInterfaceIps(string selector, AddressFamily family)
+        {
+            var interfaces = networkMonitor.CurrentInterfaces;
+            if (interfaces.Count == 0)
+            {
+                interfaces = networkMonitor.ScanAndLogInterfaces();
+            }
+
+            var mode = selector?.Trim() ?? string.Empty;
+            var publicOnly = string.Equals(mode, "public", StringComparison.OrdinalIgnoreCase);
+            var autoPrimary = string.IsNullOrEmpty(mode)
+                || string.Equals(mode, "auto", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(mode, "primary", StringComparison.OrdinalIgnoreCase)
+                || publicOnly;
+
+            var classified = interfaces.Select(NetworkAddressClassifier.ClassifyInterface);
+            var filtered = autoPrimary
+                ? classified.Where(i => string.Equals(i.Category, "primary", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(i.Status, "Up", StringComparison.OrdinalIgnoreCase))
+                : classified.Where(i => string.Equals(i.Name, mode, StringComparison.OrdinalIgnoreCase));
+
+            var ips = new List<IPAddress>();
+            foreach (var iface in filtered)
+            {
+                foreach (var addr in iface.Addresses)
+                {
+                    if (string.Equals(addr.Scope, "loopback", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(addr.Scope, "link-local", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (publicOnly && !string.Equals(addr.Scope, "public", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (IPAddress.TryParse(addr.Address, out var ip) && ip.AddressFamily == family)
+                    {
+                        ips.Add(ip);
+                    }
+                }
+            }
+
+            return ips.Distinct().ToList();
+        }
+
+        private static bool TryEmitSynthesizedApexRecords(
+            CompiledZone zone,
+            DomainName qName,
+            RecordType qType,
+            List<DnsRecordBase> answers)
+        {
+            if (qType == RecordType.Soa)
+            {
+                answers.Add(BuildSoaRecord(zone, qName));
+                return true;
+            }
+
+            if (qType == RecordType.Ns)
+            {
+                var nsName = string.IsNullOrWhiteSpace(zone.PrimaryNs)
+                    ? $"ns1.{zone.ZoneName}"
+                    : zone.PrimaryNs;
+                answers.Add(new NsRecord(qName, Math.Max(60, zone.MinimumTtl), DomainName.Parse(nsName)));
+                return true;
+            }
+
+            return false;
+        }
+
+        private static SoaRecord BuildSoaRecord(CompiledZone zone, DomainName? overrideName = null)
+        {
+            var zoneDomain = overrideName ?? DomainName.Parse(zone.ZoneName);
+            var ns = DomainName.Parse(string.IsNullOrWhiteSpace(zone.PrimaryNs) ? $"ns1.{zone.ZoneName}" : zone.PrimaryNs);
+            var email = DomainName.Parse(string.IsNullOrWhiteSpace(zone.AdminEmail) ? $"hostmaster.{zone.ZoneName}" : zone.AdminEmail);
+
+            return new SoaRecord(
+                zoneDomain,
+                Math.Max(60, zone.MinimumTtl),
+                ns,
+                email,
+                zone.Serial,
+                zone.Refresh,
+                zone.Retry,
+                zone.Expire,
+                zone.MinimumTtl);
+        }
+
+        private static bool TryFindMatchingOwnerRecords(
+            CompiledZone zone,
+            string relativeName,
+            out List<DnsRecord> records)
+        {
+            if (zone.RecordsByOwner.TryGetValue(relativeName, out records!))
+            {
+                return true;
+            }
+
+            if (relativeName == "@")
+            {
+                records = [];
+                return false;
+            }
+
+            // RFC 4592 wildcard lookup: strip leftmost labels and test "*.<rest>", then "*"
+            var current = relativeName;
+            while (true)
+            {
+                var dotIdx = current.IndexOf('.');
+                if (dotIdx < 0)
+                {
+                    break;
+                }
+
+                current = current[(dotIdx + 1)..];
+                if (zone.RecordsByOwner.TryGetValue($"*.{current}", out records!))
+                {
+                    return true;
+                }
+            }
+
+            if (zone.RecordsByOwner.TryGetValue("*", out records!))
+            {
+                return true;
+            }
+
+            records = [];
+            return false;
+        }
+
+        private static CompiledZone? FindLongestMatchingZone(
+            CompiledZone[] zones,
+            string normalizedDomain,
+            out string relativeName)
+        {
+            foreach (var zone in zones)
+            {
+                if (string.Equals(normalizedDomain, zone.ZoneName, StringComparison.Ordinal))
+                {
+                    relativeName = "@";
+                    return zone;
+                }
+
+                if (normalizedDomain.Length > zone.ZoneName.Length + 1
+                    && normalizedDomain.EndsWith(zone.ZoneName, StringComparison.Ordinal)
+                    && normalizedDomain[normalizedDomain.Length - zone.ZoneName.Length - 1] == '.')
+                {
+                    relativeName = normalizedDomain[..(normalizedDomain.Length - zone.ZoneName.Length - 1)];
+                    return zone;
+                }
+            }
+
+            relativeName = string.Empty;
+            return null;
+        }
+
+        private static bool MatchesKind(DnsRecordKind kind, RecordType qType)
+        {
+            return kind switch
+            {
+                DnsRecordKind.A or DnsRecordKind.InterfaceA => qType == RecordType.A,
+                DnsRecordKind.Aaaa or DnsRecordKind.InterfaceAAAA => qType == RecordType.Aaaa,
+                DnsRecordKind.CName => qType == RecordType.CName,
+                DnsRecordKind.Txt => qType == RecordType.Txt,
+                DnsRecordKind.Mx => qType == RecordType.Mx,
+                DnsRecordKind.Ns => qType == RecordType.Ns,
+                DnsRecordKind.Ptr => qType == RecordType.Ptr,
+                DnsRecordKind.Srv => qType == RecordType.Srv,
+                DnsRecordKind.Caa => qType == RecordType.CAA,
+                _ => false,
+            };
+        }
+
+        private static CompiledZone CompileZone(DnsZone zone)
+        {
+            var zoneName = zone.Name.Trim().TrimEnd('.').ToLowerInvariant();
+            var byOwner = new Dictionary<string, List<DnsRecord>>(StringComparer.Ordinal);
+
+            foreach (var rec in zone.Records.Where(r => r.Enabled))
+            {
+                var rel = NormalizeRelativeName(rec.Name, zoneName);
+                if (!byOwner.TryGetValue(rel, out var list))
+                {
+                    list = [];
+                    byOwner[rel] = list;
+                }
+
+                list.Add(rec);
+            }
+
+            return new CompiledZone(
+                zoneName,
+                zone.PrimaryNs.Trim().TrimEnd('.').ToLowerInvariant(),
+                NormalizeRName(zone.AdminEmail, zoneName),
+                zone.Serial,
+                zone.Refresh,
+                zone.Retry,
+                zone.Expire,
+                zone.MinimumTtl,
+                byOwner);
+        }
+
+        internal static string NormalizeRelativeName(string rawName, string zoneName)
+        {
+            var n = rawName.Trim().TrimEnd('.').ToLowerInvariant();
+            if (string.IsNullOrEmpty(n) || n == "@" || string.Equals(n, zoneName, StringComparison.Ordinal))
+            {
+                return "@";
+            }
+
+            var suffix = $".{zoneName}";
+            if (n.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                n = n[..^suffix.Length];
+            }
+
+            return string.IsNullOrEmpty(n) ? "@" : n;
+        }
+
+        private static string NormalizeRName(string emailOrRName, string zoneName)
+        {
+            if (string.IsNullOrWhiteSpace(emailOrRName))
+            {
+                return $"hostmaster.{zoneName}";
+            }
+
+            var trimmed = emailOrRName.Trim().TrimEnd('.');
+            var atIdx = trimmed.IndexOf('@');
+            if (atIdx > 0)
+            {
+                var local = trimmed[..atIdx].Replace(".", "\\.", StringComparison.Ordinal);
+                return $"{local}.{trimmed[(atIdx + 1)..]}";
+            }
+
+            return trimmed;
+        }
+
+        private sealed record CompiledZone(
+            string ZoneName,
+            string PrimaryNs,
+            string AdminEmail,
+            uint Serial,
+            int Refresh,
+            int Retry,
+            int Expire,
+            int MinimumTtl,
+            Dictionary<string, List<DnsRecord>> RecordsByOwner);
+    }
+}

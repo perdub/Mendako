@@ -35,12 +35,12 @@ namespace tests.Scripts
                 [Property(Name = "Tag", Description = "Test tag")]
                 public string Tag { get; set; } = "default-tag";
 
-                public override async ValueTask Process(DnsContext dnsContext)
+                public override async ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
                 {
                     var domain = dnsContext.Domain;
                     if (!string.IsNullOrEmpty(domain) && Next is not null)
                     {
-                        await Next.Process(dnsContext).ConfigureAwait(false);
+                        await Next.Process(dnsContext, cancellationToken).ConfigureAwait(false);
                     }
                 }
             }
@@ -204,7 +204,7 @@ namespace tests.Scripts
                 {
                     private string Helper() => "ok";
 
-                    public override ValueTask Process(DnsContext dnsContext)
+                    public override ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
                     {
                         var d = dnsContext.Domain;
                         var h = Helper();
@@ -225,7 +225,7 @@ namespace tests.Scripts
             var prefixCode = """
                 public class PrefixSample : DnsScript
                 {
-                    public override ValueTask Process(DnsContext dnsContext)
+                    public override ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
                     {
                         Ret
                     }
@@ -265,7 +265,7 @@ namespace tests.Scripts
                 {
                     private string _prefix = "x";
 
-                    public override ValueTask Process(DnsContext dnsContext)
+                    public override ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
                     {
                         var text = string.Join(",", dnsContext.Domain, _prefix);
                         return ValueTask.CompletedTask;
@@ -315,12 +315,12 @@ namespace tests.Scripts
             Assert.DoesNotContain("_prefix", renamedText, StringComparison.Ordinal);
 
             // 5. Format document
-            var unformatted = "public class Fmt:DnsScript{public override ValueTask Process(DnsContext c){return ValueTask.CompletedTask;}}";
+            var unformatted = "public class Fmt:DnsScript{public override ValueTask Process(DnsContext c,CancellationToken ct=default){return ValueTask.CompletedTask;}}";
             var formatEdits = await session.FormatDocumentAsync(unformatted);
             Assert.NotEmpty(formatEdits);
 
             // 6. Code fixes (missing abstract member or missing using)
-            var incomplete = "public class MissingUsing : DnsScript { public void M() { var sb = new StringBuilder(); } public override ValueTask Process(DnsContext ctx) => ValueTask.CompletedTask; }";
+            var incomplete = "public class MissingUsing : DnsScript { public void M() { var sb = new StringBuilder(); } public override ValueTask Process(DnsContext ctx, CancellationToken ct = default) => ValueTask.CompletedTask; }";
             var sbCol = incomplete.IndexOf("StringBuilder", StringComparison.Ordinal) + 2;
             var actions = await session.GetCodeActionsAsync(incomplete, 1, sbCol, 1, sbCol);
             Assert.NotEmpty(actions);

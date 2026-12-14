@@ -104,6 +104,23 @@ const EDGE_TYPES = {
   pipeline: PipelineEdge,
 };
 
+function parseCollectionHandle(
+  sourceHandle: string,
+  links: PipelineNode['links'],
+): { link: PipelineNode['links'][number]; index: number } | null {
+  for (const link of links) {
+    if (!link.isCollection) continue;
+    const prefix = `${link.key}:`;
+    if (sourceHandle.startsWith(prefix)) {
+      const idx = Number(sourceHandle.slice(prefix.length));
+      if (Number.isInteger(idx) && idx >= 0) {
+        return { link, index: idx };
+      }
+    }
+  }
+  return null;
+}
+
 function clonePipelineNode(node: PipelineNode): PipelineNode {
   return {
     ...node,
@@ -111,8 +128,12 @@ function clonePipelineNode(node: PipelineNode): PipelineNode {
     properties: node.properties.map((p) => ({
       ...p,
       value: Array.isArray(p.value) ? [...p.value] : p.value,
+      ...(p.options ? { options: [...p.options] } : {}),
     })),
-    links: node.links.map((l) => ({ ...l })),
+    links: node.links.map((l) => ({
+      ...l,
+      ...(l.targetIds ? { targetIds: [...l.targetIds] } : {}),
+    })),
   };
 }
 
@@ -179,12 +200,84 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
     return () => window.clearTimeout(timer);
   }, [clipboardStatus]);
 
+  const syncCollectionHandles = useCallback(
+    (edgesSnapshot: Edge[]) => {
+      const updatesByNode = new Map<string, Map<string, string[]>>();
+
+      setRfNodes((nds) => {
+        const nextNodes = nds.map((rfNode) => {
+          const pNode = rfNode.data?.node as PipelineNode | undefined;
+          if (!pNode || !pNode.links.some((l) => l.isCollection)) return rfNode;
+
+          let changed = false;
+          const linkTargets = new Map<string, string[]>();
+          const nextLinks = pNode.links.map((link) => {
+            if (!link.isCollection) return link;
+            const matching = edgesSnapshot
+              .filter(
+                (e) =>
+                  e.source === rfNode.id &&
+                  (e.sourceHandle ?? '').startsWith(`${link.key}:`),
+              )
+              .sort(
+                (a, b) =>
+                  Number((a.sourceHandle ?? '').slice(link.key.length + 1)) -
+                  Number((b.sourceHandle ?? '').slice(link.key.length + 1)),
+              );
+            const nextTargets = matching.map((e) => e.target);
+            linkTargets.set(link.key, nextTargets);
+            const prevTargets = link.targetIds ?? [];
+            if (
+              prevTargets.length !== nextTargets.length ||
+              prevTargets.some((id, i) => id !== nextTargets[i])
+            ) {
+              changed = true;
+              return { ...link, targetIds: nextTargets };
+            }
+            return link;
+          });
+
+          if (linkTargets.size > 0) {
+            updatesByNode.set(rfNode.id, linkTargets);
+          }
+
+          return changed
+            ? { ...rfNode, data: { ...rfNode.data, node: { ...pNode, links: nextLinks } } }
+            : rfNode;
+        });
+        return nextNodes;
+      });
+
+      return edgesSnapshot.map((edge) => {
+        const nodeTargets = updatesByNode.get(edge.source);
+        if (!nodeTargets || !edge.sourceHandle) return edge;
+        for (const [linkKey, targets] of nodeTargets.entries()) {
+          const prefix = `${linkKey}:`;
+          if (!edge.sourceHandle.startsWith(prefix)) continue;
+          const newIdx = targets.indexOf(edge.target);
+          if (newIdx >= 0) {
+            const newHandle = `${linkKey}:${newIdx}`;
+            return edge.sourceHandle === newHandle
+              ? edge
+              : {
+                  ...edge,
+                  id: `${edge.source}:${newHandle}->${edge.target}`,
+                  sourceHandle: newHandle,
+                };
+          }
+        }
+        return edge;
+      });
+    },
+    [setRfNodes],
+  );
+
   const handleDeleteEdgeById = useCallback(
     (edgeId: string) => {
-      setRfEdges((eds) => eds.filter((e) => e.id !== edgeId));
+      setRfEdges((eds) => syncCollectionHandles(eds.filter((e) => e.id !== edgeId)));
       setDirty(true);
     },
-    [setRfEdges],
+    [setRfEdges, syncCollectionHandles],
   );
 
   const buildFlowStateFromGraph = useCallback(
@@ -223,8 +316,38 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
 
       const nextEdges: Edge[] = [];
       for (const node of sourceGraph.nodes) {
-        const hasMultiLinks = node.links.length > 1;
+        const hasMultiLinks =
+          node.links.length > 1 || node.links.some((l) => Boolean(l.isCollection));
         for (const link of node.links) {
+          if (link.isCollection) {
+            const targets = link.targetIds ?? [];
+            targets.forEach((targetId, idx) => {
+              if (!targetId) return;
+              const handleKey = `${link.key}:${idx}`;
+              nextEdges.push({
+                id: `${node.id}:${handleKey}->${targetId}`,
+                source: node.id,
+                sourceHandle: handleKey,
+                target: targetId,
+                type: 'pipeline',
+                animated: settings.animatedEdges,
+                markerEnd: {
+                  type: MarkerType.ArrowClosed,
+                  color: settings.edgeColor,
+                  width: 18,
+                  height: 18,
+                },
+                data: {
+                  edgeKind: settings.edgeType,
+                  edgeColor: settings.edgeColor,
+                  linkLabel: `${link.label} #${idx + 1}`,
+                  onDeleteEdge: handleDeleteEdgeById,
+                },
+              });
+            });
+            continue;
+          }
+
           if (!link.targetId) continue;
           nextEdges.push({
             id: `${node.id}:${link.key}->${link.targetId}`,
@@ -426,10 +549,12 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           return n.id !== nodeId;
         }),
       );
-      setRfEdges((eds) => eds.filter((e) => e.source !== nodeId && e.target !== nodeId));
+      setRfEdges((eds) =>
+        syncCollectionHandles(eds.filter((e) => e.source !== nodeId && e.target !== nodeId)),
+      );
       setDirty(true);
     },
-    [setRfEdges, setRfNodes],
+    [setRfEdges, setRfNodes, syncCollectionHandles],
   );
 
   const handleDeleteSelectedNodes = useCallback(() => {
@@ -438,11 +563,13 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
 
     setRfNodes((nds) => nds.filter((n) => !deletableIds.has(n.id)));
     setRfEdges((eds) =>
-      eds.filter((e) => !deletableIds.has(e.source) && !deletableIds.has(e.target)),
+      syncCollectionHandles(
+        eds.filter((e) => !deletableIds.has(e.source) && !deletableIds.has(e.target)),
+      ),
     );
     setDirty(true);
     setMenu(null);
-  }, [selectedCopyableNodes, setRfEdges, setRfNodes]);
+  }, [selectedCopyableNodes, setRfEdges, setRfNodes, syncCollectionHandles]);
 
   const createEdgeObject = useCallback(
     (
@@ -457,8 +584,19 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
         : rfNodes.find((n) => n.id === source);
       const sourcePNode =
         sourceNodeOverride ?? (sourceRfNode?.data?.node as PipelineNode | undefined);
-      const hasMultiLinks = (sourcePNode?.links.length ?? 0) > 1;
-      const matchedLink = sourcePNode?.links.find((l) => l.key === sourceHandle);
+      const collectionMatch = sourcePNode
+        ? parseCollectionHandle(sourceHandle, sourcePNode.links)
+        : null;
+      const hasMultiLinks =
+        (sourcePNode?.links.length ?? 0) > 1 ||
+        Boolean(sourcePNode?.links.some((l) => l.isCollection));
+      const matchedLink =
+        collectionMatch?.link ?? sourcePNode?.links.find((l) => l.key === sourceHandle);
+      const linkLabel = collectionMatch
+        ? `${collectionMatch.link.label} #${collectionMatch.index + 1}`
+        : hasMultiLinks
+          ? (matchedLink?.label ?? sourceHandle)
+          : undefined;
 
       return {
         id: `${source}:${sourceHandle}->${target}`,
@@ -477,7 +615,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
         data: {
           edgeKind: settings.edgeType,
           edgeColor: settings.edgeColor,
-          linkLabel: hasMultiLinks ? (matchedLink?.label ?? sourceHandle) : undefined,
+          linkLabel,
           onDeleteEdge: handleDeleteEdgeById,
         },
       };
@@ -695,6 +833,52 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
     (connection: Connection) => {
       if (!connection.source || !connection.target) return;
       const sourceHandle = connection.sourceHandle ?? 'Next';
+      const sourceRfNode = rfNodes.find((n) => n.id === connection.source);
+      const sourcePNode = sourceRfNode?.data?.node as PipelineNode | undefined;
+      const collectionMatch = sourcePNode
+        ? parseCollectionHandle(sourceHandle, sourcePNode.links)
+        : null;
+
+      if (collectionMatch && sourcePNode) {
+        const { link, index } = collectionMatch;
+        const currentTargets = [...(link.targetIds ?? [])];
+        if (index < currentTargets.length) {
+          currentTargets[index] = connection.target;
+        } else {
+          currentTargets.push(connection.target);
+        }
+        const resolvedIdx = index < currentTargets.length - 1 ? index : currentTargets.length - 1;
+        const resolvedHandle = `${link.key}:${resolvedIdx}`;
+
+        setRfNodes((nds) =>
+          nds.map((n) => {
+            if (n.id !== connection.source) return n;
+            const node = n.data?.node as PipelineNode;
+            return {
+              ...n,
+              data: {
+                ...n.data,
+                node: {
+                  ...node,
+                  links: node.links.map((l) =>
+                    l.key === link.key ? { ...l, targetIds: currentTargets } : l,
+                  ),
+                },
+              },
+            };
+          }),
+        );
+
+        setRfEdges((eds) => {
+          const filtered = eds.filter(
+            (e) => !(e.source === connection.source && (e.sourceHandle ?? '') === resolvedHandle),
+          );
+          return [...filtered, createEdgeObject(connection.source!, resolvedHandle, connection.target!)];
+        });
+        setDirty(true);
+        return;
+      }
+
       setRfEdges((eds) => {
         const filtered = eds.filter(
           (e) => !(e.source === connection.source && (e.sourceHandle ?? 'Next') === sourceHandle),
@@ -703,7 +887,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       });
       setDirty(true);
     },
-    [createEdgeObject, setRfEdges],
+    [createEdgeObject, rfNodes, setRfEdges, setRfNodes],
   );
 
   const handleConnectStart = useCallback((_: unknown, params: OnConnectStartParams) => {
@@ -840,6 +1024,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       isEnter: false,
       graphObject: {
         visibleName: null,
+        description: null,
         x: Math.round(menu.flowX),
         y: Math.round(menu.flowY),
         color: null,
@@ -847,8 +1032,13 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       properties: descriptor.properties.map((p) => ({
         ...p,
         value: Array.isArray(p.value) ? [...p.value] : p.value,
+        ...(p.options ? { options: [...p.options] } : {}),
       })),
-      links: descriptor.links.map((l) => ({ ...l, targetId: null })),
+      links: descriptor.links.map((l) => ({
+        ...l,
+        targetId: null,
+        ...(l.isCollection ? { targetIds: [] } : {}),
+      })),
     };
 
     const newRfNode: Node = {
@@ -870,12 +1060,56 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
 
     if (menu.pendingConnection) {
       const { source, sourceHandle } = menu.pendingConnection;
-      setRfEdges((eds) => {
-        const filtered = eds.filter(
-          (e) => !(e.source === source && (e.sourceHandle ?? 'Next') === sourceHandle),
+      const sourceRfNode = rfNodes.find((n) => n.id === source);
+      const sourcePNode = sourceRfNode?.data?.node as PipelineNode | undefined;
+      const collectionMatch = sourcePNode
+        ? parseCollectionHandle(sourceHandle, sourcePNode.links)
+        : null;
+
+      if (collectionMatch && sourcePNode) {
+        const { link, index } = collectionMatch;
+        const currentTargets = [...(link.targetIds ?? [])];
+        if (index < currentTargets.length) {
+          currentTargets[index] = newId;
+        } else {
+          currentTargets.push(newId);
+        }
+        const resolvedIdx = index < currentTargets.length - 1 ? index : currentTargets.length - 1;
+        const resolvedHandle = `${link.key}:${resolvedIdx}`;
+
+        setRfNodes((nds) =>
+          nds.map((n) => {
+            if (n.id !== source) return n;
+            const node = n.data?.node as PipelineNode;
+            return {
+              ...n,
+              data: {
+                ...n.data,
+                node: {
+                  ...node,
+                  links: node.links.map((l) =>
+                    l.key === link.key ? { ...l, targetIds: currentTargets } : l,
+                  ),
+                },
+              },
+            };
+          }),
         );
-        return [...filtered, createEdgeObject(source, sourceHandle, newId)];
-      });
+
+        setRfEdges((eds) => {
+          const filtered = eds.filter(
+            (e) => !(e.source === source && (e.sourceHandle ?? '') === resolvedHandle),
+          );
+          return [...filtered, createEdgeObject(source, resolvedHandle, newId)];
+        });
+      } else {
+        setRfEdges((eds) => {
+          const filtered = eds.filter(
+            (e) => !(e.source === source && (e.sourceHandle ?? 'Next') === sourceHandle),
+          );
+          return [...filtered, createEdgeObject(source, sourceHandle, newId)];
+        });
+      }
     }
 
     setDirty(true);
@@ -894,6 +1128,25 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       nodes: rfNodes.map((rfNode) => {
         const pNode = rfNode.data.node as PipelineNode;
         const links = pNode.links.map((link) => {
+          if (link.isCollection) {
+            const targetIds = rfEdges
+              .filter(
+                (e) =>
+                  e.source === rfNode.id &&
+                  (e.sourceHandle ?? '').startsWith(`${link.key}:`),
+              )
+              .sort(
+                (a, b) =>
+                  Number((a.sourceHandle ?? '').slice(link.key.length + 1)) -
+                  Number((b.sourceHandle ?? '').slice(link.key.length + 1)),
+              )
+              .map((e) => e.target);
+            return {
+              ...link,
+              targetId: targetIds[0] ?? null,
+              targetIds,
+            };
+          }
           const matchingEdge = rfEdges.find(
             (e) => e.source === rfNode.id && (e.sourceHandle ?? 'Next') === link.key,
           );
@@ -906,6 +1159,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           ...pNode,
           graphObject: {
             visibleName: pNode.graphObject.visibleName?.trim() || null,
+            description: pNode.graphObject.description?.trim() || null,
             x: Math.round(rfNode.position.x),
             y: Math.round(rfNode.position.y),
             color: pNode.graphObject.color || null,
@@ -934,7 +1188,23 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
         }
 
         const links: Record<string, string | null> = {};
+        const multiLinks: Record<string, string[]> = {};
         for (const link of pNode.links) {
+          if (link.isCollection) {
+            multiLinks[link.key] = rfEdges
+              .filter(
+                (e) =>
+                  e.source === rfNode.id &&
+                  (e.sourceHandle ?? '').startsWith(`${link.key}:`),
+              )
+              .sort(
+                (a, b) =>
+                  Number((a.sourceHandle ?? '').slice(link.key.length + 1)) -
+                  Number((b.sourceHandle ?? '').slice(link.key.length + 1)),
+              )
+              .map((e) => e.target);
+            continue;
+          }
           const matchingEdge = rfEdges.find(
             (e) => e.source === rfNode.id && (e.sourceHandle ?? 'Next') === link.key,
           );
@@ -946,12 +1216,14 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           scriptFullName: pNode.scriptFullName,
           graphObject: {
             visibleName: pNode.graphObject.visibleName?.trim() || null,
+            description: pNode.graphObject.description?.trim() || null,
             x: Math.round(rfNode.position.x),
             y: Math.round(rfNode.position.y),
             color: pNode.graphObject.color || null,
           },
           properties,
           links,
+          multiLinks,
         };
       }),
     };
@@ -1107,8 +1379,14 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           onPaneContextMenu={handlePaneContextMenu}
           onNodeContextMenu={handleNodeContextMenu}
           onSelectionContextMenu={handleSelectionContextMenu}
-          onEdgesDelete={() => setDirty(true)}
-          onNodesDelete={() => setDirty(true)}
+          onEdgesDelete={() => {
+            setRfEdges((eds) => syncCollectionHandles(eds));
+            setDirty(true);
+          }}
+          onNodesDelete={() => {
+            setRfEdges((eds) => syncCollectionHandles(eds));
+            setDirty(true);
+          }}
           onMoveEnd={(_, viewport) => savePipelineViewport(viewport)}
           defaultViewport={initialViewport ?? undefined}
           fitView={!initialViewport}

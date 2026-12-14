@@ -12,13 +12,13 @@ namespace Mendako.Scripts.Default.Dns
 
         [Property(Name = "Fallback")]
         public DnsScript Fallback { get; set; }
-        public override ValueTask Process(DnsContext dnsContext)
+        public override ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
         {
             var isMatch = Regex.Match(dnsContext.Domain, _Regex).Success;
             if (isMatch)
-                return Next!.Process(dnsContext);
+                return Next!.Process(dnsContext, cancellationToken);
             else
-                return Fallback.Process(dnsContext);
+                return Fallback.Process(dnsContext, cancellationToken);
         }
     }
 }

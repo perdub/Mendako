@@ -8,9 +8,9 @@ namespace Mendako.Scripts.Default.Dns
     /// </summary>
     public class DnsEnter : DnsScript
     {
-        public override ValueTask Process(DnsContext dnsContext)
+        public override ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
         {
-            return Next!.Process(dnsContext);                        
+            return Next!.Process(dnsContext, cancellationToken);
         }
     }
 }

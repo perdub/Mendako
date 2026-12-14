@@ -16,6 +16,7 @@ export interface CopiedNodeConfigPayload {
   kind: 'mendako-node-config';
   scriptFullName: string;
   visibleName: string | null;
+  description?: string | null;
   colorHex: string | null;
   orientation: NodeOrientation;
   properties: Record<string, unknown>;
@@ -28,13 +29,14 @@ export interface SerializedPipelineNode {
   missingScriptFullName?: string | null;
   graphObject: {
     visibleName: string | null;
+    description?: string | null;
     x: number;
     y: number;
     color: string | null;
   };
   orientation: NodeOrientation;
   properties: Record<string, unknown>;
-  links?: Array<{ key: string; label: string }>;
+  links?: Array<{ key: string; label: string; isCollection?: boolean }>;
   propertyDefs?: NodeProperty[];
 }
 
@@ -108,7 +110,7 @@ function isCompatiblePropertyValue(
   if (kind === 'number') {
     return value === null || (typeof value === 'number' && Number.isFinite(value));
   }
-  if (kind === 'string') {
+  if (kind === 'string' || kind === 'enum') {
     return value === null || typeof value === 'string';
   }
   if (kind === 'array') {
@@ -198,6 +200,7 @@ export function buildCopiedNodeConfig(
     kind: 'mendako-node-config',
     scriptFullName: node.scriptFullName,
     visibleName: node.graphObject.visibleName?.trim() || null,
+    description: node.graphObject.description?.trim() || null,
     colorHex: node.graphObject.color ?? null,
     orientation,
     properties,
@@ -296,6 +299,10 @@ export function applyCopiedNodeConfig(
     ? config.visibleName.trim()
     : (targetNode.graphObject.visibleName ?? null);
 
+  const nextDescription = config.description?.trim()
+    ? config.description.trim()
+    : (targetNode.graphObject.description ?? null);
+
   const nextColor =
     typeof config.colorHex === 'string' && config.colorHex.trim()
       ? config.colorHex.trim()
@@ -310,6 +317,7 @@ export function applyCopiedNodeConfig(
       graphObject: {
         ...targetNode.graphObject,
         visibleName: nextVisibleName,
+        description: nextDescription,
         color: nextColor,
       },
       properties: nextProperties,
@@ -352,13 +360,18 @@ export function buildCopiedGraphNodes(
       ...(missingScriptFullName ? { missingScriptFullName } : {}),
       graphObject: {
         visibleName: pNode.graphObject.visibleName?.trim() || null,
+        description: pNode.graphObject.description?.trim() || null,
         x: Math.round(rfNode.position.x),
         y: Math.round(rfNode.position.y),
         color: pNode.graphObject.color ?? null,
       },
       orientation,
       properties,
-      links: pNode.links.map((l) => ({ key: l.key, label: l.label })),
+      links: pNode.links.map((l) => ({
+        key: l.key,
+        label: l.label,
+        ...(l.isCollection ? { isCollection: true } : {}),
+      })),
       propertyDefs: pNode.properties.map((p) => ({
         ...p,
         value: clonePropertyValue(p.value),
@@ -481,16 +494,26 @@ function buildLinksFromSerialized(
   descriptor: ScriptDescriptor | undefined,
   outgoingEdges: SerializedPipelineEdge[],
 ): NodeLink[] {
-  if (descriptor) {
-    return descriptor.links.map((l) => ({ ...l, targetId: null }));
-  }
+  const baseLinks = descriptor
+    ? descriptor.links.map((l) => ({ ...l, targetId: null, targetIds: l.isCollection ? [] : undefined }))
+    : Array.isArray(serialized.links) && serialized.links.length > 0
+      ? serialized.links.map((l) => ({
+          key: l.key,
+          label: l.label || l.key,
+          targetId: null,
+          ...(l.isCollection ? { isCollection: true, targetIds: [] } : {}),
+        }))
+      : null;
 
-  if (Array.isArray(serialized.links) && serialized.links.length > 0) {
-    return serialized.links.map((l) => ({
-      key: l.key,
-      label: l.label || l.key,
-      targetId: null,
-    }));
+  if (baseLinks) {
+    return baseLinks.map((l) => {
+      if (!l.isCollection) return l;
+      const matchedTargets = outgoingEdges
+        .filter((e) => e.sourceHandle.startsWith(`${l.key}:`))
+        .sort((a, b) => Number(a.sourceHandle.slice(l.key.length + 1)) - Number(b.sourceHandle.slice(l.key.length + 1)))
+        .map((e) => e.target);
+      return { ...l, targetIds: matchedTargets };
+    });
   }
 
   const seen = new Set<string>();
@@ -559,6 +582,7 @@ export function materializePastedGraph(
       isEnter: false,
       graphObject: {
         visibleName: src.graphObject?.visibleName?.trim() || null,
+        description: src.graphObject?.description?.trim() || null,
         x: nextX,
         y: nextY,
         color: src.graphObject?.color ?? null,

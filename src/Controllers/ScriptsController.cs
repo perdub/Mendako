@@ -22,20 +22,19 @@ namespace Mendako.Controllers
                 [Property(Name = "Blocked Suffix", Description = "Domain suffix to block with NXDOMAIN")]
                 public string BlockedSuffix { get; set; } = ".ads.example";
 
-                public override async ValueTask Process(DnsContext dnsContext)
+                public override async ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
                 {
                     var question = dnsContext.Request.Questions.FirstOrDefault();
                     if (question is not null && question.Name.ToString().EndsWith(BlockedSuffix, StringComparison.OrdinalIgnoreCase))
                     {
-                        var response = dnsContext.Request.CreateResponseInstance();
-                        response.ReturnCode = ReturnCode.NxDomain;
+                        var response = dnsContext.CreateResponse(ReturnCode.NxDomain);
                         dnsContext.Response = response;
                         return;
                     }
 
                     if (Next is not null)
                     {
-                        await Next.Process(dnsContext).ConfigureAwait(false);
+                        await Next.Process(dnsContext, cancellationToken).ConfigureAwait(false);
                     }
                 }
             }

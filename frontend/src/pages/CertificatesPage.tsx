@@ -379,8 +379,8 @@ export function CertificatesPage({ onCertificatesChanged }: CertificatesPageProp
                 className="mt-1.5 w-full rounded border border-[#363636] bg-[#1e1e1e] px-3 py-1.5 text-xs text-white focus:border-[var(--accent)] focus:outline-none"
               >
                 <option value="http-01">HTTP-01 (port 80)</option>
-                <option value="dns-01" disabled>
-                  DNS-01 (requires authoritative DNS node)
+                <option value="dns-01">
+                  DNS-01 (authoritative DNS zones)
                 </option>
               </select>
             </div>

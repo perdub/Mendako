@@ -4,5 +4,6 @@ namespace Mendako.DTOs
         string? VisibleName,
         int X,
         int Y,
-        string? Color);
+        string? Color,
+        string? Description = null);
 }

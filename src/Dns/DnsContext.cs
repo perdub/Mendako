@@ -11,10 +11,17 @@ namespace Mendako.Dns
         public TransportProtocol TransportProtocol { get; private set; }
         public IPEndPoint RemoteEndpoint { get; private set; }
 
+        public FilterVerdict Verdict { get; set; }
+
         /// <summary>
-        /// Assumed if RFC 9619 is correct, we can use this.
+        /// Queried domain preserving the client's original 0x20 casing without trailing dot.
         /// </summary>
         public string Domain => Request?.Questions.FirstOrDefault()?.Name.ToString().TrimEnd('.') ?? string.Empty;
+
+        /// <summary>
+        /// Lower-case normalized queried domain for case-insensitive matching and cache keys.
+        /// </summary>
+        public string NormalizedDomain => Domain.ToLowerInvariant();
 
 
         public DnsContext()
@@ -29,13 +36,18 @@ namespace Mendako.Dns
 
         }
 
+        public DnsMessage CreateResponse(ReturnCode returnCode = ReturnCode.NoError)
+        {
+            var response = Request?.CreateResponseInstance() ?? new DnsMessage();
+            response.ReturnCode = returnCode;
+            return response;
+        }
+
         public void TcpUpgrade()
         {
-            Response = new DnsMessage()
-            {
-                ReturnCode = ReturnCode.NoError,
-                IsTruncated = true
-            };
+            var response = CreateResponse(ReturnCode.NoError);
+            response.IsTruncated = true;
+            Response = response;
         }
     }
 }

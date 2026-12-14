@@ -7,5 +7,6 @@ namespace Mendako.DTOs
         string ScriptFullName,
         GraphObjectDto GraphObject,
         IReadOnlyDictionary<string, JsonElement?>? Properties,
-        IReadOnlyDictionary<string, Guid?>? Links);
+        IReadOnlyDictionary<string, Guid?>? Links,
+        IReadOnlyDictionary<string, IReadOnlyList<Guid?>?>? MultiLinks = null);
 }

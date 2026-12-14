@@ -190,9 +190,10 @@ namespace Mendako.Services
                 var challengeType = string.IsNullOrWhiteSpace(request.ChallengeType)
                     ? config.ChallengeType
                     : request.ChallengeType.Trim().ToLowerInvariant();
-                if (!string.Equals(challengeType, "http-01", StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(challengeType, "http-01", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(challengeType, "dns-01", StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new InvalidOperationException($"Challenge '{challengeType}' is not supported yet.");
+                    throw new InvalidOperationException($"Challenge '{challengeType}' is not supported.");
                 }
 
                 var environment = string.Equals(request.Environment, "staging", StringComparison.OrdinalIgnoreCase)
@@ -204,7 +205,14 @@ namespace Mendako.Services
 
                 var acme = await CreateAcmeContextAsync(environment, email).ConfigureAwait(false);
                 var order = await CreateOrderAsync(acme, targets).ConfigureAwait(false);
-                await FulfillHttpAuthorizationsAsync(order, cancellationToken).ConfigureAwait(false);
+                if (string.Equals(challengeType, "dns-01", StringComparison.OrdinalIgnoreCase))
+                {
+                    await FulfillDnsAuthorizationsAsync(order, acme, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await FulfillHttpAuthorizationsAsync(order, cancellationToken).ConfigureAwait(false);
+                }
 
                 var certKey = KeyFactory.NewKey(KeyAlgorithm.ES256);
                 var certChain = await order.Generate(new CsrInfo(), certKey).ConfigureAwait(false);
@@ -307,7 +315,8 @@ namespace Mendako.Services
 
         private static bool IsRenewalDue(TlsCertificate cert)
         {
-            if (!cert.AutoRenew || !string.Equals(cert.ChallengeType, "http-01", StringComparison.OrdinalIgnoreCase))
+            if (!cert.AutoRenew || (!string.Equals(cert.ChallengeType, "http-01", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(cert.ChallengeType, "dns-01", StringComparison.OrdinalIgnoreCase)))
             {
                 return false;
             }
@@ -471,6 +480,58 @@ namespace Mendako.Services
                 finally
                 {
                     RemoveHttpChallenge(challenge.Token);
+                }
+            }
+        }
+
+        private async Task FulfillDnsAuthorizationsAsync(
+            IOrderContext order,
+            AcmeContext acme,
+            CancellationToken cancellationToken)
+        {
+            var authzs = await order.Authorizations().ConfigureAwait(false);
+            var createdRecordIds = new List<Guid>();
+
+            try
+            {
+                foreach (var authz in authzs)
+                {
+                    var authzResource = await authz.Resource().ConfigureAwait(false);
+                    if (authzResource.Status == AuthorizationStatus.Valid)
+                    {
+                        continue;
+                    }
+
+                    var challenge = await authz.Dns().ConfigureAwait(false)
+                        ?? throw new InvalidOperationException("ACME server did not offer a DNS-01 challenge.");
+
+                    var identifier = authzResource.Identifier.Value;
+                    var dnsTxt = acme.AccountKey.DnsTxt(challenge.Token);
+
+                    await using (var scope = serviceProvider.CreateAsyncScope())
+                    {
+                        var zoneRepo = scope.ServiceProvider.GetRequiredService<DnsZoneRepository>();
+                        var recordId = await zoneRepo.AddAcmeChallengeTxtAsync(identifier, dnsTxt, ttl: 60, cancellationToken).ConfigureAwait(false);
+                        createdRecordIds.Add(recordId);
+                    }
+
+                    // Brief propagation settle inside the in-memory authoritative store before ACME validates
+                    await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken).ConfigureAwait(false);
+
+                    await challenge.Validate().ConfigureAwait(false);
+                    await WaitForChallengeAsync(challenge, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                if (createdRecordIds.Count > 0)
+                {
+                    await using var cleanupScope = serviceProvider.CreateAsyncScope();
+                    var zoneRepo = cleanupScope.ServiceProvider.GetRequiredService<DnsZoneRepository>();
+                    foreach (var recordId in createdRecordIds)
+                    {
+                        await zoneRepo.RemoveAcmeChallengeTxtAsync(recordId, CancellationToken.None).ConfigureAwait(false);
+                    }
                 }
             }
         }

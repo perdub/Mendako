@@ -19,10 +19,9 @@ namespace Mendako.Scripts.Default.Dns
         [Property(Name = "Next", Description = "Preserved next node link while this script is unavailable.")]
         public new DnsScript? Next { get; set; }
 
-        public override ValueTask Process(DnsContext dnsContext)
+        public override ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
         {
-            var response = dnsContext.Request.CreateResponseInstance() ?? new DnsMessage();
-            response.ReturnCode = ReturnCode.ServerFailure;
+            var response = dnsContext.CreateResponse(ReturnCode.ServerFailure);
             dnsContext.Response = response;
             return ValueTask.CompletedTask;
         }

@@ -5,7 +5,7 @@ namespace Mendako.Scripts.Interfaces
 {
     public abstract class DnsScript : Script
     {
-        public abstract ValueTask Process(DnsContext dnsContext);
+        public abstract ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default);
 
         /// <summary>
         /// Represent base default node.

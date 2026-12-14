@@ -2,7 +2,7 @@ using Mendako.Scripts.Interfaces;
 
 namespace Mendako.Scripts
 {
-    public class ScriptGraph<T> where T : Script
+    public class ScriptGraph<T> : IScriptGraphLookup where T : Script
     {
         public Guid Id { get; set; } = Guid.NewGuid();
 
@@ -63,9 +63,12 @@ namespace Mendako.Scripts
 
                 foreach (var prop in ScriptManager<T>.GetScriptProperties(current.GetType()).Where(ScriptManager<T>.IsScriptLinkProperty))
                 {
-                    if (prop.GetValue(current) is T next && visited.Add(next.Id))
+                    foreach (var next in ScriptManager<T>.EnumerateScriptLinks(prop, current))
                     {
-                        queue.Enqueue(next);
+                        if (visited.Add(next.Id))
+                        {
+                            queue.Enqueue(next);
+                        }
                     }
                 }
             }
@@ -83,6 +86,31 @@ namespace Mendako.Scripts
                 .OfType<T>()
                 .DistinctBy(script => script.Id)
                 .ToList();
+        }
+
+        public IReadOnlyList<TPlugin> GetPlugins<TPlugin>() where TPlugin : class
+        {
+            return Instances
+                .Select(instance => instance.Script)
+                .Where(script => script is not null)
+                .DistinctBy(script => script!.Id)
+                .OfType<TPlugin>()
+                .ToList();
+        }
+
+        internal void AttachNodes()
+        {
+            foreach (var instance in Instances)
+            {
+                if (instance.Script is not T script)
+                {
+                    continue;
+                }
+
+                script.VisibleName = instance.graphObject.VisibleName;
+                script.Description = instance.graphObject.Description;
+                script.AttachGraph(this);
+            }
         }
     }
 }

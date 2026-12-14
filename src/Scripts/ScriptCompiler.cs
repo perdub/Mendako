@@ -19,6 +19,7 @@ namespace Mendako.Scripts
             global using System.Collections.Generic;
             global using Mendako.Scripts.Interfaces;
             global using Mendako.Scripts.Attributes;
+            global using System.Threading;
             global using System.Threading.Tasks;
             global using ARSoft.Tools.Net.Dns;
             global using Mendako.Dns;

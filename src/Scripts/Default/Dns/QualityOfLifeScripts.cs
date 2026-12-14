@@ -11,7 +11,7 @@ namespace Mendako.Scripts.Default.Dns
             return ValueTask.CompletedTask;
         }
 
-        public override async ValueTask Process(DnsContext dnsContext)
+        public override async ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
         {
             // Fight DNS amplification
             var question = dnsContext.Request.Questions.FirstOrDefault();
@@ -26,7 +26,7 @@ namespace Mendako.Scripts.Default.Dns
 
             if (Next is not null)
             {
-                await Next.Process(dnsContext).ConfigureAwait(false);
+                await Next.Process(dnsContext, cancellationToken).ConfigureAwait(false);
             }
         }
     }

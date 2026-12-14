@@ -2,10 +2,12 @@
 using Mendako.Scripts.Default.Dns;
 using Mendako.Scripts.Interfaces;
 using Mendako.Utils;
+using System.Collections;
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace Mendako.Scripts
 {
@@ -16,7 +18,12 @@ namespace Mendako.Scripts
     {
         private Dictionary<string, Type> _scripts = new Dictionary<string, Type>();
 
-        private readonly static JsonSerializerOptions serializerOptions = new JsonSerializerOptions { WriteIndented = false};
+        private readonly static JsonSerializerOptions serializerOptions = new JsonSerializerOptions
+        {
+            WriteIndented = false,
+            PropertyNameCaseInsensitive = true,
+            Converters = { new JsonStringEnumConverter() },
+        };
         public void FindAllPlugins()
         {
             logger.LogInformation("Init plugin finding.");
@@ -120,9 +127,20 @@ namespace Mendako.Scripts
             {
                 var value = prop.GetValue(instance);
 
-                JsonNode? node = IsScriptLinkProperty(prop)
-                    ? JsonSerializer.SerializeToNode((value as Script)?.Id, typeof(Guid?), serializerOptions)
-                    : JsonSerializer.SerializeToNode(value, prop.PropertyType, serializerOptions);
+                JsonNode? node;
+                if (IsSingleScriptLinkProperty(prop))
+                {
+                    node = JsonSerializer.SerializeToNode((value as Script)?.Id, typeof(Guid?), serializerOptions);
+                }
+                else if (IsMultiScriptLinkProperty(prop))
+                {
+                    var ids = EnumerateScriptLinks(prop, instance).Select(s => s.Id).ToList();
+                    node = JsonSerializer.SerializeToNode(ids, typeof(List<Guid>), serializerOptions);
+                }
+                else
+                {
+                    node = JsonSerializer.SerializeToNode(value, prop.PropertyType, serializerOptions);
+                }
 
                 serialize.Add(prop.Name, node);
             }
@@ -231,9 +249,12 @@ namespace Mendako.Scripts
 
                 foreach (var prop in GetScriptProperties(script.GetType()).Where(IsScriptLinkProperty))
                 {
-                    if (prop.GetValue(script) is T next && visited.Add(next.Id))
+                    foreach (var next in EnumerateScriptLinks(prop, script))
                     {
-                        queue.Enqueue(next);
+                        if (visited.Add(next.Id))
+                        {
+                            queue.Enqueue(next);
+                        }
                     }
                 }
             }
@@ -285,7 +306,9 @@ namespace Mendako.Scripts
                 }
             }
 
-            return new ScriptGraph<T>(enter, instanceList);
+            var graph = new ScriptGraph<T>(enter, instanceList);
+            graph.AttachNodes();
+            return graph;
         }
 
         private T? TryCreateScriptForInstance(ScriptInstance instance)
@@ -323,9 +346,107 @@ namespace Mendako.Scripts
                 .Where(property => property.GetCustomAttribute<PropertyAttribute>() is not null);
         }
 
-        internal static bool IsScriptLinkProperty(PropertyInfo property)
+        internal static bool IsSingleScriptLinkProperty(PropertyInfo property)
         {
             return typeof(Script).IsAssignableFrom(property.PropertyType);
+        }
+
+        internal static Type? ResolveScriptLinkElementType(PropertyInfo property)
+        {
+            var propertyType = property.PropertyType;
+            if (propertyType == typeof(string) || typeof(Script).IsAssignableFrom(propertyType))
+            {
+                return null;
+            }
+
+            if (propertyType.IsArray)
+            {
+                var elementType = propertyType.GetElementType();
+                return elementType is not null && typeof(Script).IsAssignableFrom(elementType) ? elementType : null;
+            }
+
+            if (!typeof(IEnumerable).IsAssignableFrom(propertyType))
+            {
+                return null;
+            }
+
+            if (propertyType.IsGenericType)
+            {
+                var args = propertyType.GetGenericArguments();
+                if (args.Length == 1 && typeof(Script).IsAssignableFrom(args[0]))
+                {
+                    return args[0];
+                }
+            }
+
+            var enumerableInterface = propertyType.GetInterfaces()
+                .FirstOrDefault(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IEnumerable<>));
+            if (enumerableInterface is null)
+            {
+                return null;
+            }
+
+            var ifaceArg = enumerableInterface.GetGenericArguments()[0];
+            return typeof(Script).IsAssignableFrom(ifaceArg) ? ifaceArg : null;
+        }
+
+        internal static bool IsMultiScriptLinkProperty(PropertyInfo property)
+        {
+            return ResolveScriptLinkElementType(property) is not null;
+        }
+
+        internal static bool IsScriptLinkProperty(PropertyInfo property)
+        {
+            return IsSingleScriptLinkProperty(property) || IsMultiScriptLinkProperty(property);
+        }
+
+        internal static IEnumerable<T> EnumerateScriptLinks(PropertyInfo property, object instance)
+        {
+            var value = property.GetValue(instance);
+            if (value is null)
+            {
+                yield break;
+            }
+
+            if (value is T single)
+            {
+                yield return single;
+                yield break;
+            }
+
+            if (value is IEnumerable enumerable and not string)
+            {
+                foreach (var item in enumerable)
+                {
+                    if (item is T script)
+                    {
+                        yield return script;
+                    }
+                }
+            }
+        }
+
+        internal static object BuildScriptLinkCollection(Type propertyType, Type elementType, IReadOnlyList<T> items)
+        {
+            if (propertyType.IsArray)
+            {
+                var array = Array.CreateInstance(elementType, items.Count);
+                for (var i = 0; i < items.Count; i++)
+                {
+                    array.SetValue(items[i], i);
+                }
+
+                return array;
+            }
+
+            var listType = typeof(List<>).MakeGenericType(elementType);
+            var list = (IList)Activator.CreateInstance(listType)!;
+            foreach (var item in items)
+            {
+                list.Add(item);
+            }
+
+            return list;
         }
 
         private bool IsOtherScriptDomain(string fullName)
@@ -365,14 +486,39 @@ namespace Mendako.Scripts
             {
                 if (!json.TryGetPropertyValue(prop.Name, out JsonNode? val) || val is null)
                 {
-                    prop.SetValue(script, null);
+                    if (IsMultiScriptLinkProperty(prop))
+                    {
+                        var elemType = ResolveScriptLinkElementType(prop)!;
+                        prop.SetValue(script, BuildScriptLinkCollection(prop.PropertyType, elemType, []));
+                    }
+                    else
+                    {
+                        prop.SetValue(script, null);
+                    }
+                    continue;
+                }
+
+                if (IsMultiScriptLinkProperty(prop))
+                {
+                    var elemType = ResolveScriptLinkElementType(prop)!;
+                    var rawIds = val.Deserialize<List<Guid?>>(serializerOptions) ?? [];
+                    var resolved = new List<T>();
+                    foreach (var rawId in rawIds)
+                    {
+                        if (rawId is Guid id && nodesById.TryGetValue(id, out var targetNode) && elemType.IsInstanceOfType(targetNode))
+                        {
+                            resolved.Add(targetNode);
+                        }
+                    }
+
+                    prop.SetValue(script, BuildScriptLinkCollection(prop.PropertyType, elemType, resolved));
                     continue;
                 }
 
                 var targetId = val.Deserialize<Guid?>(serializerOptions);
-                if (targetId is Guid id && nodesById.TryGetValue(id, out var targetNode) && prop.PropertyType.IsInstanceOfType(targetNode))
+                if (targetId is Guid singleId && nodesById.TryGetValue(singleId, out var singleTarget) && prop.PropertyType.IsInstanceOfType(singleTarget))
                 {
-                    prop.SetValue(script, targetNode);
+                    prop.SetValue(script, singleTarget);
                 }
                 else
                 {

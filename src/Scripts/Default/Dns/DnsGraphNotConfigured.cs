@@ -14,11 +14,9 @@ namespace Mendako.Scripts.Default.Dns
         [Property(Name = "Message", Description = "TXT record message returned when graph is not configured.")]
         public string Message { get; set; } = "GraphNotConfiguredYet";
 
-        public override ValueTask Process(DnsContext dnsContext)
+        public override ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
         {
-            var response = dnsContext.Request.CreateResponseInstance() ?? new DnsMessage();
-
-            response.ReturnCode = ReturnCode.NxDomain;
+            var response = dnsContext.CreateResponse(ReturnCode.NxDomain);
 
             var qName = dnsContext.Request.Questions.FirstOrDefault()?.Name ?? DomainName.Root;
             response.AnswerRecords.Add(new TxtRecord(qName, 0, Message));

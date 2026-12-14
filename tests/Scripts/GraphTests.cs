@@ -438,7 +438,7 @@ namespace tests.Scripts
         [Property(Name = "label", Description = "Custom branch label.")]
         public string Label { get; set; } = string.Empty;
 
-        public override ValueTask Process(DnsContext dnsContext)
+        public override ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
         {
             return ValueTask.CompletedTask;
         }

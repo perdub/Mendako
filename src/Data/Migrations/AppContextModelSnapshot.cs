@@ -16,12 +16,113 @@ partial class AppContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261213134033_AddPipelineGraphVersions";
+    public override string LastMigrationId => "20261214102932_AddDnsZonesAndRecords";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
 #pragma warning disable 612, 618
         modelBuilder.HasAnnotation("ProductVersion", "11.0.1");
+
+        modelBuilder.Entity("Mendako.Models.DnsRecord", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<Guid>("DnsZoneId")
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("Enabled")
+                    .HasColumnType("INTEGER");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<bool>("IsSystemManaged")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<ushort>("Port")
+                    .HasColumnType("INTEGER");
+
+                b.Property<ushort>("Priority")
+                    .HasColumnType("INTEGER");
+
+                b.Property<int>("Ttl")
+                    .HasColumnType("INTEGER");
+
+                b.Property<int>("Type")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Value")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<ushort>("Weight")
+                    .HasColumnType("INTEGER");
+
+                b.HasKey("Id");
+
+                b.HasIndex("DnsZoneId", "Name", "Type");
+
+                b.ToTable("DnsRecords");
+            });
+
+        modelBuilder.Entity("Mendako.Models.DnsZone", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("AdminEmail")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("Enabled")
+                    .HasColumnType("INTEGER");
+
+                b.Property<int>("Expire")
+                    .HasColumnType("INTEGER");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<int>("MinimumTtl")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("PrimaryNs")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<int>("Refresh")
+                    .HasColumnType("INTEGER");
+
+                b.Property<int>("Retry")
+                    .HasColumnType("INTEGER");
+
+                b.Property<uint>("Serial")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Name")
+                    .IsUnique();
+
+                b.ToTable("DnsZones");
+            });
 
         modelBuilder.Entity("Mendako.Models.KeyValue", b =>
             {
@@ -198,6 +299,9 @@ partial class AppContextModelSnapshot : ModelSnapshot
                         b1.Property<int?>("Color")
                             .HasColumnType("INTEGER");
 
+                        b1.Property<string>("Description")
+                            .HasColumnType("TEXT");
+
                         b1.Property<string>("VisibleName")
                             .HasColumnType("TEXT");
 
@@ -317,6 +421,17 @@ partial class AppContextModelSnapshot : ModelSnapshot
                 b.HasDiscriminator().HasValue("LocalScriptSource");
             });
 
+        modelBuilder.Entity("Mendako.Models.DnsRecord", b =>
+            {
+                b.HasOne("Mendako.Models.DnsZone", "DnsZone")
+                    .WithMany("Records")
+                    .HasForeignKey("DnsZoneId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("DnsZone");
+            });
+
         modelBuilder.Entity("Mendako.Models.PipelineGraphVersion", b =>
             {
                 b.HasOne("Mendako.Models.PipelineGraph", "PipelineGraph")
@@ -348,6 +463,11 @@ partial class AppContextModelSnapshot : ModelSnapshot
                     .IsRequired();
 
                 b.Navigation("ScriptSource");
+            });
+
+        modelBuilder.Entity("Mendako.Models.DnsZone", b =>
+            {
+                b.Navigation("Records");
             });
 
         modelBuilder.Entity("Mendako.Models.PipelineGraph", b =>

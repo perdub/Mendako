@@ -1,7 +1,8 @@
-export type PropertyKind = 'string' | 'number' | 'boolean' | 'array';
+export type PropertyKind = 'string' | 'number' | 'boolean' | 'enum' | 'array';
 
 export interface GraphObjectData {
   visibleName?: string | null;
+  description?: string | null;
   x: number;
   y: number;
   color?: string | null;
@@ -15,12 +16,83 @@ export interface NodeProperty {
   kind: PropertyKind;
   elementKind?: PropertyKind | null;
   value?: unknown;
+  options?: string[] | null;
+}
+
+export type DnsRecordKind =
+  | 'A'
+  | 'Aaaa'
+  | 'CName'
+  | 'Txt'
+  | 'Mx'
+  | 'Ns'
+  | 'Ptr'
+  | 'Srv'
+  | 'Caa'
+  | 'InterfaceA'
+  | 'InterfaceAAAA';
+
+export interface DnsRecordDto {
+  id: string;
+  dnsZoneId: string;
+  name: string;
+  type: DnsRecordKind;
+  value: string;
+  ttl: number;
+  priority: number;
+  weight: number;
+  port: number;
+  enabled: boolean;
+  isSystemManaged: boolean;
+}
+
+export interface DnsZoneDto {
+  id: string;
+  name: string;
+  primaryNs: string;
+  adminEmail: string;
+  serial: number;
+  refresh: number;
+  retry: number;
+  expire: number;
+  minimumTtl: number;
+  enabled: boolean;
+  records: DnsRecordDto[];
+}
+
+export interface UpsertDnsZoneRequest {
+  name: string;
+  primaryNs?: string | null;
+  adminEmail?: string | null;
+  serial?: number | null;
+  refresh?: number | null;
+  retry?: number | null;
+  expire?: number | null;
+  minimumTtl?: number | null;
+  enabled: boolean;
+}
+
+export interface UpsertDnsRecordRequest {
+  name: string;
+  type: DnsRecordKind;
+  value: string;
+  ttl: number;
+  priority?: number;
+  weight?: number;
+  port?: number;
+  enabled: boolean;
+}
+
+export interface PipelineNodeLinkDtoPlaceholder {
+  readonly _unused?: never;
 }
 
 export interface NodeLink {
   key: string;
   label: string;
   targetId?: string | null;
+  isCollection?: boolean;
+  targetIds?: (string | null)[];
 }
 
 export interface PipelineNode {
@@ -55,6 +127,7 @@ export interface SavePipelineNodePayload {
   graphObject: GraphObjectData;
   properties: Record<string, unknown>;
   links: Record<string, string | null>;
+  multiLinks?: Record<string, (string | null)[]>;
 }
 
 export interface SavePipelineGraphPayload {
@@ -478,4 +551,49 @@ export const api = {
     requestJson<{ reset: boolean; restarting: boolean }>('/api/system/reset', {
       method: 'POST',
     }),
+  getDnsZones: () => requestJson<DnsZoneDto[]>('/api/dns-zones'),
+  createDnsZone: (payload: UpsertDnsZoneRequest) =>
+    requestJson<DnsZoneDto>('/api/dns-zones', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateDnsZone: (zoneId: string, payload: UpsertDnsZoneRequest) =>
+    requestJson<DnsZoneDto>(`/api/dns-zones/${encodeURIComponent(zoneId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteDnsZone: async (zoneId: string): Promise<void> => {
+    const response = await fetch(`/api/dns-zones/${encodeURIComponent(zoneId)}`, {
+      method: 'DELETE',
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on DELETE /api/dns-zones/${zoneId}`);
+    }
+  },
+  addDnsRecord: (zoneId: string, payload: UpsertDnsRecordRequest) =>
+    requestJson<DnsRecordDto>(`/api/dns-zones/${encodeURIComponent(zoneId)}/records`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateDnsRecord: (zoneId: string, recordId: string, payload: UpsertDnsRecordRequest) =>
+    requestJson<DnsRecordDto>(
+      `/api/dns-zones/${encodeURIComponent(zoneId)}/records/${encodeURIComponent(recordId)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+  deleteDnsRecord: async (zoneId: string, recordId: string): Promise<void> => {
+    const response = await fetch(
+      `/api/dns-zones/${encodeURIComponent(zoneId)}/records/${encodeURIComponent(recordId)}`,
+      { method: 'DELETE' },
+    );
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on DELETE /api/dns-zones/${zoneId}/records/${recordId}`);
+    }
+  },
 };

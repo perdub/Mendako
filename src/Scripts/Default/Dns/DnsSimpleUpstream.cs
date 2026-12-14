@@ -22,7 +22,7 @@ namespace Mendako.Scripts.Default.Dns
             return ValueTask.CompletedTask;
         }
 
-        public override async ValueTask Process(DnsContext dnsContext)
+        public override async ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
         {
             if (upstream is null)
             {
@@ -32,12 +32,12 @@ namespace Mendako.Scripts.Default.Dns
             var questions = dnsContext.Request.Questions.Select(a => a.Name).ToList();
             logger.LogInformation("Request questions: {Questions}", questions);
 
-            var resp = await upstream!.SendMessageAsync(dnsContext.Request).ConfigureAwait(false);
+            var resp = await upstream!.SendMessageAsync(dnsContext.Request, cancellationToken).ConfigureAwait(false);
             dnsContext.Response = resp;
 
             if (Next is not null)
             {
-                await Next.Process(dnsContext).ConfigureAwait(false);
+                await Next.Process(dnsContext, cancellationToken).ConfigureAwait(false);
             }
         }
     }
