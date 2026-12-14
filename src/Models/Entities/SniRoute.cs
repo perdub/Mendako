@@ -23,5 +23,7 @@ namespace Mendako.Models
         public int ConnectTimeoutSecs { get; set; } = 5;
 
         public int IdleTimeoutSecs { get; set; } = 3600;
+
+        public bool RequireAuth { get; set; } = false;
     }
 }

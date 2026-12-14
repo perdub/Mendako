@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
 
+use crate::auth::ClientAuthStore;
 use crate::config::{
     EdgeProtocol, ProxyProtocolMode, RouteDecision, RouteTargetMode, RouterTable,
 };
@@ -32,6 +33,7 @@ pub fn spawn_tcp_listener(
     protocol: EdgeProtocol,
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
+    auth: Arc<ClientAuthStore>,
     telemetry: TelemetryHub,
     tracker: TaskTracker,
     cancel: CancellationToken,
@@ -52,6 +54,7 @@ pub fn spawn_tcp_listener(
                         Ok((stream, peer_addr)) => {
                             let router = Arc::clone(&router);
                             let resolver = Arc::clone(&resolver);
+                            let auth = Arc::clone(&auth);
                             let telemetry = telemetry.clone();
                             let conn_cancel = cancel.clone();
                             tracker.clone().spawn(async move {
@@ -61,6 +64,7 @@ pub fn spawn_tcp_listener(
                                     protocol,
                                     router,
                                     resolver,
+                                    auth,
                                     telemetry,
                                     conn_cancel,
                                 ).await;
@@ -142,6 +146,7 @@ async fn handle_tcp_connection(
     protocol: EdgeProtocol,
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
+    auth: Arc<ClientAuthStore>,
     telemetry: TelemetryHub,
     cancel: CancellationToken,
 ) {
@@ -233,7 +238,30 @@ async fn handle_tcp_connection(
             outbound_bind,
             connect_timeout_secs,
             idle_timeout_secs,
+            require_auth,
         } => {
+            if require_auth
+                && !auth.is_authorized(
+                    peer_addr.ip(),
+                    local_addr.ip(),
+                    local_addr.port(),
+                    server_name.as_deref(),
+                )
+            {
+                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+                telemetry.record_event(TrafficEvent {
+                    protocol: protocol_label(protocol),
+                    client: peer_addr.to_string(),
+                    server_name,
+                    has_ech,
+                    target,
+                    rule: rule_name,
+                    status: "unauthorized",
+                });
+                telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+                return;
+            }
+
             let default_port = if protocol == EdgeProtocol::Http { 80 } else { 443 };
             let res = forward_to_target(
                 &mut client,
@@ -277,9 +305,32 @@ async fn handle_tcp_connection(
             outbound_bind,
             connect_timeout_secs,
             idle_timeout_secs,
+            require_auth,
         } => {
-            let blocked_ips = build_blocked_ip_set(&table.config.blocked_origin_ips);
             let target_str = format!("{host}:{port}");
+            if require_auth
+                && !auth.is_authorized(
+                    peer_addr.ip(),
+                    local_addr.ip(),
+                    local_addr.port(),
+                    server_name.as_deref(),
+                )
+            {
+                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+                telemetry.record_event(TrafficEvent {
+                    protocol: protocol_label(protocol),
+                    client: peer_addr.to_string(),
+                    server_name,
+                    has_ech,
+                    target: target_str,
+                    rule: rule_name,
+                    status: "unauthorized",
+                });
+                telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+                return;
+            }
+
+            let blocked_ips = build_blocked_ip_set(&table.config.blocked_origin_ips);
             let res = forward_to_target(
                 &mut client,
                 &peek_buf,

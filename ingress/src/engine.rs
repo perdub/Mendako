@@ -7,6 +7,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{error, info};
 
+use crate::auth::ClientAuthStore;
 use crate::config::{DnsResolverConfig, EdgeConfig, EdgeProtocol, ListenersConfig, RouterTable};
 use crate::handlers::raw_tunnel::TunnelManager;
 use crate::handlers::tcp_proxy::spawn_tcp_listener;
@@ -26,6 +27,7 @@ pub struct EdgeEngine {
     tracker: TaskTracker,
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
+    auth: Arc<ClientAuthStore>,
     last_dns_cfg: Mutex<DnsResolverConfig>,
     primary_guard: Mutex<Option<PrimaryListenersGuard>>,
     tunnels: Mutex<TunnelManager>,
@@ -105,6 +107,29 @@ impl EdgeEngine {
             .map_err(|e| e.to_string())?;
         let resolver = Arc::new(ArcSwap::from_pointee(initial_resolver));
         let router = Arc::new(ArcSwap::from_pointee(table));
+        let auth = Arc::new(ClientAuthStore::new(&config.auth, &config.listeners));
+
+        // Background auth whitelist expiration sweeper (30s)
+        {
+            let auth_sweep = Arc::clone(&auth);
+            let cancel = root_cancel.clone();
+            tracker.spawn_on(
+                async move {
+                    let mut interval = tokio::time::interval(Duration::from_secs(30));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    interval.tick().await;
+                    loop {
+                        tokio::select! {
+                            _ = cancel.cancelled() => break,
+                            _ = interval.tick() => {
+                                auth_sweep.prune_expired();
+                            }
+                        }
+                    }
+                },
+                runtime.handle(),
+            );
+        }
 
         let engine = Self {
             runtime,
@@ -112,6 +137,7 @@ impl EdgeEngine {
             tracker,
             router,
             resolver,
+            auth,
             last_dns_cfg: Mutex::new(dns_cfg),
             primary_guard: Mutex::new(None),
             tunnels: Mutex::new(TunnelManager::default()),
@@ -134,6 +160,7 @@ impl EdgeEngine {
         let table = RouterTable::compile(config.clone()).map_err(|e| e.to_string())?;
 
         self.apply_listeners_and_tunnels(&config)?;
+        self.auth.update(&config.auth, &config.listeners);
         self.router.store(Arc::new(table));
 
         info!(
@@ -142,6 +169,10 @@ impl EdgeEngine {
             "proxy_edge configuration reloaded"
         );
         Ok(())
+    }
+
+    pub fn auth_store(&self) -> &Arc<ClientAuthStore> {
+        &self.auth
     }
 
     pub fn stats_snapshot(&self) -> EdgeStatsSnapshot {
@@ -181,7 +212,7 @@ impl EdgeEngine {
                 }
             }
 
-            // 2. Restart primary listeners (80/443) only if listener addresses changed
+            // 2. Restart primary listeners (80/443 & alt-ports) only if listener addresses changed
             {
                 let mut primary = self.primary_guard.lock().await;
                 let changed = match primary.as_ref() {
@@ -189,6 +220,8 @@ impl EdgeEngine {
                         cur.listeners_cfg.http_listen != config.listeners.http_listen
                             || cur.listeners_cfg.tls_listen != config.listeners.tls_listen
                             || cur.listeners_cfg.quic_listen != config.listeners.quic_listen
+                            || cur.listeners_cfg.alt_tls_listen != config.listeners.alt_tls_listen
+                            || cur.listeners_cfg.alt_quic_listen != config.listeners.alt_quic_listen
                     }
                     None => true,
                 };
@@ -211,6 +244,7 @@ impl EdgeEngine {
                             EdgeProtocol::Http,
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
+                            Arc::clone(&self.auth),
                             self.telemetry.clone(),
                             self.tracker.clone(),
                             child.clone(),
@@ -232,6 +266,7 @@ impl EdgeEngine {
                             EdgeProtocol::Tls,
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
+                            Arc::clone(&self.auth),
                             self.telemetry.clone(),
                             self.tracker.clone(),
                             child.clone(),
@@ -240,6 +275,28 @@ impl EdgeEngine {
                         child.cancel();
                         error!(listen = %tls_addr, error = %err, "Failed to bind TLS ingress");
                         return Err(format!("Failed binding TLS listener on {tls_addr}: {err}"));
+                    }
+
+                    if let Some(alt_tls_addr) = config
+                        .listeners
+                        .alt_tls_listen
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        && let Err(err) = spawn_tcp_listener(
+                            alt_tls_addr.to_string(),
+                            EdgeProtocol::Tls,
+                            Arc::clone(&self.router),
+                            Arc::clone(&self.resolver),
+                            Arc::clone(&self.auth),
+                            self.telemetry.clone(),
+                            self.tracker.clone(),
+                            child.clone(),
+                        )
+                    {
+                        child.cancel();
+                        error!(listen = %alt_tls_addr, error = %err, "Failed to bind Alt-TLS ingress");
+                        return Err(format!("Failed binding Alt-TLS listener on {alt_tls_addr}: {err}"));
                     }
 
                     if let Some(quic_addr) = config
@@ -252,6 +309,7 @@ impl EdgeEngine {
                             quic_addr.to_string(),
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
+                            Arc::clone(&self.auth),
                             self.telemetry.clone(),
                             self.tracker.clone(),
                             child.clone(),
@@ -260,6 +318,27 @@ impl EdgeEngine {
                         child.cancel();
                         error!(listen = %quic_addr, error = %err, "Failed to bind QUIC ingress");
                         return Err(format!("Failed binding QUIC listener on {quic_addr}: {err}"));
+                    }
+
+                    if let Some(alt_quic_addr) = config
+                        .listeners
+                        .alt_quic_listen
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        && let Err(err) = spawn_quic_listener(
+                            alt_quic_addr.to_string(),
+                            Arc::clone(&self.router),
+                            Arc::clone(&self.resolver),
+                            Arc::clone(&self.auth),
+                            self.telemetry.clone(),
+                            self.tracker.clone(),
+                            child.clone(),
+                        )
+                    {
+                        child.cancel();
+                        error!(listen = %alt_quic_addr, error = %err, "Failed to bind Alt-QUIC ingress");
+                        return Err(format!("Failed binding Alt-QUIC listener on {alt_quic_addr}: {err}"));
                     }
 
                     *primary = Some(PrimaryListenersGuard {
@@ -528,6 +607,87 @@ mod tests {
             let mut r = [0u8; 32];
             let n = tokio::time::timeout(Duration::from_secs(2), tcp.read(&mut r)).await.unwrap().unwrap();
             assert_eq!(n, 0);
+        });
+
+        engine.stop();
+    }
+
+    #[test]
+    fn require_auth_blocks_unlisted_tls_then_allows_after_whitelist_and_alt_port_binds() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let echo_port = rt.block_on(async {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                while let Ok((mut s, _)) = l.accept().await {
+                    let mut buf = [0u8; 256];
+                    if s.read(&mut buf).await.is_ok() {
+                        let _ = s.write_all(b"AUTH_OK").await;
+                    }
+                }
+            });
+            port
+        });
+
+        let main_tls_port = free_tcp_port();
+        let alt_tls_port = free_tcp_port();
+
+        let cfg = serde_json::json!({
+            "listeners": {
+                "http_listen": null,
+                "tls_listen": format!("127.0.0.1:{main_tls_port}"),
+                "quic_listen": null,
+                "alt_tls_listen": format!("127.0.0.1:{alt_tls_port}"),
+                "alt_quic_listen": null,
+                "kestrel_http": "127.0.0.1:5080",
+                "kestrel_https": "127.0.0.1:5443"
+            },
+            "auth": {
+                "alt_port_grants_auth": false,
+                "sliding_extend_secs": 300
+            },
+            "sni_routes": [{
+                "id": "r-auth",
+                "name": "Protected Route",
+                "enabled": true,
+                "pattern": ".secret.test",
+                "protocols": ["tls"],
+                "target": format!("127.0.0.1:{echo_port}"),
+                "mode": "direct",
+                "require_auth": true
+            }]
+        })
+        .to_string();
+
+        let sink = CallbackSink {
+            log_cb: None,
+            event_cb: None,
+            user_data: 0,
+        };
+        let engine = EdgeEngine::start(&cfg, sink).expect("engine start");
+
+        rt.block_on(async {
+            let hs = build_client_hello_handshake(Some("api.secret.test"), &["http/1.1"]);
+            let rec = wrap_tls_record(&hs);
+
+            // 1. Before whitelist -> dropped immediately
+            let mut tcp = TcpStream::connect(format!("127.0.0.1:{main_tls_port}")).await.unwrap();
+            tcp.write_all(&rec).await.unwrap();
+            let mut r = [0u8; 32];
+            let n = tokio::time::timeout(Duration::from_secs(2), tcp.read(&mut r)).await.unwrap().unwrap();
+            assert_eq!(n, 0);
+
+            // 2. Allow client via auth store -> allowed on both main and alt port
+            engine
+                .auth_store()
+                .allow_client("127.0.0.1", Some("api.secret.test"), 60)
+                .unwrap();
+
+            let mut tcp2 = TcpStream::connect(format!("127.0.0.1:{alt_tls_port}")).await.unwrap();
+            tcp2.write_all(&rec).await.unwrap();
+            let mut r2 = [0u8; 32];
+            let n2 = tokio::time::timeout(Duration::from_secs(2), tcp2.read(&mut r2)).await.unwrap().unwrap();
+            assert_eq!(&r2[..n2], b"AUTH_OK");
         });
 
         engine.stop();

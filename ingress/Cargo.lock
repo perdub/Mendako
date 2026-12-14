@@ -774,6 +774,8 @@ dependencies = [
  "dashmap",
  "hickory-resolver",
  "hkdf",
+ "hmac",
+ "libc",
  "regex",
  "serde",
  "serde_json",

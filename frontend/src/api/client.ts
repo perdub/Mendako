@@ -284,6 +284,7 @@ export interface SniRouteDto {
   connectTimeoutSecs: number;
   idleTimeoutSecs: number;
   updatedAtUtc: string;
+  requireAuth?: boolean;
 }
 
 export interface UpsertSniRouteRequest {
@@ -298,6 +299,7 @@ export interface UpsertSniRouteRequest {
   outboundBind?: string | null;
   connectTimeoutSecs: number;
   idleTimeoutSecs: number;
+  requireAuth?: boolean;
 }
 
 export interface NetworkTunnelDto {
@@ -345,6 +347,22 @@ export interface IngressSettingsDto {
   resolverServers: string[];
   resolverIpv6: boolean;
   handshakeTimeoutMs: number;
+  altTlsListen?: string | null;
+  altQuicListen?: string | null;
+  defaultDynamicRequireAuth?: boolean;
+  ipv4Subnet?: string | null;
+  ipv4HmacAuth?: boolean;
+  ipv6HmacPrefix?: string | null;
+  ipv6IidTopFixedBits?: number;
+  ipv6IidTopFixedValue?: string;
+  ipv6IidBottomFixedBits?: number;
+  ipv6IidBottomFixedValue?: string;
+  ipv6HmacSecret?: string | null;
+  ipv6WindowSecs?: number;
+  ipv4CgnatPrefixLen?: number;
+  slidingExtendSecs?: number;
+  maxAllowedEntries?: number;
+  altPortGrantsAuth?: boolean;
 }
 
 export interface IngressStatusDto {

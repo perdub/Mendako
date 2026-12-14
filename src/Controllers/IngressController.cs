@@ -184,7 +184,8 @@ namespace Mendako.Controllers
             r.OutboundBind,
             r.ConnectTimeoutSecs,
             r.IdleTimeoutSecs,
-            r.UpdatedAtUtc);
+            r.UpdatedAtUtc,
+            r.RequireAuth);
 
         private static NetworkTunnelDto ToTunnelDto(NetworkTunnel t) => new(
             t.Id,

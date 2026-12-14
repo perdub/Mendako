@@ -81,12 +81,14 @@ pub enum ResolverMode {
     CustomUdp,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ListenersConfig {
     pub http_listen: Option<String>,
     pub tls_listen: Option<String>,
     pub quic_listen: Option<String>,
+    pub alt_tls_listen: Option<String>,
+    pub alt_quic_listen: Option<String>,
     pub kestrel_http: String,
     pub kestrel_https: String,
     pub kestrel_proxy_protocol: ProxyProtocolMode,
@@ -98,9 +100,49 @@ impl Default for ListenersConfig {
             http_listen: Some("0.0.0.0:80".to_string()),
             tls_listen: Some("0.0.0.0:443".to_string()),
             quic_listen: Some("0.0.0.0:443".to_string()),
+            alt_tls_listen: None,
+            alt_quic_listen: None,
             kestrel_http: "127.0.0.1:5080".to_string(),
             kestrel_https: "127.0.0.1:5443".to_string(),
             kestrel_proxy_protocol: ProxyProtocolMode::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuthConfig {
+    pub ipv4_subnet: Option<String>,
+    pub ipv4_hmac_auth: bool,
+    pub ipv6_hmac_prefix: Option<String>,
+    pub ipv6_iid_top_fixed_bits: u8,
+    pub ipv6_iid_top_fixed_value: String,
+    pub ipv6_iid_bottom_fixed_bits: u8,
+    pub ipv6_iid_bottom_fixed_value: String,
+    pub ipv6_hmac_secret: Option<String>,
+    pub ipv6_window_secs: u64,
+    pub ipv4_cgnat_prefix_len: u8,
+    pub sliding_extend_secs: u64,
+    pub max_allowed_entries: usize,
+    pub alt_port_grants_auth: bool,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            ipv4_subnet: None,
+            ipv4_hmac_auth: false,
+            ipv6_hmac_prefix: None,
+            ipv6_iid_top_fixed_bits: 8,
+            ipv6_iid_top_fixed_value: "67".to_string(),
+            ipv6_iid_bottom_fixed_bits: 8,
+            ipv6_iid_bottom_fixed_value: "67".to_string(),
+            ipv6_hmac_secret: None,
+            ipv6_window_secs: 3600,
+            ipv4_cgnat_prefix_len: 32,
+            sliding_extend_secs: 300,
+            max_allowed_entries: 65_536,
+            alt_port_grants_auth: false,
         }
     }
 }
@@ -119,6 +161,7 @@ pub struct SniRouteConfig {
     pub outbound_bind: Option<String>,
     pub connect_timeout_secs: u64,
     pub idle_timeout_secs: u64,
+    pub require_auth: bool,
 }
 
 impl Default for SniRouteConfig {
@@ -135,6 +178,7 @@ impl Default for SniRouteConfig {
             outbound_bind: None,
             connect_timeout_secs: 5,
             idle_timeout_secs: 3600,
+            require_auth: false,
         }
     }
 }
@@ -224,6 +268,8 @@ impl Default for LimitsConfig {
 pub struct EdgeConfig {
     pub log_level: String,
     pub listeners: ListenersConfig,
+    pub auth: AuthConfig,
+    pub default_dynamic_require_auth: bool,
     pub sni_routes: Vec<SniRouteConfig>,
     pub empty_sni_action: EmptySniAction,
     pub empty_sni_target: Option<String>,
@@ -240,6 +286,8 @@ impl Default for EdgeConfig {
         Self {
             log_level: "info".to_string(),
             listeners: ListenersConfig::default(),
+            auth: AuthConfig::default(),
+            default_dynamic_require_auth: true,
             sni_routes: Vec::new(),
             empty_sni_action: EmptySniAction::Drop,
             empty_sni_target: None,
@@ -265,6 +313,7 @@ pub enum RouteDecision {
         outbound_bind: Option<String>,
         connect_timeout_secs: u64,
         idle_timeout_secs: u64,
+        require_auth: bool,
     },
     DynamicOrigin {
         rule_name: String,
@@ -274,6 +323,7 @@ pub enum RouteDecision {
         outbound_bind: Option<String>,
         connect_timeout_secs: u64,
         idle_timeout_secs: u64,
+        require_auth: bool,
     },
 }
 
@@ -366,6 +416,7 @@ impl RouterTable {
                         outbound_bind: None,
                         connect_timeout_secs: 5,
                         idle_timeout_secs: 3600,
+                        require_auth: false,
                     },
                     None => RouteDecision::Drop,
                 },
@@ -391,6 +442,7 @@ impl RouterTable {
                 outbound_bind: None,
                 connect_timeout_secs: 5,
                 idle_timeout_secs: 3600,
+                require_auth: self.config.default_dynamic_require_auth,
             },
             DefaultRoutePolicy::Kestrel => RouteDecision::Kestrel,
             DefaultRoutePolicy::Drop => RouteDecision::Drop,
@@ -409,6 +461,7 @@ impl RouterTable {
                     outbound_bind: None,
                     connect_timeout_secs: 5,
                     idle_timeout_secs: 3600,
+                    require_auth: false,
                 },
                 None => RouteDecision::Drop,
             },
@@ -446,6 +499,7 @@ impl RouterTable {
                         outbound_bind: rule.outbound_bind.clone(),
                         connect_timeout_secs: rule.connect_timeout_secs.max(1),
                         idle_timeout_secs: rule.idle_timeout_secs.max(5),
+                        require_auth: rule.require_auth,
                     },
                     None => RouteDecision::DynamicOrigin {
                         rule_name,
@@ -455,6 +509,7 @@ impl RouterTable {
                         outbound_bind: rule.outbound_bind.clone(),
                         connect_timeout_secs: rule.connect_timeout_secs.max(1),
                         idle_timeout_secs: rule.idle_timeout_secs.max(5),
+                        require_auth: rule.require_auth,
                     },
                 }
             }

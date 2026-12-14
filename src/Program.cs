@@ -92,8 +92,15 @@ builder.WebHost.ConfigureKestrel((_, serverOptions) =>
 
     if (useEdgeIngress)
     {
-        serverOptions.Listen(System.Net.IPAddress.Loopback, kestrelHttpPort);
-        serverOptions.Listen(System.Net.IPAddress.Loopback, kestrelHttpsPort, ConfigureTls);
+        serverOptions.Listen(System.Net.IPAddress.Loopback, kestrelHttpPort, listenOptions =>
+        {
+            listenOptions.UseLoopbackProxyProtocol();
+        });
+        serverOptions.Listen(System.Net.IPAddress.Loopback, kestrelHttpsPort, listenOptions =>
+        {
+            listenOptions.UseLoopbackProxyProtocol();
+            ConfigureTls(listenOptions);
+        });
 
         if (!OperatingSystem.IsWindows() && !string.IsNullOrWhiteSpace(kestrelUdsPath))
         {
@@ -106,7 +113,10 @@ builder.WebHost.ConfigureKestrel((_, serverOptions) =>
             {
                 File.Delete(kestrelUdsPath);
             }
-            serverOptions.ListenUnixSocket(kestrelUdsPath);
+            serverOptions.ListenUnixSocket(kestrelUdsPath, listenOptions =>
+            {
+                listenOptions.UseLoopbackProxyProtocol();
+            });
         }
     }
     else

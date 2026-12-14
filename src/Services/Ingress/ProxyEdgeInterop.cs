@@ -21,6 +21,25 @@ namespace Mendako.Services.Ingress
             string configJson,
             out nint outError);
 
+        [LibraryImport(LibraryName, EntryPoint = "edge_allow_client", StringMarshalling = StringMarshalling.Utf8)]
+        public static partial int AllowClient(
+            nint handle,
+            string ipStr,
+            string? sniOrNull,
+            ulong ttlSecs);
+
+        [LibraryImport(LibraryName, EntryPoint = "edge_compute_ipv6_token", StringMarshalling = StringMarshalling.Utf8)]
+        public static partial nint ComputeIpv6Token(
+            nint handle,
+            string? sniOrNull,
+            ulong unixTs);
+
+        [LibraryImport(LibraryName, EntryPoint = "edge_compute_ipv4_target", StringMarshalling = StringMarshalling.Utf8)]
+        public static partial nint ComputeIpv4Target(
+            nint handle,
+            string? sniOrNull,
+            ulong unixTs);
+
         [LibraryImport(LibraryName, EntryPoint = "edge_get_stats_json")]
         public static partial nint GetStatsJson(nint handle);
 

@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod config;
 pub mod engine;
 pub mod handlers;
@@ -172,6 +173,99 @@ pub unsafe extern "C" fn edge_reload_config(
             unsafe { set_out_err(out_err, "Rust panic caught in edge_reload_config") };
             -2
         }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn edge_allow_client(
+    handle: *mut EdgeHandle,
+    ip_str: *const c_char,
+    sni_or_null: *const c_char,
+    ttl_secs: u64,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let h = unsafe { &*handle };
+        let ip = unsafe { read_c_str(ip_str) }?;
+        let sni = if sni_or_null.is_null() {
+            None
+        } else {
+            Some(unsafe { read_c_str(sni_or_null) }?)
+        };
+        h.engine
+            .auth_store()
+            .allow_client(&ip, sni.as_deref(), ttl_secs)
+    }));
+
+    match res {
+        Ok(Ok(())) => 0,
+        Ok(Err(_)) => -1,
+        Err(_) => -2,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn edge_compute_ipv6_token(
+    handle: *mut EdgeHandle,
+    sni_or_null: *const c_char,
+    unix_ts: u64,
+) -> *mut c_char {
+    if handle.is_null() {
+        return std::ptr::null_mut();
+    }
+
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let h = unsafe { &*handle };
+        let sni = if sni_or_null.is_null() {
+            None
+        } else {
+            unsafe { read_c_str(sni_or_null) }.ok()
+        };
+        h.engine
+            .auth_store()
+            .compute_ipv6_token(sni.as_deref(), unix_ts)
+            .ok()
+    }));
+
+    match res {
+        Ok(Some(ip)) => CString::new(ip)
+            .map(CString::into_raw)
+            .unwrap_or(std::ptr::null_mut()),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn edge_compute_ipv4_target(
+    handle: *mut EdgeHandle,
+    sni_or_null: *const c_char,
+    unix_ts: u64,
+) -> *mut c_char {
+    if handle.is_null() {
+        return std::ptr::null_mut();
+    }
+
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let h = unsafe { &*handle };
+        let sni = if sni_or_null.is_null() {
+            None
+        } else {
+            unsafe { read_c_str(sni_or_null) }.ok()
+        };
+        h.engine
+            .auth_store()
+            .compute_ipv4_target(sni.as_deref(), unix_ts)
+            .ok()
+    }));
+
+    match res {
+        Ok(Some(ip)) => CString::new(ip)
+            .map(CString::into_raw)
+            .unwrap_or(std::ptr::null_mut()),
+        _ => std::ptr::null_mut(),
     }
 }
 

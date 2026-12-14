@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
 
+use crate::auth::ClientAuthStore;
 use crate::config::{EdgeProtocol, RouteDecision, RouteTargetMode, RouterTable};
 use crate::protocol::quic::{
     extract_initial_crypto_from_datagram, peek_initial_dcid, CryptoStreamReassembler,
@@ -76,12 +77,18 @@ pub fn spawn_quic_listener(
     listen_addr: String,
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
+    auth: Arc<ClientAuthStore>,
     telemetry: TelemetryHub,
     tracker: TaskTracker,
     cancel: CancellationToken,
 ) -> io::Result<()> {
     let std_sock = bind_udp_socket(&listen_addr)?;
+    enable_udp_pktinfo(&std_sock);
     let listener = Arc::new(UdpSocket::from_std(std_sock)?);
+    let fallback_local = listener.local_addr().unwrap_or_else(|_| {
+        SocketAddr::from_str(&listen_addr)
+            .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 443)))
+    });
     info!(listen = %listen_addr, "QUIC/UDP ingress listener started");
 
     let sessions: Arc<DashMap<SocketAddr, Arc<UdpNatSession>>> = Arc::new(DashMap::new());
@@ -113,9 +120,9 @@ pub fn spawn_quic_listener(
                     debug!(listen = %listen_addr, "QUIC/UDP ingress listener stopping");
                     break;
                 }
-                recv = listener.recv_from(&mut buf) => {
+                recv = recv_udp_with_dst(&listener, &mut buf, fallback_local) => {
                     match recv {
-                        Ok((len, client_addr)) => {
+                        Ok((len, client_addr, local_dst_ip)) => {
                             let now_ms = origin.elapsed().as_millis() as u64;
                             let existing_sock = sessions.get(&client_addr).map(|session| {
                                 session.last_active_ms.store(now_ms, Ordering::Relaxed);
@@ -136,22 +143,27 @@ pub fn spawn_quic_listener(
                             let datagram = buf[..len].to_vec();
                             let router = Arc::clone(&router);
                             let resolver = Arc::clone(&resolver);
+                            let auth = Arc::clone(&auth);
                             let telemetry = telemetry.clone();
                             let sessions = Arc::clone(&sessions);
                             let pending = Arc::clone(&pending);
                             let listener = Arc::clone(&listener);
                             let tracker_inner = tracker.clone();
                             let session_cancel = cancel.clone();
+                            let local_port = fallback_local.port();
 
                             tracker.spawn(async move {
                                 handle_new_quic_datagram(
                                     datagram,
                                     client_addr,
+                                    local_dst_ip,
+                                    local_port,
                                     now_ms,
                                     origin,
                                     listener,
                                     router,
                                     resolver,
+                                    auth,
                                     telemetry,
                                     sessions,
                                     pending,
@@ -177,11 +189,14 @@ pub fn spawn_quic_listener(
 async fn handle_new_quic_datagram(
     datagram: Vec<u8>,
     client_addr: SocketAddr,
+    local_dst_ip: IpAddr,
+    local_port: u16,
     now_ms: u64,
     origin: Instant,
     listener: Arc<UdpSocket>,
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
+    auth: Arc<ClientAuthStore>,
     telemetry: TelemetryHub,
     sessions: Arc<DashMap<SocketAddr, Arc<UdpNatSession>>>,
     pending: Arc<DashMap<Vec<u8>, PendingQuicInitial>>,
@@ -254,7 +269,7 @@ async fn handle_new_quic_datagram(
     }
 
     let decision = table.resolve(EdgeProtocol::Quic, server_name.as_deref(), false);
-    let (target_str, outbound_bind, rule_name, idle_timeout, public_origin_only) = match decision {
+    let (target_str, outbound_bind, rule_name, idle_timeout, public_origin_only, require_auth) = match decision {
         RouteDecision::Drop => {
             telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
             telemetry.record_event(TrafficEvent {
@@ -273,6 +288,7 @@ async fn handle_new_quic_datagram(
             None,
             "kestrel".to_string(),
             Duration::from_secs(180),
+            false,
             false,
         ),
         RouteDecision::Upstream {
@@ -298,6 +314,7 @@ async fn handle_new_quic_datagram(
             target,
             outbound_bind,
             idle_timeout_secs,
+            require_auth,
             ..
         } => (
             target,
@@ -305,6 +322,7 @@ async fn handle_new_quic_datagram(
             rule_name,
             Duration::from_secs(idle_timeout_secs.clamp(30, 86_400)),
             false,
+            require_auth,
         ),
         RouteDecision::DynamicOrigin {
             rule_name,
@@ -312,6 +330,7 @@ async fn handle_new_quic_datagram(
             port,
             outbound_bind,
             idle_timeout_secs,
+            require_auth,
             ..
         } => (
             format!("{host}:{port}"),
@@ -319,8 +338,30 @@ async fn handle_new_quic_datagram(
             rule_name,
             Duration::from_secs(idle_timeout_secs.clamp(30, 86_400)),
             true,
+            require_auth,
         ),
     };
+
+    if require_auth
+        && !auth.is_authorized(
+            client_addr.ip(),
+            local_dst_ip,
+            local_port,
+            server_name.as_deref(),
+        )
+    {
+        telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+        telemetry.record_event(TrafficEvent {
+            protocol: "quic",
+            client: client_addr.to_string(),
+            server_name,
+            has_ech,
+            target: target_str,
+            rule: rule_name,
+            status: "unauthorized",
+        });
+        return;
+    }
 
     if target_str.starts_with("unix:") {
         telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
@@ -419,4 +460,137 @@ async fn handle_new_quic_datagram(
             telemetry.counters.active_udp_sessions.fetch_sub(1, Ordering::Relaxed);
         }
     });
+}
+
+fn enable_udp_pktinfo(std_sock: &std::net::UdpSocket) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let fd = std_sock.as_raw_fd();
+        let on: libc::c_int = 1;
+        unsafe {
+            let _ = libc::setsockopt(
+                fd,
+                libc::IPPROTO_IP,
+                libc::IP_PKTINFO,
+                (&raw const on).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+            let _ = libc::setsockopt(
+                fd,
+                libc::IPPROTO_IPV6,
+                libc::IPV6_RECVPKTINFO,
+                (&raw const on).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std_sock;
+    }
+}
+
+async fn recv_udp_with_dst(
+    socket: &UdpSocket,
+    buf: &mut [u8],
+    fallback_local: SocketAddr,
+) -> io::Result<(usize, SocketAddr, IpAddr)> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use tokio::io::Interest;
+
+        socket
+            .async_io(Interest::READABLE, || {
+                recv_from_pktinfo_raw(socket.as_raw_fd(), buf, fallback_local.ip())
+            })
+            .await
+    }
+    #[cfg(not(unix))]
+    {
+        let (len, peer) = socket.recv_from(buf).await?;
+        Ok((len, peer, fallback_local.ip()))
+    }
+}
+
+#[cfg(unix)]
+fn recv_from_pktinfo_raw(
+    fd: std::os::fd::RawFd,
+    buf: &mut [u8],
+    fallback_ip: IpAddr,
+) -> io::Result<(usize, SocketAddr, IpAddr)> {
+    #[repr(C)]
+    struct AlignedCmsg {
+        _align: [libc::cmsghdr; 0],
+        buf: [u8; 128],
+    }
+
+    let mut iov = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
+    };
+    let mut peer_storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let mut cmsg_buf = AlignedCmsg {
+        _align: [],
+        buf: [0u8; 128],
+    };
+
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_name = (&raw mut peer_storage).cast();
+    msg.msg_namelen = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    msg.msg_iov = &raw mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = cmsg_buf.buf.as_mut_ptr().cast();
+    msg.msg_controllen = cmsg_buf.buf.len() as _;
+
+    let n = unsafe { libc::recvmsg(fd, &raw mut msg, 0) };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    let peer_addr = sockaddr_storage_to_socket_addr(&peer_storage, msg.msg_namelen)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Unsupported peer sockaddr family"))?;
+
+    let mut dst_ip = fallback_ip;
+    let mut cmsg_ptr = unsafe { libc::CMSG_FIRSTHDR(&raw const msg) };
+    while !cmsg_ptr.is_null() {
+        let cmsg = unsafe { *cmsg_ptr };
+        if cmsg.cmsg_level == libc::IPPROTO_IPV6 && cmsg.cmsg_type == libc::IPV6_PKTINFO {
+            let data = unsafe { libc::CMSG_DATA(cmsg_ptr) };
+            let info = unsafe { std::ptr::read_unaligned(data.cast::<libc::in6_pktinfo>()) };
+            dst_ip = IpAddr::V6(std::net::Ipv6Addr::from(info.ipi6_addr.s6_addr)).to_canonical();
+            break;
+        }
+        if cmsg.cmsg_level == libc::IPPROTO_IP && cmsg.cmsg_type == libc::IP_PKTINFO {
+            let data = unsafe { libc::CMSG_DATA(cmsg_ptr) };
+            let info = unsafe { std::ptr::read_unaligned(data.cast::<libc::in_pktinfo>()) };
+            dst_ip = IpAddr::V4(std::net::Ipv4Addr::from(u32::from_be(info.ipi_addr.s_addr)));
+            break;
+        }
+        cmsg_ptr = unsafe { libc::CMSG_NXTHDR(&raw const msg, cmsg_ptr) };
+    }
+
+    Ok((n as usize, peer_addr, dst_ip))
+}
+
+#[cfg(unix)]
+fn sockaddr_storage_to_socket_addr(
+    storage: &libc::sockaddr_storage,
+    len: libc::socklen_t,
+) -> Option<SocketAddr> {
+    let family = storage.ss_family as libc::c_int;
+    if family == libc::AF_INET && (len as usize) >= std::mem::size_of::<libc::sockaddr_in>() {
+        let sin = unsafe { std::ptr::read_unaligned((storage as *const libc::sockaddr_storage).cast::<libc::sockaddr_in>()) };
+        let ip = std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+        let port = u16::from_be(sin.sin_port);
+        return Some(SocketAddr::new(IpAddr::V4(ip), port));
+    }
+    if family == libc::AF_INET6 && (len as usize) >= std::mem::size_of::<libc::sockaddr_in6>() {
+        let sin6 = unsafe { std::ptr::read_unaligned((storage as *const libc::sockaddr_storage).cast::<libc::sockaddr_in6>()) };
+        let ip = std::net::Ipv6Addr::from(sin6.sin6_addr.s6_addr);
+        let port = u16::from_be(sin6.sin6_port);
+        return Some(SocketAddr::new(IpAddr::V6(ip), port));
+    }
+    None
 }

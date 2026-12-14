@@ -376,6 +376,8 @@ namespace Mendako.Dns
                     soa.NegativeCachingTTL),
                 SrvRecord srv => new SrvRecord(name, ttl, srv.Priority, srv.Weight, srv.Port, srv.Target),
                 CAARecord caa => new CAARecord(name, ttl, caa.Flags, caa.Tag, caa.Value),
+                HttpsRecord https => new HttpsRecord(name, ttl, https.Priority, https.Target, https.Parameters),
+                SvcBRecord svcb => new SvcBRecord(name, ttl, svcb.Priority, svcb.Target, svcb.Parameters),
                 _ => record,
             };
         }

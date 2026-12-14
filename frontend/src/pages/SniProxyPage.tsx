@@ -49,6 +49,15 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
   const [outboundBind, setOutboundBind] = useState('');
   const [connectTimeoutSecs, setConnectTimeoutSecs] = useState(5);
   const [idleTimeoutSecs, setIdleTimeoutSecs] = useState(3600);
+  const [requireAuth, setRequireAuth] = useState(false);
+
+  const generateHmacSecret = () => {
+    if (!settings) return;
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    setSettings({ ...settings, ipv6HmacSecret: hex });
+  };
 
   const interfaceIps = useMemo(() => {
     const out: { ip: string; label: string }[] = [];
@@ -99,6 +108,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
     setOutboundBind('');
     setConnectTimeoutSecs(5);
     setIdleTimeoutSecs(3600);
+    setRequireAuth(false);
   };
 
   const handleEditRoute = (r: SniRouteDto) => {
@@ -114,6 +124,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
     setOutboundBind(r.outboundBind ?? '');
     setConnectTimeoutSecs(r.connectTimeoutSecs);
     setIdleTimeoutSecs(r.idleTimeoutSecs);
+    setRequireAuth(r.requireAuth ?? false);
   };
 
   const toggleProtocol = (proto: string) => {
@@ -139,6 +150,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
         outboundBind: outboundBind.trim() || null,
         connectTimeoutSecs,
         idleTimeoutSecs,
+        requireAuth,
       };
       if (editingId) {
         await api.updateSniRoute(editingId, payload);
@@ -435,6 +447,246 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
               )}
             </div>
           )}
+
+          {/* Adaptive 3-Tier Auth, Subnets & Alt-Port */}
+          <div className="space-y-3 border-t border-[#2b2b2b] pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-300">
+                Adaptive 3-Tier Auth, Subnets &amp; Alt-Port (HTTPS RR)
+              </span>
+              <span className="font-mono text-[10px] text-zinc-500">
+                {(settings.ipv6HmacPrefix || '2a12:bec4:1bb0:dfc::/64').split('/')[0].replace(/::$/, '')}:
+                {(settings.ipv6IidTopFixedValue || '67').padStart(2, '0')}HH:HHHH:HHHH:HH
+                {(settings.ipv6IidBottomFixedValue || '67').padStart(2, '0')} (
+                {Math.max(4, 64 - (settings.ipv6IidTopFixedBits ?? 8) - (settings.ipv6IidBottomFixedBits ?? 8))}
+                b hash)
+              </span>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-4">
+              <div>
+                <label className="block text-[11px] text-zinc-400">Alt-TLS Listen (Safari/FF port)</label>
+                <input
+                  type="text"
+                  value={settings.altTlsListen ?? ''}
+                  onChange={(e) => setSettings({ ...settings, altTlsListen: e.target.value })}
+                  placeholder="0.0.0.0:23443"
+                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-zinc-400">Alt-QUIC Listen (UDP)</label>
+                <input
+                  type="text"
+                  value={settings.altQuicListen ?? ''}
+                  onChange={(e) => setSettings({ ...settings, altQuicListen: e.target.value })}
+                  placeholder="0.0.0.0:23443"
+                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-zinc-400">IPv4 Subnet (CIDR for A / ipv4hint)</label>
+                <input
+                  type="text"
+                  value={settings.ipv4Subnet ?? ''}
+                  onChange={(e) => setSettings({ ...settings, ipv4Subnet: e.target.value })}
+                  placeholder="198.51.100.0/24 or x.x.x.x/32"
+                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-zinc-400">IPv4 CGNAT Mask (24..32)</label>
+                <input
+                  type="number"
+                  min={24}
+                  max={32}
+                  value={settings.ipv4CgnatPrefixLen ?? 32}
+                  onChange={(e) =>
+                    setSettings({ ...settings, ipv4CgnatPrefixLen: Number(e.target.value) })
+                  }
+                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-6">
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] text-zinc-400">IPv6 Prefix (/64)</label>
+                <input
+                  type="text"
+                  value={settings.ipv6HmacPrefix ?? ''}
+                  onChange={(e) => setSettings({ ...settings, ipv6HmacPrefix: e.target.value })}
+                  placeholder="2a12:bec4:1bb0:dfc::/64"
+                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-zinc-400">Top Fixed Bits</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={56}
+                  value={settings.ipv6IidTopFixedBits ?? 8}
+                  onChange={(e) =>
+                    setSettings({ ...settings, ipv6IidTopFixedBits: Number(e.target.value) })
+                  }
+                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-zinc-400">Top Hex Value</label>
+                <input
+                  type="text"
+                  value={settings.ipv6IidTopFixedValue ?? '67'}
+                  onChange={(e) =>
+                    setSettings({ ...settings, ipv6IidTopFixedValue: e.target.value })
+                  }
+                  placeholder="67"
+                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-zinc-400">Bottom Fixed Bits</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={56}
+                  value={settings.ipv6IidBottomFixedBits ?? 8}
+                  onChange={(e) =>
+                    setSettings({ ...settings, ipv6IidBottomFixedBits: Number(e.target.value) })
+                  }
+                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-zinc-400">Bottom Hex Value</label>
+                <input
+                  type="text"
+                  value={settings.ipv6IidBottomFixedValue ?? '67'}
+                  onChange={(e) =>
+                    setSettings({ ...settings, ipv6IidBottomFixedValue: e.target.value })
+                  }
+                  placeholder="67"
+                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-6">
+              <div className="sm:col-span-3">
+                <label className="block text-[11px] text-zinc-400">HMAC Secret (hex/string)</label>
+                <div className="mt-1 flex gap-1.5">
+                  <input
+                    type="password"
+                    value={settings.ipv6HmacSecret ?? ''}
+                    onChange={(e) =>
+                      setSettings({ ...settings, ipv6HmacSecret: e.target.value })
+                    }
+                    placeholder="Shared secret for IPv6 HMAC & IPv4 subnet hash"
+                    className="w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={generateHmacSecret}
+                    className="shrink-0 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1 text-xs text-zinc-200 hover:border-white"
+                  >
+                    Gen
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] text-zinc-400">Bucket Window (s)</label>
+                <input
+                  type="number"
+                  min={60}
+                  max={86400}
+                  value={settings.ipv6WindowSecs ?? 3600}
+                  onChange={(e) =>
+                    setSettings({ ...settings, ipv6WindowSecs: Number(e.target.value) })
+                  }
+                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-zinc-400">Sliding TTL (s)</label>
+                <input
+                  type="number"
+                  min={10}
+                  max={86400}
+                  value={settings.slidingExtendSecs ?? 300}
+                  onChange={(e) =>
+                    setSettings({ ...settings, slidingExtendSecs: Number(e.target.value) })
+                  }
+                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-zinc-400">Max Whitelist</label>
+                <input
+                  type="number"
+                  min={64}
+                  max={1000000}
+                  value={settings.maxAllowedEntries ?? 65536}
+                  onChange={(e) =>
+                    setSettings({ ...settings, maxAllowedEntries: Number(e.target.value) })
+                  }
+                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setSettings({
+                    ...settings,
+                    defaultDynamicRequireAuth: !(settings.defaultDynamicRequireAuth ?? true),
+                  })
+                }
+                className={`rounded border px-2.5 py-1 text-xs ${
+                  (settings.defaultDynamicRequireAuth ?? true)
+                    ? 'border-[var(--accent)] bg-[var(--accent)]/20 text-white'
+                    : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
+                }`}
+              >
+                Default Dynamic Require Auth:{' '}
+                {(settings.defaultDynamicRequireAuth ?? true) ? 'On' : 'Off'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setSettings({
+                    ...settings,
+                    altPortGrantsAuth: !(settings.altPortGrantsAuth ?? false),
+                  })
+                }
+                className={`rounded border px-2.5 py-1 text-xs ${
+                  settings.altPortGrantsAuth
+                    ? 'border-amber-600/60 bg-amber-950/30 text-amber-200'
+                    : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
+                }`}
+              >
+                Tier 3 Alt-Port Grants Auth: {settings.altPortGrantsAuth ? 'On' : 'Off'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setSettings({
+                    ...settings,
+                    ipv4HmacAuth: !(settings.ipv4HmacAuth ?? false),
+                  })
+                }
+                className={`rounded border px-2.5 py-1 text-xs ${
+                  settings.ipv4HmacAuth
+                    ? 'border-amber-600/60 bg-amber-950/30 text-amber-200'
+                    : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
+                }`}
+              >
+                IPv4 Subnet HMAC Auth: {settings.ipv4HmacAuth ? 'On' : 'Off'}
+              </button>
+            </div>
+          </div>
         </form>
       )}
 
@@ -585,6 +837,17 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
             >
               {enabled ? 'Enabled' : 'Disabled'}
             </button>
+            <button
+              type="button"
+              onClick={() => setRequireAuth((v) => !v)}
+              className={`rounded border px-2.5 py-1 text-xs ${
+                requireAuth
+                  ? 'border-[var(--accent)] bg-[var(--accent)]/20 text-white'
+                  : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
+              }`}
+            >
+              {requireAuth ? 'Auth Required' : 'Public'}
+            </button>
             <div className="flex items-center gap-1 text-[11px] text-zinc-400">
               <span>Idle(s):</span>
               <input
@@ -626,7 +889,14 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                   <td className="px-3 py-2 text-white">{r.name}</td>
                   <td className="px-3 py-2 text-[var(--accent)]">{r.pattern}</td>
                   <td className="px-3 py-2 text-zinc-400">{r.protocols.join(', ')}</td>
-                  <td className="px-3 py-2 text-zinc-300">{r.mode}</td>
+                  <td className="px-3 py-2 text-zinc-300">
+                    {r.mode}
+                    {r.requireAuth && (
+                      <span className="ml-1.5 rounded border border-[var(--accent)]/50 bg-[var(--accent)]/15 px-1 text-[10px] text-white">
+                        AUTH
+                      </span>
+                    )}
+                  </td>
                   <td className="px-3 py-2 text-zinc-300">
                     {r.mode === 'kestrel'
                       ? 'kestrel'

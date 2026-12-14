@@ -13,7 +13,8 @@ namespace Mendako.DTOs
         string? OutboundBind,
         int ConnectTimeoutSecs,
         int IdleTimeoutSecs,
-        DateTime UpdatedAtUtc);
+        DateTime UpdatedAtUtc,
+        bool RequireAuth = false);
 
     public sealed record UpsertSniRouteRequest(
         string Name,
@@ -26,7 +27,8 @@ namespace Mendako.DTOs
         string ProxyProtocol,
         string? OutboundBind,
         int ConnectTimeoutSecs = 5,
-        int IdleTimeoutSecs = 3600);
+        int IdleTimeoutSecs = 3600,
+        bool RequireAuth = false);
 
     public sealed record NetworkTunnelDto(
         Guid Id,
@@ -70,7 +72,23 @@ namespace Mendako.DTOs
         string ResolverMode,
         IReadOnlyList<string> ResolverServers,
         bool ResolverIpv6,
-        int HandshakeTimeoutMs);
+        int HandshakeTimeoutMs,
+        string? AltTlsListen = null,
+        string? AltQuicListen = null,
+        bool DefaultDynamicRequireAuth = true,
+        string? Ipv4Subnet = null,
+        bool Ipv4HmacAuth = false,
+        string? Ipv6HmacPrefix = null,
+        int Ipv6IidTopFixedBits = 8,
+        string Ipv6IidTopFixedValue = "67",
+        int Ipv6IidBottomFixedBits = 8,
+        string Ipv6IidBottomFixedValue = "67",
+        string? Ipv6HmacSecret = null,
+        int Ipv6WindowSecs = 3600,
+        int Ipv4CgnatPrefixLen = 32,
+        int SlidingExtendSecs = 300,
+        int MaxAllowedEntries = 65536,
+        bool AltPortGrantsAuth = false);
 
     public sealed record UpdateIngressSettingsRequest(
         bool Enabled,
@@ -84,7 +102,23 @@ namespace Mendako.DTOs
         string ResolverMode,
         IReadOnlyList<string>? ResolverServers,
         bool ResolverIpv6,
-        int HandshakeTimeoutMs = 3000);
+        int HandshakeTimeoutMs = 3000,
+        string? AltTlsListen = null,
+        string? AltQuicListen = null,
+        bool DefaultDynamicRequireAuth = true,
+        string? Ipv4Subnet = null,
+        bool Ipv4HmacAuth = false,
+        string? Ipv6HmacPrefix = null,
+        int Ipv6IidTopFixedBits = 8,
+        string Ipv6IidTopFixedValue = "67",
+        int Ipv6IidBottomFixedBits = 8,
+        string Ipv6IidBottomFixedValue = "67",
+        string? Ipv6HmacSecret = null,
+        int Ipv6WindowSecs = 3600,
+        int Ipv4CgnatPrefixLen = 32,
+        int SlidingExtendSecs = 300,
+        int MaxAllowedEntries = 65536,
+        bool AltPortGrantsAuth = false);
 
     public sealed record IngressRuntimeStatsDto(
         ulong ActiveTcpConns,

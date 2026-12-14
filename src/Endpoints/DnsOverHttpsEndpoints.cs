@@ -18,7 +18,7 @@ namespace Mendako.Endpoints
             {
                 var provider = context.RequestServices;
                 var resolver = provider.GetRequiredService<DnsListenService>();
-                var remoteIp = context.Connection.RemoteIpAddress ?? IPAddress.Loopback;
+                var remoteIp = ResolveClientIp(context);
 
                 return await resolver.ProcessMessage(
                     query,
@@ -27,6 +27,32 @@ namespace Mendako.Endpoints
             });
 
             return app;
+        }
+
+        private static IPAddress ResolveClientIp(HttpContext context)
+        {
+            var direct = context.Connection.RemoteIpAddress;
+            if (direct is not null && !IPAddress.IsLoopback(direct))
+            {
+                return direct.IsIPv4MappedToIPv6 ? direct.MapToIPv4() : direct;
+            }
+
+            if (context.Request.Headers.TryGetValue("X-Real-IP", out var realIpHeader)
+                && IPAddress.TryParse(realIpHeader.ToString().Trim(), out var parsedReal))
+            {
+                return parsedReal.IsIPv4MappedToIPv6 ? parsedReal.MapToIPv4() : parsedReal;
+            }
+
+            if (context.Request.Headers.TryGetValue("X-Forwarded-For", out var xffHeader))
+            {
+                var first = xffHeader.ToString().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
+                if (!string.IsNullOrWhiteSpace(first) && IPAddress.TryParse(first, out var parsedXff))
+                {
+                    return parsedXff.IsIPv4MappedToIPv6 ? parsedXff.MapToIPv4() : parsedXff;
+                }
+            }
+
+            return direct ?? IPAddress.Loopback;
         }
     }
 }

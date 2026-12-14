@@ -24,6 +24,22 @@ namespace Mendako.Repositories
         public const string ResolverServersKey = "ingress_resolver_servers";
         public const string ResolverIpv6Key = "ingress_resolver_ipv6";
         public const string HandshakeTimeoutMsKey = "ingress_handshake_timeout_ms";
+        public const string AltTlsListenKey = "ingress_alt_tls_listen";
+        public const string AltQuicListenKey = "ingress_alt_quic_listen";
+        public const string DefaultDynamicRequireAuthKey = "ingress_default_dynamic_require_auth";
+        public const string Ipv4SubnetKey = "ingress_ipv4_subnet";
+        public const string Ipv4HmacAuthKey = "ingress_ipv4_hmac_auth";
+        public const string Ipv6HmacPrefixKey = "ingress_ipv6_hmac_prefix";
+        public const string Ipv6IidTopFixedBitsKey = "ingress_ipv6_iid_top_fixed_bits";
+        public const string Ipv6IidTopFixedValueKey = "ingress_ipv6_iid_top_fixed_value";
+        public const string Ipv6IidBottomFixedBitsKey = "ingress_ipv6_iid_bottom_fixed_bits";
+        public const string Ipv6IidBottomFixedValueKey = "ingress_ipv6_iid_bottom_fixed_value";
+        public const string Ipv6HmacSecretKey = "ingress_ipv6_hmac_secret";
+        public const string Ipv6WindowSecsKey = "ingress_ipv6_window_secs";
+        public const string Ipv4CgnatPrefixLenKey = "ingress_ipv4_cgnat_prefix_len";
+        public const string SlidingExtendSecsKey = "ingress_sliding_extend_secs";
+        public const string MaxAllowedEntriesKey = "ingress_max_allowed_entries";
+        public const string AltPortGrantsAuthKey = "ingress_alt_port_grants_auth";
 
         private static readonly JsonSerializerOptions SnakeJsonOptions = new()
         {
@@ -61,6 +77,7 @@ namespace Mendako.Repositories
                 OutboundBind = string.IsNullOrWhiteSpace(request.OutboundBind) ? null : request.OutboundBind.Trim(),
                 ConnectTimeoutSecs = Math.Clamp(request.ConnectTimeoutSecs, 1, 60),
                 IdleTimeoutSecs = Math.Clamp(request.IdleTimeoutSecs, 10, 86_400),
+                RequireAuth = request.RequireAuth,
                 UpdatedAtUtc = DateTime.UtcNow,
             };
 
@@ -93,6 +110,7 @@ namespace Mendako.Repositories
             entity.OutboundBind = string.IsNullOrWhiteSpace(request.OutboundBind) ? null : request.OutboundBind.Trim();
             entity.ConnectTimeoutSecs = Math.Clamp(request.ConnectTimeoutSecs, 1, 60);
             entity.IdleTimeoutSecs = Math.Clamp(request.IdleTimeoutSecs, 10, 86_400);
+            entity.RequireAuth = request.RequireAuth;
             entity.UpdatedAtUtc = DateTime.UtcNow;
 
             await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -226,7 +244,23 @@ namespace Mendako.Repositories
                 ResolverMode: ReadStr(map, ResolverModeKey, "cloudflare_dot"),
                 ResolverServers: servers,
                 ResolverIpv6: ReadBool(map, ResolverIpv6Key, true),
-                HandshakeTimeoutMs: Math.Clamp(ReadInt(map, HandshakeTimeoutMsKey, 3000), 250, 15_000));
+                HandshakeTimeoutMs: Math.Clamp(ReadInt(map, HandshakeTimeoutMsKey, 3000), 250, 15_000),
+                AltTlsListen: map.TryGetValue(AltTlsListenKey, out var altTls) && !string.IsNullOrWhiteSpace(altTls) ? altTls.Trim() : null,
+                AltQuicListen: map.TryGetValue(AltQuicListenKey, out var altQuic) && !string.IsNullOrWhiteSpace(altQuic) ? altQuic.Trim() : null,
+                DefaultDynamicRequireAuth: ReadBool(map, DefaultDynamicRequireAuthKey, true),
+                Ipv4Subnet: map.TryGetValue(Ipv4SubnetKey, out var v4sub) && !string.IsNullOrWhiteSpace(v4sub) ? v4sub.Trim() : null,
+                Ipv4HmacAuth: ReadBool(map, Ipv4HmacAuthKey, false),
+                Ipv6HmacPrefix: map.TryGetValue(Ipv6HmacPrefixKey, out var v6p) && !string.IsNullOrWhiteSpace(v6p) ? v6p.Trim() : null,
+                Ipv6IidTopFixedBits: Math.Clamp(ReadInt(map, Ipv6IidTopFixedBitsKey, 8), 0, 56),
+                Ipv6IidTopFixedValue: ReadStr(map, Ipv6IidTopFixedValueKey, "67"),
+                Ipv6IidBottomFixedBits: Math.Clamp(ReadInt(map, Ipv6IidBottomFixedBitsKey, 8), 0, 56),
+                Ipv6IidBottomFixedValue: ReadStr(map, Ipv6IidBottomFixedValueKey, "67"),
+                Ipv6HmacSecret: map.TryGetValue(Ipv6HmacSecretKey, out var sec) && !string.IsNullOrWhiteSpace(sec) ? sec.Trim() : null,
+                Ipv6WindowSecs: Math.Clamp(ReadInt(map, Ipv6WindowSecsKey, 3600), 60, 86_400),
+                Ipv4CgnatPrefixLen: Math.Clamp(ReadInt(map, Ipv4CgnatPrefixLenKey, 32), 24, 32),
+                SlidingExtendSecs: Math.Clamp(ReadInt(map, SlidingExtendSecsKey, 300), 10, 86_400),
+                MaxAllowedEntries: Math.Clamp(ReadInt(map, MaxAllowedEntriesKey, 65_536), 64, 1_000_000),
+                AltPortGrantsAuth: ReadBool(map, AltPortGrantsAuthKey, false));
         }
 
         public async Task<IngressSettingsDto> UpdateSettingsAsync(
@@ -249,6 +283,22 @@ namespace Mendako.Repositories
                 string.Join(",", (request.ResolverServers ?? []).Select(s => s.Trim()).Where(s => !string.IsNullOrEmpty(s)))).ConfigureAwait(false);
             await settingsRepository.Write(ResolverIpv6Key, request.ResolverIpv6 ? "true" : "false").ConfigureAwait(false);
             await settingsRepository.Write(HandshakeTimeoutMsKey, Math.Clamp(request.HandshakeTimeoutMs, 250, 15_000).ToString()).ConfigureAwait(false);
+            await settingsRepository.Write(AltTlsListenKey, request.AltTlsListen?.Trim() ?? string.Empty).ConfigureAwait(false);
+            await settingsRepository.Write(AltQuicListenKey, request.AltQuicListen?.Trim() ?? string.Empty).ConfigureAwait(false);
+            await settingsRepository.Write(DefaultDynamicRequireAuthKey, request.DefaultDynamicRequireAuth ? "true" : "false").ConfigureAwait(false);
+            await settingsRepository.Write(Ipv4SubnetKey, request.Ipv4Subnet?.Trim() ?? string.Empty).ConfigureAwait(false);
+            await settingsRepository.Write(Ipv4HmacAuthKey, request.Ipv4HmacAuth ? "true" : "false").ConfigureAwait(false);
+            await settingsRepository.Write(Ipv6HmacPrefixKey, request.Ipv6HmacPrefix?.Trim() ?? string.Empty).ConfigureAwait(false);
+            await settingsRepository.Write(Ipv6IidTopFixedBitsKey, Math.Clamp(request.Ipv6IidTopFixedBits, 0, 56).ToString()).ConfigureAwait(false);
+            await settingsRepository.Write(Ipv6IidTopFixedValueKey, request.Ipv6IidTopFixedValue?.Trim() ?? "67").ConfigureAwait(false);
+            await settingsRepository.Write(Ipv6IidBottomFixedBitsKey, Math.Clamp(request.Ipv6IidBottomFixedBits, 0, 56).ToString()).ConfigureAwait(false);
+            await settingsRepository.Write(Ipv6IidBottomFixedValueKey, request.Ipv6IidBottomFixedValue?.Trim() ?? "67").ConfigureAwait(false);
+            await settingsRepository.Write(Ipv6HmacSecretKey, request.Ipv6HmacSecret?.Trim() ?? string.Empty).ConfigureAwait(false);
+            await settingsRepository.Write(Ipv6WindowSecsKey, Math.Clamp(request.Ipv6WindowSecs, 60, 86_400).ToString()).ConfigureAwait(false);
+            await settingsRepository.Write(Ipv4CgnatPrefixLenKey, Math.Clamp(request.Ipv4CgnatPrefixLen, 24, 32).ToString()).ConfigureAwait(false);
+            await settingsRepository.Write(SlidingExtendSecsKey, Math.Clamp(request.SlidingExtendSecs, 10, 86_400).ToString()).ConfigureAwait(false);
+            await settingsRepository.Write(MaxAllowedEntriesKey, Math.Clamp(request.MaxAllowedEntries, 64, 1_000_000).ToString()).ConfigureAwait(false);
+            await settingsRepository.Write(AltPortGrantsAuthKey, request.AltPortGrantsAuth ? "true" : "false").ConfigureAwait(false);
 
             return await GetSettingsAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -269,17 +319,36 @@ namespace Mendako.Repositories
                 ["http_listen"] = string.IsNullOrWhiteSpace(settings.HttpListen) ? null : settings.HttpListen,
                 ["tls_listen"] = string.IsNullOrWhiteSpace(settings.TlsListen) ? null : settings.TlsListen,
                 ["quic_listen"] = string.IsNullOrWhiteSpace(settings.QuicListen) ? null : settings.QuicListen,
+                ["alt_tls_listen"] = string.IsNullOrWhiteSpace(settings.AltTlsListen) ? null : settings.AltTlsListen,
+                ["alt_quic_listen"] = string.IsNullOrWhiteSpace(settings.AltQuicListen) ? null : settings.AltQuicListen,
                 ["kestrel_http"] = !OperatingSystem.IsWindows() && !string.IsNullOrWhiteSpace(kestrelUdsPath)
                     ? $"unix:{kestrelUdsPath}"
                     : kestrelHttpEndpoint,
                 ["kestrel_https"] = kestrelHttpsEndpoint,
-                ["kestrel_proxy_protocol"] = "none",
+                ["kestrel_proxy_protocol"] = "v2",
             };
 
             var payload = new
             {
                 log_level = isDebug ? "debug" : "info",
                 listeners,
+                auth = new
+                {
+                    ipv4_subnet = string.IsNullOrWhiteSpace(settings.Ipv4Subnet) ? null : settings.Ipv4Subnet,
+                    ipv4_hmac_auth = settings.Ipv4HmacAuth,
+                    ipv6_hmac_prefix = string.IsNullOrWhiteSpace(settings.Ipv6HmacPrefix) ? null : settings.Ipv6HmacPrefix,
+                    ipv6_iid_top_fixed_bits = settings.Ipv6IidTopFixedBits,
+                    ipv6_iid_top_fixed_value = settings.Ipv6IidTopFixedValue,
+                    ipv6_iid_bottom_fixed_bits = settings.Ipv6IidBottomFixedBits,
+                    ipv6_iid_bottom_fixed_value = settings.Ipv6IidBottomFixedValue,
+                    ipv6_hmac_secret = string.IsNullOrWhiteSpace(settings.Ipv6HmacSecret) ? null : settings.Ipv6HmacSecret,
+                    ipv6_window_secs = settings.Ipv6WindowSecs,
+                    ipv4_cgnat_prefix_len = settings.Ipv4CgnatPrefixLen,
+                    sliding_extend_secs = settings.SlidingExtendSecs,
+                    max_allowed_entries = settings.MaxAllowedEntries,
+                    alt_port_grants_auth = settings.AltPortGrantsAuth,
+                },
+                default_dynamic_require_auth = settings.DefaultDynamicRequireAuth,
                 sni_routes = routes.Select(r => new
                 {
                     id = r.Id.ToString(),
@@ -293,6 +362,7 @@ namespace Mendako.Repositories
                     outbound_bind = r.OutboundBind,
                     connect_timeout_secs = r.ConnectTimeoutSecs,
                     idle_timeout_secs = r.IdleTimeoutSecs,
+                    require_auth = r.RequireAuth,
                 }).ToList(),
                 empty_sni_action = settings.EmptySniAction,
                 empty_sni_target = settings.EmptySniTarget,

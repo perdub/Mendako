@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -31,6 +32,7 @@ namespace Mendako.Services.Ingress
         private Task? _logPumpTask;
         private volatile bool _nativeAvailable;
         private volatile string? _lastError;
+        private int _configuredAltPort;
 
         public string KestrelHttpEndpoint =>
             $"127.0.0.1:{configuration.GetValue<int?>("Ingress:KestrelHttpPort") ?? 5080}";
@@ -85,10 +87,14 @@ namespace Mendako.Services.Ingress
 
                 if (!settings.Enabled)
                 {
+                    Volatile.Write(ref _configuredAltPort, 0);
                     StopEngineUnsafe();
                     _lastError = null;
                     return;
                 }
+
+                var altPort = ParseEndpointPort(settings.AltQuicListen) ?? ParseEndpointPort(settings.AltTlsListen) ?? 0;
+                Volatile.Write(ref _configuredAltPort, altPort);
 
                 var configJson = await repo.BuildNativeConfigJsonAsync(
                     KestrelHttpEndpoint,
@@ -149,6 +155,73 @@ namespace Mendako.Services.Ingress
             {
                 _lifecycleLock.Release();
             }
+        }
+
+        public ushort? GetConfiguredAltPort()
+        {
+            var p = Volatile.Read(ref _configuredAltPort);
+            return p is >= 1 and <= 65535 ? (ushort)p : null;
+        }
+
+        public bool TryAllowClient(IPAddress clientIp, string? sni, int ttlSeconds = 300)
+        {
+            var handle = Volatile.Read(ref _engineHandle);
+            if (handle == 0)
+            {
+                return false;
+            }
+
+            var ip = clientIp.IsIPv4MappedToIPv6 ? clientIp.MapToIPv4() : clientIp;
+            var ttl = ttlSeconds <= 0 ? 300UL : (ulong)ttlSeconds;
+            return ProxyEdgeNative.AllowClient(handle, ip.ToString(), string.IsNullOrWhiteSpace(sni) ? null : sni, ttl) == 0;
+        }
+
+        public IPAddress? TryComputeIpv6Token(string? sni, long? unixTs = null)
+        {
+            var handle = Volatile.Read(ref _engineHandle);
+            if (handle == 0)
+            {
+                return null;
+            }
+
+            var ts = unixTs.HasValue && unixTs.Value > 0
+                ? (ulong)unixTs.Value
+                : (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var ptr = ProxyEdgeNative.ComputeIpv6Token(handle, string.IsNullOrWhiteSpace(sni) ? null : sni, ts);
+            var raw = ProxyEdgeNative.ConsumeOwnedString(ptr);
+            return IPAddress.TryParse(raw, out var ip) ? ip : null;
+        }
+
+        public IPAddress? TryComputeIpv4Target(string? sni, long? unixTs = null)
+        {
+            var handle = Volatile.Read(ref _engineHandle);
+            if (handle == 0)
+            {
+                return null;
+            }
+
+            var ts = unixTs.HasValue && unixTs.Value > 0
+                ? (ulong)unixTs.Value
+                : (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var ptr = ProxyEdgeNative.ComputeIpv4Target(handle, string.IsNullOrWhiteSpace(sni) ? null : sni, ts);
+            var raw = ProxyEdgeNative.ConsumeOwnedString(ptr);
+            return IPAddress.TryParse(raw, out var ip) ? ip : null;
+        }
+
+        private static int? ParseEndpointPort(string? endpoint)
+        {
+            if (string.IsNullOrWhiteSpace(endpoint))
+            {
+                return null;
+            }
+
+            var s = endpoint.Trim();
+            var colon = s.LastIndexOf(':');
+            if (colon >= 0 && colon + 1 < s.Length && int.TryParse(s[(colon + 1)..], out var port) && port is >= 1 and <= 65535)
+            {
+                return port;
+            }
+            return null;
         }
 
         public IngressStatusDto GetStatusSnapshot()
