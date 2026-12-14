@@ -9,6 +9,7 @@ namespace Mendako.Scripts.Default.Dns
     /// Routes queries matching any configured domain or *.wildcard pattern to <see cref="DnsScript.Next"/>,
     /// and all others to <see cref="Fallback"/>.
     /// </summary>
+    [ScriptNode(Name = "Route by Domain List", Category = "Routing", Description = "Routes domains matching the configured list to next-node and others to Fallback.")]
     public sealed class DnsDomainListRoute : DnsScript
     {
         private FlatDomainTrie _trie = FlatDomainTrie.Empty;

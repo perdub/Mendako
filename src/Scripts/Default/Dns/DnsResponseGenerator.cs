@@ -22,6 +22,7 @@ namespace Mendako.Scripts.Default.Dns
     /// Generates DNS responses containing one or multiple resource records (A, AAAA, CNAME, TXT, MX, NS, PTR, SRV, CAA, or live interface IPs),
     /// or block/status responses (NXDOMAIN, REFUSED, Null IP, Empty NOERROR) preserving 0x20 query casing.
     /// </summary>
+    [ScriptNode(Name = "Block / Static Response", Category = "Responses", Description = "Terminates query with NXDOMAIN, REFUSED, 0.0.0.0, or one/multiple records (A, AAAA, TXT, CNAME, MX, INTERFACE_A/AAAA). Stops execution here by default.")]
     public sealed class DnsResponseGenerator(NetworkInterfaceMonitorService? networkMonitor = null) : DnsScript
     {
         [Property(Name = "Mode", Description = "Response type to synthesize.")]

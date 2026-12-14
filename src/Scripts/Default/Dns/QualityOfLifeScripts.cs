@@ -1,9 +1,11 @@
 ﻿using ARSoft.Tools.Net.Dns;
 using Mendako.Dns;
+using Mendako.Scripts.Attributes;
 using Mendako.Scripts.Interfaces;
 
 namespace Mendako.Scripts.Default.Dns
 {
+    [ScriptNode(Name = "Anti-Amplification (Force TCP)", Category = "Security", Description = "Upgrades UDP ANY/TXT/DNSKEY DNSSEC queries to TCP (TC=1) to prevent DNS amplification.")]
     public class QualityOfLifeScripts : DnsScript
     {
         public override ValueTask Init()

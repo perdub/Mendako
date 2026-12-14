@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { NodeProperty, PipelineNode } from '../../api/client';
+import type { NodeProperty, PipelineNode, ScriptDescriptor } from '../../api/client';
 import type { NodeOrientation } from '../../settings/storage';
 import { ColorWheelPicker } from './ColorWheelPicker';
 import { getMissingScriptInfo } from './pipelineClipboard';
@@ -162,6 +162,7 @@ function ArrayPropertyEditor({ prop, onChange }: ArrayPropertyEditorProps) {
 
 interface PipelineInspectorProps {
   node: PipelineNode;
+  descriptor?: ScriptDescriptor;
   orientation: NodeOrientation;
   missingScriptFullName?: string;
   hasCopiedConfig: boolean;
@@ -175,6 +176,7 @@ interface PipelineInspectorProps {
 
 export function PipelineInspector({
   node,
+  descriptor,
   orientation,
   missingScriptFullName: missingScriptProp,
   hasCopiedConfig,
@@ -244,9 +246,12 @@ export function PipelineInspector({
       <div className="flex items-center justify-between border-b border-[#2b2b2b] px-3 py-2.5">
         <div className="min-w-0">
           <div className="truncate text-xs font-semibold text-white">
-            {node.graphObject.visibleName?.trim() || shortName}
+            {node.graphObject.visibleName?.trim() || descriptor?.displayName?.trim() || shortName}
           </div>
-          <div className="truncate text-[11px] text-zinc-500">{node.scriptFullName}</div>
+          <div className="truncate text-[11px] text-zinc-500">
+            {descriptor?.category ? `${descriptor.category} · ` : ''}
+            {shortName}
+          </div>
         </div>
 
         <button
@@ -257,6 +262,12 @@ export function PipelineInspector({
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
+
+      {descriptor?.description && (
+        <div className="border-b border-[#2b2b2b] bg-[#141414] px-3 py-2 text-[11px] leading-relaxed text-zinc-400">
+          {descriptor.description}
+        </div>
+      )}
 
       <div className="flex items-center gap-1.5 border-b border-[#2b2b2b] bg-[#1a1a1a] px-3 py-2">
         <button

@@ -59,12 +59,16 @@ namespace Mendako.Scripts
                 using var instance = scriptManager.GetScriptInstance(fullName);
                 var (properties, links) = ExtractNodeMembers(instance);
                 var shortName = fullName.Split('.').LastOrDefault() ?? fullName;
+                var nodeAttr = instance.GetType().GetCustomAttribute<ScriptNodeAttribute>(inherit: false);
 
                 result.Add(new ScriptDescriptorDto(
                     FullName: fullName,
                     ShortName: shortName,
                     Properties: properties,
-                    Links: links));
+                    Links: links,
+                    DisplayName: nodeAttr?.Name,
+                    Category: nodeAttr?.Category,
+                    Description: nodeAttr?.Description));
             }
 
             return result;

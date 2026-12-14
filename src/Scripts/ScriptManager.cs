@@ -341,9 +341,27 @@ namespace Mendako.Scripts
 
         internal static IEnumerable<PropertyInfo> GetScriptProperties(Type type)
         {
-            return type
-                .GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
-                .Where(property => property.GetCustomAttribute<PropertyAttribute>() is not null);
+            var seenNames = new HashSet<string>(StringComparer.Ordinal);
+            var result = new List<PropertyInfo>();
+
+            for (var current = type; current is not null && current != typeof(object); current = current.BaseType)
+            {
+                foreach (var property in current.GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+                {
+                    if (!seenNames.Add(property.Name))
+                    {
+                        continue;
+                    }
+
+                    var attr = property.GetCustomAttribute<PropertyAttribute>(inherit: false);
+                    if (attr is not null && !attr.Hidden)
+                    {
+                        result.Add(property);
+                    }
+                }
+            }
+
+            return result;
         }
 
         internal static bool IsSingleScriptLinkProperty(PropertyInfo property)

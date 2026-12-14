@@ -6,5 +6,6 @@
         public string? Name { get; set; }
         public string? Description { get; set; }
         public bool ReadOnly { get; set; } = false;
+        public bool Hidden { get; set; } = false;
     }
 }

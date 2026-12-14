@@ -13,6 +13,7 @@ namespace Mendako.Scripts.Default.Dns
     /// AdGuard-style optimistic fail-safe (instant stale response + background refresh), eager refresh,
     /// stampede protection, 0x20 casing preservation, and proactive background refresh for hot domains.
     /// </summary>
+    [ScriptNode(Name = "DNS Cache (FusionCache)", Category = "Resolvers", Description = "Caches DNS responses by TTL with AdGuard-style optimistic fail-safe, eager refresh, and hot-domain background updates.")]
     public sealed class DnsCacheNode(ILogger<DnsCacheNode> logger) : DnsScript
     {
         private readonly ConcurrentDictionary<string, HotEntryMeta> _hotTracker = new(StringComparer.Ordinal);

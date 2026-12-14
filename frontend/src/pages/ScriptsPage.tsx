@@ -3,14 +3,17 @@ import Editor, { type Monaco } from '@monaco-editor/react';
 import {
   AlertCircle,
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Code2,
   FileCode2,
+  FilePlus2,
   History,
   Info,
   Lightbulb,
+  Pencil,
   Play,
   Plus,
   Power,
@@ -111,12 +114,16 @@ function getScriptModelPath(sourceId?: string | null): string {
 export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
   const [sources, setSources] = useState<ScriptSourceSummary[]>([]);
   const [activeSource, setActiveSource] = useState<ScriptSourceDetails | null>(null);
-  const [editorSeedCode, setEditorSeedCode] = useState(DEFAULT_SCRIPT_TEMPLATE);
+  const [editorSeedCode, setEditorSeedCode] = useState('');
   const [draftDirty, setDraftDirty] = useState(false);
 
   const [newScriptName, setNewScriptName] = useState('');
   const [creating, setCreating] = useState(false);
   const [showCreateForm, setShowCreateForm] = useState(false);
+
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [renamingSaving, setRenamingSaving] = useState(false);
 
   const [savingDraft, setSavingDraft] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -140,7 +147,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
   const monacoRef = useRef<Monaco | null>(null);
   const wsClientRef = useRef<ScriptLanguageWsClient | null>(null);
   const semanticDecorationsRef = useRef<ReturnType<MonacoStandaloneEditor['createDecorationsCollection']> | null>(null);
-  const codeRef = useRef(DEFAULT_SCRIPT_TEMPLATE);
+  const codeRef = useRef('');
   const draftDirtyRef = useRef(false);
   const dirtyByPathRef = useRef<Map<string, boolean>>(new Map());
   const suppressOnChangeRef = useRef(false);
@@ -268,12 +275,12 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
       const targetId = selectId ?? (list[0]?.id || undefined);
       if (targetId) {
         const details = await api.getScriptSource(targetId);
-        const nextCode = details.draftCode || DEFAULT_SCRIPT_TEMPLATE;
+        const nextCode = details.draftCode ?? '';
         setActiveSource(details);
         replaceActiveModelCode(getScriptModelPath(details.id), nextCode, false);
       } else {
         setActiveSource(null);
-        replaceActiveModelCode(getScriptModelPath(null), DEFAULT_SCRIPT_TEMPLATE, false);
+        replaceActiveModelCode(getScriptModelPath(null), '', false);
       }
     },
     [replaceActiveModelCode],
@@ -398,7 +405,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
     try {
       const created = await api.createScriptSource({
         scriptName: normalized,
-        sourceCode: DEFAULT_SCRIPT_TEMPLATE,
+        sourceCode: '',
       });
       setNewScriptName('');
       setShowCreateForm(false);
@@ -528,6 +535,46 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
     }
   };
 
+  const startRename = (id: string, currentName: string) => {
+    setRenamingId(id);
+    setRenameValue(currentName);
+  };
+
+  const cancelRename = () => {
+    setRenamingId(null);
+    setRenameValue('');
+  };
+
+  const submitRename = async () => {
+    if (!renamingId || renamingSaving) return;
+    const trimmed = renameValue.trim();
+    if (!trimmed) return;
+    const normalized = trimmed.endsWith('.cs') ? trimmed : `${trimmed}.cs`;
+    const targetId = renamingId;
+    setRenamingSaving(true);
+    try {
+      const updated = await api.updateScriptDraft(targetId, { scriptName: normalized });
+      setSources((prev) =>
+        prev.map((s) => (s.id === targetId ? { ...s, scriptName: updated.scriptName } : s)),
+      );
+      if (activeSource?.id === targetId) {
+        setActiveSource(updated);
+      }
+      setRenamingId(null);
+      setRenameValue('');
+      appendOutput(true, `Renamed script to '${updated.scriptName}'.`, true);
+    } catch (err) {
+      appendOutput(false, err instanceof Error ? err.message : 'Failed to rename script.', true);
+    } finally {
+      setRenamingSaving(false);
+    }
+  };
+
+  const handleInsertTemplate = () => {
+    const modelPath = getScriptModelPath(activeSource?.id);
+    replaceActiveModelCode(modelPath, DEFAULT_SCRIPT_TEMPLATE, true);
+  };
+
   const handleDeleteSource = async () => {
     if (!activeSource) return;
     const deletedId = activeSource.id;
@@ -651,18 +698,68 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
             ) : (
               sources.map((src) => {
                 const selected = activeSource?.id === src.id;
+                const isRenaming = renamingId === src.id;
+
+                if (isRenaming) {
+                  return (
+                    <div
+                      key={src.id}
+                      className="flex items-center gap-1 bg-[#2a2d2e] px-2 py-1"
+                    >
+                      <input
+                        type="text"
+                        autoFocus
+                        value={renameValue}
+                        disabled={renamingSaving}
+                        onChange={(e) => setRenameValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void submitRename();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            cancelRename();
+                          }
+                        }}
+                        className="min-w-0 flex-1 rounded border border-[var(--accent)] bg-[#1e1e1e] px-1.5 py-0.5 font-mono text-xs text-white focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={renamingSaving || !renameValue.trim()}
+                        onClick={() => void submitRename()}
+                        title="Confirm rename"
+                        className="rounded p-0.5 text-emerald-400 hover:bg-[#3c3c3c] disabled:opacity-40"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={renamingSaving}
+                        onClick={cancelRename}
+                        title="Cancel"
+                        className="rounded p-0.5 text-zinc-400 hover:bg-[#3c3c3c] hover:text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                }
+
                 return (
-                  <button
+                  <div
                     key={src.id}
-                    type="button"
-                    onClick={() => void handleSelectSource(src.id)}
-                    className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs ${
+                    className={`group flex w-full items-center justify-between gap-1 px-3 py-1.5 text-xs ${
                       selected
                         ? 'bg-[#2a2d2e] text-white'
                         : 'text-zinc-400 hover:bg-[#232627] hover:text-zinc-200'
                     }`}
                   >
-                    <span className="flex min-w-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleSelectSource(src.id)}
+                      onDoubleClick={() => startRename(src.id, src.scriptName)}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    >
                       <FileCode2
                         className={`h-3.5 w-3.5 shrink-0 ${
                           src.lastCompileError
@@ -683,8 +780,19 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
                       >
                         {src.scriptName}
                       </span>
-                    </span>
+                    </button>
                     <span className="flex shrink-0 items-center gap-1 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          startRename(src.id, src.scriptName);
+                        }}
+                        title="Rename script"
+                        className="hidden rounded p-0.5 text-zinc-400 hover:bg-[#3c3c3c] hover:text-white group-hover:inline-flex"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
                       {(src.hasDraftChanges || (selected && draftDirty)) && (
                         <span title="Unsaved / unpublished changes" className="text-amber-400">
                           ●
@@ -698,7 +806,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
                         <span className="text-zinc-500">draft</span>
                       )}
                     </span>
-                  </button>
+                  </div>
                 );
               })
             )}
@@ -727,9 +835,25 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
             <div className="flex h-full min-w-0 items-center">
               <div className="flex h-full items-center border-r border-[#2b2b2b] border-t-2 border-t-[var(--accent)] bg-[#1e1e1e] px-3 text-xs text-white">
                 <FileCode2 className="mr-2 h-3.5 w-3.5 text-teal-400" />
-                <span className={`truncate ${errorCount > 0 ? 'text-red-300' : ''}`}>
+                <span
+                  onDoubleClick={() => {
+                    if (activeSource) startRename(activeSource.id, activeSource.scriptName);
+                  }}
+                  title={activeSource ? 'Double-click to rename' : undefined}
+                  className={`truncate ${errorCount > 0 ? 'text-red-300' : ''}`}
+                >
                   {activeSource?.scriptName ?? 'ScratchScript.cs'}
                 </span>
+                {activeSource && (
+                  <button
+                    type="button"
+                    onClick={() => startRename(activeSource.id, activeSource.scriptName)}
+                    title="Rename script"
+                    className="ml-1.5 rounded p-0.5 text-zinc-500 hover:bg-[#2a2d2e] hover:text-white"
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                )}
                 {draftDirty && <span className="ml-1.5 text-amber-400">●</span>}
                 {errorCount > 0 && (
                   <span className="ml-2 rounded bg-red-500/20 px-1.5 py-0.2 font-mono text-[10px] text-red-300">
@@ -746,6 +870,16 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
             </div>
 
             <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleInsertTemplate}
+                title="Insert starter DnsScript template"
+                className="hidden items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-xs text-zinc-300 transition hover:border-zinc-500 hover:text-white md:inline-flex"
+              >
+                <FilePlus2 className="h-3 w-3" />
+                Template
+              </button>
+
               <button
                 type="button"
                 onClick={() => triggerEditorAction('editor.action.quickFix')}

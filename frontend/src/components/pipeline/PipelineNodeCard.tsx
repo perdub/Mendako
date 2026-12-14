@@ -14,6 +14,7 @@ import { getMissingScriptInfo } from './pipelineClipboard';
 export interface PipelineNodeCardData {
   node: PipelineNode;
   orientation?: NodeOrientation;
+  displayName?: string;
   scriptFullName?: string;
   missingScriptFullName?: string;
   [key: string]: unknown;
@@ -51,7 +52,7 @@ function expandLinkPorts(links: PipelineNode['links']): ExpandedHandlePort[] {
 }
 
 export function PipelineNodeCard({ id, data, selected }: NodeProps) {
-  const { node, orientation = 'horizontal' } = data as PipelineNodeCardData;
+  const { node, orientation = 'horizontal', displayName } = data as PipelineNodeCardData;
   const updateNodeInternals = useUpdateNodeInternals();
 
   const { isMissing, missingScriptFullName } = getMissingScriptInfo(
@@ -63,7 +64,7 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
     ? (missingScriptFullName.split('.').pop() ?? missingScriptFullName)
     : null;
   const visibleName = node.graphObject.visibleName?.trim();
-  const title = visibleName || missingShortName || shortName;
+  const title = visibleName || missingShortName || displayName?.trim() || shortName;
   const accentColor = node.graphObject.color;
   const isVertical = orientation === 'vertical';
   const ports = expandLinkPorts(node.links);

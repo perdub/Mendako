@@ -21,6 +21,7 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import {
+  BookOpen,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -158,6 +159,42 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
 }
 
+const CATEGORY_ORDER = [
+  'Filtering',
+  'Routing',
+  'Responses',
+  'Resolvers',
+  'Security',
+  'Core',
+  'Custom',
+];
+
+function groupScriptsByCategory(items: ScriptDescriptor[]): { category: string; items: ScriptDescriptor[] }[] {
+  const buckets = new Map<string, ScriptDescriptor[]>();
+  for (const item of items) {
+    const category = item.category?.trim() || 'Custom';
+    const list = buckets.get(category) ?? [];
+    list.push(item);
+    buckets.set(category, list);
+  }
+
+  return Array.from(buckets.entries())
+    .sort(([a], [b]) => {
+      const ia = CATEGORY_ORDER.indexOf(a);
+      const ib = CATEGORY_ORDER.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    })
+    .map(([category, groupItems]) => ({
+      category,
+      items: [...groupItems].sort((a, b) =>
+        (a.displayName ?? a.shortName).localeCompare(b.displayName ?? b.shortName),
+      ),
+    }));
+}
+
 interface PipelineCanvasProps {
   graph: PipelineGraphDetails | null;
   catalog: ScriptDescriptor[];
@@ -182,7 +219,15 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
   const [versions, setVersions] = useState<PipelineGraphVersionDto[]>([]);
   const [activeVersionId, setActiveVersionId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
+  const catalogMap = useMemo(() => {
+    const map = new Map<string, ScriptDescriptor>();
+    for (const item of catalog) {
+      map.set(item.fullName, item);
+    }
+    return map;
+  }, [catalog]);
   const [applyStatus, setApplyStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const skipNextGraphSyncRef = useRef(false);
   const [clipboardStatus, setClipboardStatus] = useState<{
@@ -315,6 +360,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           data: {
             node: cloned,
             orientation,
+            displayName: catalogMap.get(cloned.scriptFullName)?.displayName ?? undefined,
             ...(typeof rawMissing === 'string' && rawMissing.trim()
               ? { missingScriptFullName: rawMissing.trim() }
               : {}),
@@ -431,6 +477,29 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
 
     void refreshVersions(graph.name);
   }, [graph, buildFlowStateFromGraph, refreshVersions]);
+
+  useEffect(() => {
+    if (catalogMap.size === 0) return;
+    setRfNodes((nds) => {
+      let anyChanged = false;
+      const next = nds.map((rfNode) => {
+        const pNode = rfNode.data?.node as PipelineNode | undefined;
+        if (!pNode) return rfNode;
+        const expected = catalogMap.get(pNode.scriptFullName)?.displayName ?? undefined;
+        const current = rfNode.data?.displayName as string | undefined;
+        if (current === expected) return rfNode;
+        anyChanged = true;
+        return {
+          ...rfNode,
+          data: {
+            ...rfNode.data,
+            displayName: expected,
+          },
+        };
+      });
+      return anyChanged ? next : nds;
+    });
+  }, [catalogMap, setRfNodes]);
 
   useEffect(() => {
     setRfEdges((eds) =>
@@ -777,6 +846,8 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           data: {
             node: item.pipelineNode,
             orientation: item.orientation,
+            displayName:
+              catalogMap.get(item.pipelineNode.scriptFullName)?.displayName ?? undefined,
             ...(item.missingScriptFullName
               ? { missingScriptFullName: item.missingScriptFullName }
               : {}),
@@ -1372,6 +1443,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       data: {
         node: newPipelineNode,
         orientation: 'horizontal',
+        displayName: descriptor.displayName ?? undefined,
       },
     };
 
@@ -1654,11 +1726,27 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       (item) => item.fullName !== 'Mendako.Scripts.Default.Dns.DnsEnter',
     );
     if (!q) return available;
-    return available.filter(
-      (s) =>
-        s.shortName.toLowerCase().includes(q) || s.fullName.toLowerCase().includes(q),
-    );
+    return available.filter((s) => {
+      const haystacks = [
+        s.displayName ?? '',
+        s.category ?? '',
+        s.description ?? '',
+        s.shortName,
+        s.fullName,
+      ];
+      return haystacks.some((h) => h.toLowerCase().includes(q));
+    });
   }, [catalog, search]);
+
+  const groupedCatalog = useMemo(
+    () => groupScriptsByCategory(filteredCatalog),
+    [filteredCatalog],
+  );
+
+  const groupedGuideCatalog = useMemo(
+    () => groupScriptsByCategory(catalog),
+    [catalog],
+  );
 
   const contextMenuNodeInfo = useMemo(() => {
     if (!menu || menu.kind !== 'node') return null;
@@ -1686,8 +1774,6 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           multiSelectionKeyCode={['Control', 'Meta']}
           selectionMode={SelectionMode.Partial}
           onNodesChange={onNodesChange}
-          onNodeDragStop={() => setDirty(true)}
-          onSelectionDragStop={() => setDirty(true)}
           onEdgesChange={onEdgesChange}
           onConnect={handleConnect}
           onConnectStart={handleConnectStart}
@@ -1840,7 +1926,36 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
 
               <button
                 type="button"
-                onClick={() => setHistoryOpen((prev) => !prev)}
+                onClick={() => {
+                  setGuideOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      setHistoryOpen(false);
+                      clearSelection();
+                    }
+                    return next;
+                  });
+                }}
+                title="Nodes guide and pipeline wiring recipes"
+                className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs transition ${
+                  guideOpen
+                    ? 'border-[var(--accent)] bg-[#252526] text-white'
+                    : 'border-[#3c3c3c] bg-[#181818] text-zinc-300 hover:border-white hover:text-white'
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                Guide
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setHistoryOpen((prev) => {
+                    const next = !prev;
+                    if (next) setGuideOpen(false);
+                    return next;
+                  });
+                }}
                 className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs transition ${
                   historyOpen
                     ? 'border-[var(--accent)] bg-[#252526] text-white'
@@ -1934,10 +2049,10 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
               <div
                 className={`${
                   menu.directAddSubmenu ? '' : 'ml-1'
-                } w-72 overflow-hidden rounded border border-[#3c3c3c] bg-[#181818] shadow-2xl`}
+                } w-80 overflow-hidden rounded border border-[#3c3c3c] bg-[#181818] shadow-2xl`}
               >
                 <div className="border-b border-[#2b2b2b] px-3 py-2 text-xs font-medium text-white">
-                  {menu.pendingConnection ? 'Connect to New Node' : 'Select Script Node'}
+                  {menu.pendingConnection ? 'Connect to New Node' : 'Add Node'}
                 </div>
 
                 <div className="border-b border-[#2b2b2b] p-2">
@@ -1948,32 +2063,46 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
                       type="text"
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
-                      placeholder="Search scripts..."
+                      placeholder="Search by name, category, or description..."
                       className="w-full bg-transparent text-xs text-white placeholder-zinc-500 focus:outline-none"
                     />
                   </div>
                 </div>
 
-                <div className="max-h-60 overflow-y-auto py-1">
-                  {filteredCatalog.length === 0 ? (
+                <div className="max-h-80 overflow-y-auto py-1">
+                  {groupedCatalog.length === 0 ? (
                     <div className="px-3 py-3 text-xs text-zinc-500">
-                      No matching scripts
+                      No matching nodes
                     </div>
                   ) : (
-                    filteredCatalog.map((descriptor) => (
-                      <button
-                        key={descriptor.fullName}
-                        type="button"
-                        onClick={() => handleAddScriptNode(descriptor)}
-                        className="block w-full px-3 py-2 text-left transition hover:bg-[#2a2d2e]"
-                      >
-                        <div className="text-xs font-medium text-white">
-                          {descriptor.shortName}
+                    groupedCatalog.map((group) => (
+                      <div key={group.category} className="mb-1 last:mb-0">
+                        <div className="bg-[#141414] px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                          {group.category}
                         </div>
-                        <div className="truncate text-[11px] text-zinc-500">
-                          {descriptor.fullName}
-                        </div>
-                      </button>
+                        {group.items.map((descriptor) => (
+                          <button
+                            key={descriptor.fullName}
+                            type="button"
+                            onClick={() => handleAddScriptNode(descriptor)}
+                            className="block w-full px-3 py-2 text-left transition hover:bg-[#2a2d2e]"
+                          >
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span className="truncate text-xs font-medium text-white">
+                                {descriptor.displayName?.trim() || descriptor.shortName}
+                              </span>
+                              <span className="shrink-0 font-mono text-[10px] text-zinc-500">
+                                {descriptor.shortName}
+                              </span>
+                            </div>
+                            {descriptor.description && (
+                              <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-zinc-400">
+                                {descriptor.description}
+                              </div>
+                            )}
+                          </button>
+                        ))}
+                      </div>
                     ))
                   )}
                 </div>
@@ -2165,9 +2294,128 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
         </aside>
       )}
 
+      {guideOpen && !selectedNodeInfo && (
+        <aside className="flex w-96 shrink-0 flex-col border-l border-[#2b2b2b] bg-[#181818]">
+          <div className="flex items-center justify-between border-b border-[#2b2b2b] px-3 py-2.5">
+            <span className="flex items-center gap-2 text-xs font-semibold text-white">
+              <BookOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
+              Nodes Guide / Справочник нод
+            </span>
+            <button
+              type="button"
+              onClick={() => setGuideOpen(false)}
+              className="rounded p-1 text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="flex-1 space-y-4 overflow-y-auto p-3 text-xs">
+            <div className="rounded border border-[#2b2b2b] bg-[#141414] p-2.5 text-[11px] leading-relaxed text-zinc-300">
+              <div className="mb-1 font-semibold text-white">Как работает граф</div>
+              <div>
+                Запрос стартует с <span className="font-mono text-zinc-200">DNS Entry</span>.
+                Ноды фильтрации и роутинга не меняют ответ — они только направляют запрос в{' '}
+                <span className="font-mono text-emerald-400">On Match</span> или{' '}
+                <span className="font-mono text-zinc-200">Fallback</span>. Как только нода формирует
+                DNS-ответ (блок, локальный IP, кэш или upstream), исполнение ветки завершается.
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                Типовые схемы
+              </div>
+              <div className="space-y-1.5 text-[11px]">
+                <div className="rounded border border-[#2b2b2b] bg-[#1e1e1e] p-2">
+                  <div className="font-medium text-white">1. Базовый AdBlock + кэш</div>
+                  <div className="mt-0.5 text-zinc-400">
+                    Entry → Public Blocklist Match (<span className="text-zinc-200">On Match</span> →
+                    Block / Static Response; <span className="text-zinc-200">Fallback</span> → DNS Cache →
+                    Multi Upstream)
+                  </div>
+                </div>
+                <div className="rounded border border-[#2b2b2b] bg-[#1e1e1e] p-2">
+                  <div className="font-medium text-white">2. Allowlist перед блоклистом</div>
+                  <div className="mt-0.5 text-zinc-400">
+                    Entry → Custom Domain Match (разрешённые домены:{' '}
+                    <span className="text-zinc-200">On Match</span> → DNS Cache;{' '}
+                    <span className="text-zinc-200">Fallback</span> → Public Blocklist Match)
+                  </div>
+                </div>
+                <div className="rounded border border-[#2b2b2b] bg-[#1e1e1e] p-2">
+                  <div className="font-medium text-white">3. Несколько фильтров (Split &amp; Merge)</div>
+                  <div className="mt-0.5 text-zinc-400">
+                    Split &amp; Merge → Branches: фильтры с{' '}
+                    <span className="text-zinc-200">On Match</span> → Mark Verdict (Blocked);{' '}
+                    после merge: <span className="text-zinc-200">On Blocked</span> → Block / Static Response,{' '}
+                    <span className="text-zinc-200">Next</span> → Multi Upstream
+                  </div>
+                </div>
+                <div className="rounded border border-[#2b2b2b] bg-[#1e1e1e] p-2">
+                  <div className="font-medium text-white">4. Локальный домен / DNS-01</div>
+                  <div className="mt-0.5 text-zinc-400">
+                    Authoritative DNS (Zones) или Route by Domain List → Interface / Manual IP (или Block
+                    / Static Response с Custom IPs), далее <span className="text-zinc-200">Fallback</span> →
+                    Multi Upstream
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                Каталог нод ({catalog.length})
+              </div>
+              {groupedGuideCatalog.map((group) => (
+                <div key={group.category} className="space-y-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    {group.category}
+                  </div>
+                  {group.items.map((descriptor) => (
+                    <div
+                      key={descriptor.fullName}
+                      className="rounded border border-[#2b2b2b] bg-[#1e1e1e] p-2"
+                    >
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="font-medium text-white">
+                          {descriptor.displayName?.trim() || descriptor.shortName}
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] text-zinc-500">
+                          {descriptor.shortName}
+                        </span>
+                      </div>
+                      {descriptor.description && (
+                        <div className="mt-1 text-[11px] leading-snug text-zinc-400">
+                          {descriptor.description}
+                        </div>
+                      )}
+                      {descriptor.links.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {descriptor.links.map((l) => (
+                            <span
+                              key={l.key}
+                              className="rounded border border-[#3c3c3c] bg-[#141414] px-1.5 py-0.5 font-mono text-[10px] text-zinc-300"
+                            >
+                              {l.label}
+                              {l.isCollection ? '[]' : ''}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        </aside>
+      )}
+
       {selectedNodeInfo && (
         <PipelineInspector
           node={selectedNodeInfo.node}
+          descriptor={catalogMap.get(selectedNodeInfo.node.scriptFullName)}
           orientation={selectedNodeInfo.orientation}
           missingScriptFullName={selectedNodeInfo.missingScriptFullName}
           hasCopiedConfig={hasCopiedConfig}

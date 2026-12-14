@@ -117,6 +117,9 @@ export interface PipelineGraphDetails {
 export interface ScriptDescriptor {
   fullName: string;
   shortName: string;
+  displayName?: string | null;
+  category?: string | null;
+  description?: string | null;
   properties: NodeProperty[];
   links: NodeLink[];
 }

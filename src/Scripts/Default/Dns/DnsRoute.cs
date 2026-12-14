@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace Mendako.Scripts.Default.Dns
 {
+    [ScriptNode(Name = "Route by Regex", Category = "Routing", Description = "Routes domains matching a regular expression to next-node and others to Fallback.")]
     public class DnsRoute : DnsScript
     {
         [Property(Name = "Regex to match")]

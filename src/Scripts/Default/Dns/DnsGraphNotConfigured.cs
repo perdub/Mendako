@@ -9,6 +9,7 @@ namespace Mendako.Scripts.Default.Dns
     /// <summary>
     /// Default fallback DNS node that returns an NXDOMAIN response with a TXT diagnostic message.
     /// </summary>
+    [ScriptNode(Name = "Not Configured (NXDOMAIN)", Category = "Responses", Description = "Returns NXDOMAIN with a diagnostic TXT record and stops pipeline execution.")]
     public class DnsGraphNotConfigured : DnsScript
     {
         [Property(Name = "Message", Description = "TXT record message returned when graph is not configured.")]

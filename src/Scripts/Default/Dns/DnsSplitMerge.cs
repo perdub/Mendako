@@ -21,6 +21,7 @@ namespace Mendako.Scripts.Default.Dns
     /// Fans out a DNS query across multiple filter/processing branches, merges their <see cref="FilterVerdict"/> results,
     /// and routes blocked vs allowed outcomes.
     /// </summary>
+    [ScriptNode(Name = "Split & Merge Branches", Category = "Filtering", Description = "Runs multiple branches, merges Block/Allow verdicts, and routes blocked requests to On Blocked or clean requests to next-node.")]
     public sealed class DnsSplitMerge : DnsScript
     {
         [Property(Name = "Branches", Description = "Outgoing branches evaluated for every query.")]

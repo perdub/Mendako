@@ -17,6 +17,7 @@ namespace Mendako.Scripts.Default.Dns
     /// Multi-protocol upstream DNS forwarder adapted from AdMolester URI parsing (<c>udp://</c>, <c>tcp://</c>, <c>tls://</c>, <c>quic://</c>, <c>https://</c>)
     /// with Sequential, Round-Robin, Random, and ParallelFirst selection strategies.
     /// </summary>
+    [ScriptNode(Name = "Multi Upstream Resolver", Category = "Resolvers", Description = "Forwards queries to UDP/TCP/DoT/DoQ/DoH upstreams with Sequential, RoundRobin, Random, or ParallelFirst strategy.")]
     public sealed class DnsMultiUpstream(ILogger<DnsMultiUpstream> logger) : DnsScript
     {
         private readonly SemaphoreSlim _initLock = new(1, 1);

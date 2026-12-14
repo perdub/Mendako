@@ -14,6 +14,7 @@ namespace Mendako.Scripts.Default.Dns
     {
         AutoPrimary = 0,
         ByInterfaceName = 1,
+        Manual = 2,
     }
 
     public enum InterfaceIpFamilyMode
@@ -34,13 +35,17 @@ namespace Mendako.Scripts.Default.Dns
     /// Selects live IPv4/IPv6 addresses from host network interfaces.
     /// Can be queried by other nodes via <c>GetPlugins&lt;DnsInterfaceIpSelector&gt;()</c> or write A/AAAA responses directly.
     /// </summary>
+    [ScriptNode(Name = "Interface / Manual IP", Category = "Responses", Description = "Selects host interface IPs (AutoPrimary / ByInterfaceName) or Manual IPs. Can emit A/AAAA directly or supply DnsResponseGenerator.")]
     public sealed class DnsInterfaceIpSelector(NetworkInterfaceMonitorService? networkMonitor = null) : DnsScript
     {
-        [Property(Name = "Selection Mode", Description = "Automatically pick primary interfaces or filter by Interface Name.")]
+        [Property(Name = "Selection Mode", Description = "Automatically pick primary interfaces, filter by Interface Name, or use Manual IPs.")]
         public InterfaceIpSelectionMode SelectionMode { get; set; } = InterfaceIpSelectionMode.AutoPrimary;
 
         [Property(Name = "Interface Name", Description = "Interface name when Selection Mode is ByInterfaceName (e.g. eth0, ens3).")]
         public string InterfaceName { get; set; } = string.Empty;
+
+        [Property(Name = "Manual IPs", Description = "Explicit IPv4/IPv6 addresses used when Selection Mode is Manual.")]
+        public string[] ManualIps { get; set; } = [];
 
         [Property(Name = "Address Family", Description = "Filter selected interface addresses by IP family.")]
         public InterfaceIpFamilyMode AddressFamilyMode { get; set; } = InterfaceIpFamilyMode.Both;
@@ -56,6 +61,33 @@ namespace Mendako.Scripts.Default.Dns
 
         public IReadOnlyList<IPAddress> GetAddresses(RecordType recordType)
         {
+            if (SelectionMode == InterfaceIpSelectionMode.Manual)
+            {
+                var manual = new List<IPAddress>();
+                foreach (var raw in ManualIps ?? [])
+                {
+                    if (!IPAddress.TryParse(raw?.Trim(), out var ip))
+                    {
+                        continue;
+                    }
+
+                    if (ip.AddressFamily == AddressFamily.InterNetwork
+                        && AddressFamilyMode != InterfaceIpFamilyMode.Ipv6Only
+                        && recordType is RecordType.A or RecordType.Any)
+                    {
+                        manual.Add(ip);
+                    }
+                    else if (ip.AddressFamily == AddressFamily.InterNetworkV6
+                        && AddressFamilyMode != InterfaceIpFamilyMode.Ipv4Only
+                        && recordType is RecordType.Aaaa or RecordType.Any)
+                    {
+                        manual.Add(ip);
+                    }
+                }
+
+                return manual.Distinct().ToList();
+            }
+
             if (networkMonitor is null)
             {
                 return [];

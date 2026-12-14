@@ -8,6 +8,7 @@ namespace Mendako.Scripts.Default.Dns
     /// <summary>
     /// Routes DNS queries by question <see cref="RecordType"/> to <see cref="DnsScript.Next"/> or <see cref="Fallback"/>.
     /// </summary>
+    [ScriptNode(Name = "Route by Record Type", Category = "Routing", Description = "Routes matching DNS query types (A, AAAA, TXT, etc.) to next-node and others to Fallback.")]
     public sealed class DnsRecordTypeRoute : DnsScript
     {
         private HashSet<RecordType> _matchedTypes = [];

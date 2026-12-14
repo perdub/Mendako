@@ -10,6 +10,7 @@ namespace Mendako.Scripts.Default.Dns
     /// from the database-backed <see cref="AuthoritativeDnsStore"/>.
     /// Queries outside configured zones fall through to <see cref="Fallback"/> (or <see cref="DnsScript.Next"/>).
     /// </summary>
+    [ScriptNode(Name = "Authoritative DNS (Zones)", Category = "Resolvers", Description = "Serves local DNS Zones & Records from database (wildcards, SOA, TXT, ACME DNS-01, InterfaceA/AAAA); unknown domains go to Fallback.")]
     public sealed class DnsAuthoritativeServer(AuthoritativeDnsStore? store = null) : DnsScript
     {
         [Property(Name = "Fallback", Description = "Branch invoked when the queried domain is not inside any authoritative zone.")]

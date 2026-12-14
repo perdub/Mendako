@@ -12,6 +12,7 @@ namespace Mendako.Scripts.Default.Dns
     /// Filters queried domains against public blocklists/allowlists compiled into a zero-allocation flat-array trie.
     /// Loads cached lists at startup, immediately checks for list updates, and periodically rebuilds atomically.
     /// </summary>
+    [ScriptNode(Name = "Public Blocklist Match", Category = "Filtering", Description = "Matches queried domain against URL lists (hosts/AdGuard/plain) via flat-array Span Trie. Pure router: On Match or Fallback.")]
     public sealed class DnsPublicListFilter : DnsScript, IDomainMatcher
     {
         private static readonly HttpClient SharedFallbackHttpClient = new()
@@ -47,11 +48,11 @@ namespace Mendako.Scripts.Default.Dns
                 : cacheDirectory;
         }
 
+        [Property(Hidden = true)]
+        public new DnsScript? Next { get; set; }
+
         [Property(Name = "List URLs", Description = "HTTP(S) or file:// URLs of hosts, plain domain, or AdGuard lists.")]
         public string[] Urls { get; set; } = [];
-
-        [Property(Name = "Mode", Description = "Whether matched domains mark FilterVerdict as Blocked or Allowed.")]
-        public DomainFilterMode Mode { get; set; } = DomainFilterMode.Block;
 
         [Property(Name = "Match Subdomains", Description = "Match subdomains of listed domains by default.")]
         public bool MatchSubdomains { get; set; } = true;
@@ -62,8 +63,11 @@ namespace Mendako.Scripts.Default.Dns
         [Property(Name = "Auto Refresh", Description = "Check all lists on startup and refresh periodically.")]
         public bool AutoRefreshEnabled { get; set; } = true;
 
-        [Property(Name = "On Match", Description = "Optional branch invoked when a domain matches (e.g., response/block node).")]
+        [Property(Name = "On Match", Description = "Branch executed when the queried domain matches this list.")]
         public DnsScript? OnMatch { get; set; }
+
+        [Property(Name = "Fallback", Description = "Branch executed when the queried domain does not match.")]
+        public DnsScript? Fallback { get; set; }
 
         public int LoadedDomainCount => Volatile.Read(ref _trie).DomainCount;
 
@@ -149,32 +153,13 @@ namespace Mendako.Scripts.Default.Dns
             return nextTrie.DomainCount;
         }
 
-        public override async ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
+        public override ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
         {
-            if (IsMatch(dnsContext.Domain))
-            {
-                var verdict = dnsContext.Verdict;
-                if (Mode == DomainFilterMode.Allow)
-                {
-                    verdict.IsAllowed = true;
-                }
-                else
-                {
-                    verdict.IsBlocked = true;
-                }
-                dnsContext.Verdict = verdict;
-
-                if (OnMatch is not null)
-                {
-                    await OnMatch.Process(dnsContext, cancellationToken).ConfigureAwait(false);
-                    return;
-                }
-            }
-
-            if (Next is not null)
-            {
-                await Next.Process(dnsContext, cancellationToken).ConfigureAwait(false);
-            }
+            var matched = IsMatch(dnsContext.Domain);
+            var target = matched ? OnMatch : Fallback;
+            return target is not null
+                ? target.Process(dnsContext, cancellationToken)
+                : ValueTask.CompletedTask;
         }
 
         protected override void Dispose(bool disposing)

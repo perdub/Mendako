@@ -4,5 +4,8 @@ namespace Mendako.DTOs
         string FullName,
         string ShortName,
         IReadOnlyList<PipelineNodePropertyDto> Properties,
-        IReadOnlyList<PipelineNodeLinkDto> Links);
+        IReadOnlyList<PipelineNodeLinkDto> Links,
+        string? DisplayName = null,
+        string? Category = null,
+        string? Description = null);
 }

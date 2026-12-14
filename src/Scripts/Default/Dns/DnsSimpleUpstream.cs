@@ -6,6 +6,7 @@ using System.Net;
 
 namespace Mendako.Scripts.Default.Dns
 {
+    [ScriptNode(Name = "Simple Upstream (1 IP)", Category = "Resolvers", Description = "Forwards DNS queries to a single UDP/TCP upstream IP address.")]
     public class DnsSimpleUpstream(ILogger<DnsSimpleUpstream> logger) : DnsScript
     {
         private DnsClient? upstream;

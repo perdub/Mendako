@@ -124,7 +124,7 @@ namespace Mendako.Controllers
             {
                 ScriptName = normalizedName,
                 Description = request.Description?.Trim() ?? string.Empty,
-                SourceCode = string.IsNullOrWhiteSpace(request.SourceCode) ? DefaultTemplate : request.SourceCode,
+                SourceCode = request.SourceCode ?? string.Empty,
                 Enabled = true,
             };
 

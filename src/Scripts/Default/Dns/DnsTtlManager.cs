@@ -10,6 +10,7 @@ namespace Mendako.Scripts.Default.Dns
     /// Can wrap a downstream node (invoking <see cref="DnsScript.Next"/> first when <see cref="DnsContext.Response"/> is null)
     /// or run after an upstream node.
     /// </summary>
+    [ScriptNode(Name = "TTL Limiter / Override", Category = "Responses", Description = "Clamps or overrides record TTLs (MinTtl, MaxTtl, OverrideTtl) on DNS responses.")]
     public sealed class DnsTtlManager : DnsScript
     {
         [Property(Name = "Min TTL (Seconds)", Description = "Lower bound for record TTL (0 = disabled).")]

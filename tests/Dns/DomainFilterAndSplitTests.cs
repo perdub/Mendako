@@ -114,8 +114,8 @@ namespace tests.Dns
 
                 var blockedLeaf = new RecordingBlockScript();
                 var nextLeaf = new RecordingPassScript();
-                filter.OnMatch = blockedLeaf;
-                filter.Next = nextLeaf;
+                filter.OnMatch = new DnsSetVerdict { VerdictMode = SetVerdictMode.Block, Next = blockedLeaf };
+                filter.Fallback = nextLeaf;
 
                 var blockedCtx = CreateContext("ads.DoubleClick.TEST");
                 await filter.Process(blockedCtx);
@@ -154,13 +154,19 @@ namespace tests.Dns
             var blockBranch = new DnsCustomDomainFilter
             {
                 Domains = ["||ads.example.com^", "||bad.example.org^"],
-                Mode = DomainFilterMode.Block,
-                OnMatch = new RecordingBlockScript(),
+                OnMatch = new DnsSetVerdict
+                {
+                    VerdictMode = SetVerdictMode.Block,
+                    Next = new RecordingBlockScript(),
+                },
             };
             var allowBranch = new DnsCustomDomainFilter
             {
                 Domains = ["||good.ads.example.com^"],
-                Mode = DomainFilterMode.Allow,
+                OnMatch = new DnsSetVerdict
+                {
+                    VerdictMode = SetVerdictMode.Allow,
+                },
             };
             await blockBranch.Init();
             await allowBranch.Init();
