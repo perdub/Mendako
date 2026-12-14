@@ -59,11 +59,12 @@ RUN npm run build
 FROM rust:1.88-bookworm AS rust-build
 WORKDIR /ingress
 
-COPY ingress/Cargo.toml ./
+COPY ingress/Cargo.toml ingress/Cargo.lock ingress/build.rs ./
+COPY ingress/.cargo ./.cargo
 COPY ingress/src ./src
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/ingress/target \
-    cargo build --release \
+    cargo build --release --jobs "$(nproc)" \
     && cp /ingress/target/release/libmendako_ingress.so /libmendako_ingress.so
 
 # Stage 2: Build & publish .NET 11 backend
@@ -78,7 +79,7 @@ RUN --mount=type=cache,target=/root/.nuget/packages \
 
 COPY src/ ./src/
 RUN --mount=type=cache,target=/root/.nuget/packages \
-    dotnet publish ./src/Mendako.csproj -c ${BUILD_CONFIGURATION} -o /app/publish
+    dotnet publish ./src/Mendako.csproj -c ${BUILD_CONFIGURATION} -m -o /app/publish
 
 # Stage 3: Final image
 FROM base AS final

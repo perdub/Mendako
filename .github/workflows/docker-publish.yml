@@ -123,6 +123,19 @@ jobs:
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - configuration: Release
+            suffix: ''
+            cache_scope: build-release
+          - configuration: Debug
+            suffix: '-debug'
+            cache_scope: build-debug
+    outputs:
+      version: ${{ steps.app_version.outputs.version }}
+      tags: ${{ steps.meta.outputs.tags }}
 
     steps:
       - name: Checkout repository
@@ -165,64 +178,42 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract Release metadata
-        id: meta_release
+      - name: Extract Docker metadata (${{ matrix.configuration }})
+        id: meta
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=ref,event=branch,prefix=latest-
-            type=ref,event=pr
-            type=semver,pattern={{version}}
-            type=raw,value=${{ steps.app_version.outputs.version }},enable=${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/dev') }}
-            type=sha,prefix=sha-
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch,prefix=latest-,suffix=${{ matrix.suffix }}
+            type=ref,event=pr,suffix=${{ matrix.suffix }}
+            type=semver,pattern={{version}},suffix=${{ matrix.suffix }}
+            type=raw,value=${{ steps.app_version.outputs.version }}${{ matrix.suffix }},enable=${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/dev') }}
+            type=sha,prefix=sha-,suffix=${{ matrix.suffix }}
+            type=raw,value=latest${{ matrix.suffix }},enable={{is_default_branch}}
 
-      - name: Extract Debug metadata
-        id: meta_debug
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          tags: |
-            type=ref,event=branch,prefix=latest-,suffix=-debug
-            type=ref,event=pr,suffix=-debug
-            type=semver,pattern={{version}},suffix=-debug
-            type=raw,value=${{ steps.app_version.outputs.version }}-debug,enable=${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/dev') }}
-            type=sha,prefix=sha-,suffix=-debug
-            type=raw,value=latest-debug,enable={{is_default_branch}}
-
-      - name: Build and push Release image
+      - name: Build and push ${{ matrix.configuration }} image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
           push: ${{ github.event_name != 'pull_request' }}
           build-args: |
-            BUILD_CONFIGURATION=Release
+            BUILD_CONFIGURATION=${{ matrix.configuration }}
             APP_VERSION=${{ steps.app_version.outputs.version }}
             GIT_COMMIT=${{ github.sha }}
-          tags: ${{ steps.meta_release.outputs.tags }}
-          labels: ${{ steps.meta_release.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: |
+            type=gha,scope=${{ matrix.cache_scope }}
+            type=gha,scope=build-release
+          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
 
-      - name: Build and push Debug image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          push: ${{ github.event_name != 'pull_request' }}
-          build-args: |
-            BUILD_CONFIGURATION=Debug
-            APP_VERSION=${{ steps.app_version.outputs.version }}
-            GIT_COMMIT=${{ github.sha }}
-          tags: ${{ steps.meta_debug.outputs.tags }}
-          labels: ${{ steps.meta_debug.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
+  notify:
+    needs: [release, build-and-push]
+    if: always() && (needs.build-and-push.result == 'success' || needs.build-and-push.result == 'failure')
+    runs-on: ubuntu-latest
+    steps:
       - name: Send Telegram notification
-        if: always()
         env:
           TG_API_URL: ${{ secrets.TG_API_URL }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -234,7 +225,11 @@ jobs:
           fi
 
           BASE_URL="${TG_API_URL%/}"
-          STATUS="${{ job.status }}"
+          STATUS="${{ needs.build-and-push.result }}"
+          VERSION="${{ needs.release.outputs.version }}"
+          if [ -z "$VERSION" ]; then
+            VERSION="${{ needs.build-and-push.outputs.version }}"
+          fi
           if [ "$STATUS" = "success" ]; then
             ICON="✅"
           else
@@ -243,12 +238,12 @@ jobs:
 
           TEXT="${ICON} <b>${{ github.repository }}</b> (${{ github.ref_name }})
           Status: <code>${STATUS}</code>
-          Version: <code>${{ steps.app_version.outputs.version }}</code>
+          Version: <code>${VERSION:-unknown}</code>
           Commit: <code>${{ github.sha }}</code>
           Actor: ${{ github.actor }}
           Tags:
-          <pre>${{ steps.meta_release.outputs.tags }}
-          ${{ steps.meta_debug.outputs.tags }}</pre>
+          <pre>${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${VERSION:-latest}
+          ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${VERSION:-latest}-debug</pre>
           Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
           HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${BASE_URL}/bot${TG_BOT_TOKEN}/sendMessage" \
