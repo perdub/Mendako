@@ -173,11 +173,97 @@ namespace tests.Dns
             Assert.NotNull(doh.Client);
         }
 
+        [Fact]
+        public async Task AntiAmplification_UpgradesOnlyOversizedUdpResponses()
+        {
+            var smallUpstream = new StubTxtUpstreamScript { Text = "hello" };
+            var largeUpstream = new StubTxtUpstreamScript { Text = new string('x', 150) };
+
+            var node = new QualityOfLifeScripts
+            {
+                MaxUdpResponseBytes = 100,
+                ForceTcpOnAnyOrDnsKey = true,
+                Next = smallUpstream,
+            };
+
+            var smallCtx = CreateUdpContext("dns.example.com", RecordType.Txt, dnsSecOk: true);
+            await node.Process(smallCtx);
+            Assert.False(smallCtx.Response?.IsTruncated);
+            Assert.Single(smallCtx.Response!.AnswerRecords);
+
+            node.Next = largeUpstream;
+            var largeCtx = CreateUdpContext("dns.example.com", RecordType.Txt, dnsSecOk: true);
+            await node.Process(largeCtx);
+            Assert.True(largeCtx.Response?.IsTruncated);
+            Assert.Empty(largeCtx.Response!.AnswerRecords);
+        }
+
+        [Fact]
+        public async Task RateLimitNode_ThrottlesExcessRequestsAndRestores0x20Casing()
+        {
+            var upstream = new StubUpstreamScript();
+            var limiter = new DnsRateLimitNode
+            {
+                RequestsPerWindow = 2,
+                WindowSeconds = 60,
+                Scope = RateLimitScope.ClientIp,
+                Action = RateLimitAction.Refuse,
+                IgnoreLoopback = false,
+                Next = upstream,
+            };
+
+            var ip = IPAddress.Parse("198.51.100.42");
+            for (var i = 0; i < 2; i++)
+            {
+                var okCtx = CreateUdpContext("CaSe.ExAmPlE", RecordType.A, remoteIp: ip);
+                await limiter.Process(okCtx);
+                Assert.Equal(ReturnCode.NoError, okCtx.Response?.ReturnCode);
+            }
+
+            var blockedCtx = CreateUdpContext("CaSe.ExAmPlE", RecordType.A, remoteIp: ip);
+            await limiter.Process(blockedCtx);
+            Assert.Equal(ReturnCode.Refused, blockedCtx.Response?.ReturnCode);
+            Assert.Equal(2, upstream.Calls);
+
+            // Verify RestoreQuestionCasing restores mixed casing even from lowercase response
+            var req = new DnsMessage { TransactionID = 1 };
+            req.Questions.Add(new DnsQuestion(DomainName.Parse("DNs.KURSOvaYa.cV."), RecordType.Txt, RecordClass.INet));
+            var resp = new DnsMessage { TransactionID = 1 };
+            resp.Questions.Add(new DnsQuestion(DomainName.Parse("dns.kursovaya.cv."), RecordType.Txt, RecordClass.INet));
+            resp.AnswerRecords.Add(new ARSoft.Tools.Net.Dns.TxtRecord(DomainName.Parse("dns.kursovaya.cv."), 60, "hello"));
+            DnsRecordHelper.RestoreQuestionCasing(req, resp);
+            Assert.Equal("DNs.KURSOvaYa.cV.", resp.Questions[0].Name.ToString());
+            Assert.Equal("DNs.KURSOvaYa.cV.", resp.AnswerRecords[0].Name.ToString());
+        }
+
         private static DnsContext CreateContext(string domain, RecordType type)
         {
             var msg = new DnsMessage { TransactionID = 77 };
             msg.Questions.Add(new DnsQuestion(DomainName.Parse(domain), type, RecordClass.INet));
             return new DnsContext { Request = msg };
+        }
+
+        private static DnsContext CreateUdpContext(string domain, RecordType type, bool dnsSecOk = false, IPAddress? remoteIp = null)
+        {
+            var msg = new DnsMessage { TransactionID = 88, IsEDnsEnabled = true, IsDnsSecOk = dnsSecOk };
+            msg.Questions.Add(new DnsQuestion(DomainName.Parse(domain), type, RecordClass.INet));
+            return new DnsContext(new QueryReceivedEventArgs(
+                msg,
+                TransportProtocol.Udp,
+                new IPEndPoint(remoteIp ?? IPAddress.Parse("192.0.2.10"), 53000)));
+        }
+
+        private sealed class StubTxtUpstreamScript : DnsScript
+        {
+            public string Text { get; set; } = "hello";
+
+            public override ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
+            {
+                var resp = dnsContext.CreateResponse(ReturnCode.NoError);
+                resp.AnswerRecords.Add(new ARSoft.Tools.Net.Dns.TxtRecord(dnsContext.Request.Questions[0].Name, 60, Text));
+                dnsContext.Response = resp;
+                return ValueTask.CompletedTask;
+            }
         }
 
         private sealed class StubUpstreamScript : DnsScript

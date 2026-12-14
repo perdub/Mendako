@@ -251,6 +251,7 @@ namespace Mendako.Services
                     await enter.Process(dnsContext, cancellationToken).ConfigureAwait(false);
                 }
 
+                DnsRecordHelper.RestoreQuestionCasing(dnsContext.Request, dnsContext.Response);
                 eventArgs.Response = dnsContext.Response;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

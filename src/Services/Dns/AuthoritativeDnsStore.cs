@@ -82,7 +82,7 @@ namespace Mendako.Services
                 if (!emitted)
                 {
                     // NODATA (RFC 2308)
-                    msg.AuthorityRecords.Add(BuildSoaRecord(zone));
+                    msg.AuthorityRecords.Add(BuildSoaRecord(zone, relativeName == "@" ? qName : null));
                 }
 
                 response = msg;
@@ -99,7 +99,7 @@ namespace Mendako.Services
             if (relativeName == "@")
             {
                 // Zone apex exists even with zero records -> NODATA
-                msg.AuthorityRecords.Add(BuildSoaRecord(zone));
+                msg.AuthorityRecords.Add(BuildSoaRecord(zone, qName));
                 response = msg;
                 return true;
             }

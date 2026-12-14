@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net.Sockets;
+using System.Text;
 using ARSoft.Tools.Net;
 using ARSoft.Tools.Net.Dns;
 using IPAddress = System.Net.IPAddress;
@@ -163,6 +164,189 @@ namespace Mendako.Dns
 
                 default:
                     return [];
+            }
+        }
+
+        public static void RestoreQuestionCasing(DnsMessage? request, DnsMessage? response)
+        {
+            var originalQuestion = request?.Questions.FirstOrDefault();
+            if (originalQuestion is null || response is null)
+            {
+                return;
+            }
+
+            var originalName = originalQuestion.Name;
+            var originalString = originalName.ToString();
+            var normalized = originalString.TrimEnd('.');
+
+            if (response.Questions.Count > 0)
+            {
+                var respQuestion = response.Questions[0];
+                var respQuestionString = respQuestion.Name.ToString();
+                if (!string.Equals(respQuestionString, originalString, StringComparison.Ordinal)
+                    && string.Equals(respQuestionString.TrimEnd('.'), normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    response.Questions[0] = new DnsQuestion(originalName, respQuestion.RecordType, respQuestion.RecordClass);
+                }
+            }
+
+            RestoreRecordListCasing(response.AnswerRecords, originalName, originalString, normalized);
+            RestoreRecordListCasing(response.AuthorityRecords, originalName, originalString, normalized);
+        }
+
+        public static int EstimateMessageBytes(DnsMessage? message)
+        {
+            if (message is null)
+            {
+                return 0;
+            }
+
+            var seenSuffixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var total = 12; // DNS header
+
+            foreach (var q in message.Questions)
+            {
+                total += EstimateCompressedDomainNameBytes(q.Name, seenSuffixes) + 4;
+            }
+
+            foreach (var r in message.AnswerRecords)
+            {
+                total += EstimateRecordBytes(r, seenSuffixes);
+            }
+
+            foreach (var r in message.AuthorityRecords)
+            {
+                total += EstimateRecordBytes(r, seenSuffixes);
+            }
+
+            var hasExplicitOpt = false;
+            foreach (var r in message.AdditionalRecords)
+            {
+                if (r is OptRecord)
+                {
+                    hasExplicitOpt = true;
+                }
+                total += EstimateRecordBytes(r, seenSuffixes);
+            }
+
+            if (message.IsEDnsEnabled && !hasExplicitOpt)
+            {
+                total += 11;
+            }
+
+            return total;
+        }
+
+        private static int EstimateRecordBytes(DnsRecordBase record, HashSet<string> seenSuffixes)
+        {
+            if (record is OptRecord opt)
+            {
+                return 11 + ((opt.Options?.Count ?? 0) * 8);
+            }
+
+            var rrHeader = EstimateCompressedDomainNameBytes(record.Name, seenSuffixes) + 10;
+            var rdata = record switch
+            {
+                ARecord => 4,
+                AaaaRecord => 16,
+                CNameRecord cname => EstimateCompressedDomainNameBytes(cname.CanonicalName, seenSuffixes),
+                NsRecord ns => EstimateCompressedDomainNameBytes(ns.NameServer, seenSuffixes),
+                PtrRecord ptr => EstimateCompressedDomainNameBytes(ptr.PointerDomainName, seenSuffixes),
+                MxRecord mx => 2 + EstimateCompressedDomainNameBytes(mx.ExchangeDomainName, seenSuffixes),
+                SoaRecord soa => EstimateCompressedDomainNameBytes(soa.MasterName, seenSuffixes)
+                    + EstimateCompressedDomainNameBytes(soa.ResponsibleName, seenSuffixes)
+                    + 20,
+                SrvRecord srv => 6 + EstimateUncompressedDomainNameBytes(srv.Target),
+                TxtRecord txt => EstimateTxtRDataBytes(txt),
+                CAARecord caa => 2 + Encoding.ASCII.GetByteCount(caa.Tag ?? string.Empty) + Encoding.UTF8.GetByteCount(caa.Value ?? string.Empty),
+                _ => 64,
+            };
+
+            return rrHeader + rdata;
+        }
+
+        private static int EstimateTxtRDataBytes(TxtRecord txt)
+        {
+            if (txt.TextParts is not null)
+            {
+                var bytes = 0;
+                var hasAny = false;
+                foreach (var part in txt.TextParts)
+                {
+                    hasAny = true;
+                    bytes += 1 + Encoding.UTF8.GetByteCount(part ?? string.Empty);
+                }
+
+                if (hasAny)
+                {
+                    return bytes;
+                }
+            }
+
+            return 1 + Encoding.UTF8.GetByteCount(txt.TextData ?? string.Empty);
+        }
+
+        private static int EstimateUncompressedDomainNameBytes(DomainName? name)
+        {
+            var raw = name?.ToString().TrimEnd('.');
+            if (string.IsNullOrEmpty(raw))
+            {
+                return 1;
+            }
+
+            var labels = raw.Split('.');
+            var len = 1; // trailing root zero byte
+            foreach (var label in labels)
+            {
+                len += 1 + Encoding.ASCII.GetByteCount(label);
+            }
+            return len;
+        }
+
+        private static int EstimateCompressedDomainNameBytes(DomainName? name, HashSet<string> seenSuffixes)
+        {
+            var raw = name?.ToString().TrimEnd('.');
+            if (string.IsNullOrEmpty(raw))
+            {
+                return 1;
+            }
+
+            var labels = raw.Split('.');
+            var bytes = 0;
+            for (var i = 0; i < labels.Length; i++)
+            {
+                var suffix = string.Join('.', labels, i, labels.Length - i);
+                if (!seenSuffixes.Add(suffix))
+                {
+                    return bytes + 2; // 2-byte compression pointer
+                }
+
+                bytes += 1 + Encoding.ASCII.GetByteCount(labels[i]);
+            }
+
+            return bytes + 1; // root terminator
+        }
+
+        private static void RestoreRecordListCasing(
+            List<DnsRecordBase> records,
+            DomainName originalName,
+            string originalString,
+            string normalized)
+        {
+            for (var i = 0; i < records.Count; i++)
+            {
+                var rec = records[i];
+                if (rec is OptRecord)
+                {
+                    continue;
+                }
+
+                var recNameStr = rec.Name.ToString();
+                if (!string.Equals(recNameStr, originalString, StringComparison.Ordinal)
+                    && string.Equals(recNameStr.TrimEnd('.'), normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    records[i] = CloneRecord(rec, rec.TimeToLive, originalName);
+                }
             }
         }
 
