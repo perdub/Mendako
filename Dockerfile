@@ -30,9 +30,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=cert-gen --chown=mendako:mendako /https/aspnetapp.pfx /https/aspnetapp.pfx
 RUN chown mendako:mendako /https
 
-ENV ASPNETCORE_URLS="https://+:443;http://+:80"
-ENV ASPNETCORE_HTTP_PORTS=80
-ENV ASPNETCORE_HTTPS_PORT=443
+ENV Ingress__KestrelHttpPort=5080
+ENV Ingress__KestrelHttpsPort=5443
+ENV Ingress__KestrelUdsPath=/tmp/mendako-kestrel.sock
 ENV ASPNETCORE_Kestrel__Certificates__Default__Path=/https/aspnetapp.pfx
 ENV ASPNETCORE_Kestrel__Certificates__Default__Password=mendako
 
@@ -54,6 +54,17 @@ RUN --mount=type=cache,target=/root/.npm \
 
 COPY frontend/ ./
 RUN npm run build
+
+# Stage 1b: Build Rust ingress native shared library (mendako_ingress)
+FROM rust:1.88-bookworm AS rust-build
+WORKDIR /ingress
+
+COPY ingress/Cargo.toml ./
+COPY ingress/src ./src
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/ingress/target \
+    cargo build --release \
+    && cp /ingress/target/release/libmendako_ingress.so /libmendako_ingress.so
 
 # Stage 2: Build & publish .NET 11 backend
 FROM mcr.microsoft.com/dotnet/sdk:11.0 AS backend-build
@@ -80,6 +91,7 @@ WORKDIR /app
 
 COPY --from=backend-build --chown=mendako:mendako /app/publish ./
 COPY --from=frontend-build --chown=mendako:mendako /frontend/dist ./wwwroot
+COPY --from=rust-build --chown=mendako:mendako /libmendako_ingress.so ./libmendako_ingress.so
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
     && chmod +x /usr/local/bin/docker-entrypoint.sh

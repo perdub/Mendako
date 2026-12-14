@@ -1,0 +1,610 @@
+use std::collections::HashSet;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
+use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use arc_swap::ArcSwap;
+use bytes::BytesMut;
+use socket2::{Domain, Protocol, Socket, TcpKeepalive, Type};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+use tracing::{debug, info, warn};
+
+use crate::config::{
+    EdgeProtocol, ProxyProtocolMode, RouteDecision, RouteTargetMode, RouterTable,
+};
+use crate::handlers::proxy_proto::encode_proxy_protocol_header;
+use crate::handlers::socks5::socks5_connect_domain;
+use crate::protocol::http::{parse_http_head, HttpHeadParseResult};
+use crate::protocol::tls::{parse_tls_record_client_hello, ClientHelloParseResult};
+use crate::resolver::{build_blocked_ip_set, EdgeResolver};
+use crate::telemetry::{TelemetryHub, TrafficEvent};
+
+pub fn spawn_tcp_listener(
+    listen_addr: String,
+    protocol: EdgeProtocol,
+    router: Arc<ArcSwap<RouterTable>>,
+    resolver: Arc<ArcSwap<EdgeResolver>>,
+    telemetry: TelemetryHub,
+    tracker: TaskTracker,
+    cancel: CancellationToken,
+) -> io::Result<()> {
+    let std_listener = bind_tcp_socket(&listen_addr)?;
+    let listener = TcpListener::from_std(std_listener)?;
+    info!(listen = %listen_addr, ?protocol, "TCP ingress listener started");
+
+    tracker.clone().spawn(async move {
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    debug!(listen = %listen_addr, "TCP ingress listener stopping");
+                    break;
+                }
+                accepted = listener.accept() => {
+                    match accepted {
+                        Ok((stream, peer_addr)) => {
+                            let router = Arc::clone(&router);
+                            let resolver = Arc::clone(&resolver);
+                            let telemetry = telemetry.clone();
+                            let conn_cancel = cancel.clone();
+                            tracker.clone().spawn(async move {
+                                handle_tcp_connection(
+                                    stream,
+                                    peer_addr,
+                                    protocol,
+                                    router,
+                                    resolver,
+                                    telemetry,
+                                    conn_cancel,
+                                ).await;
+                            });
+                        }
+                        Err(err) => {
+                            warn!(listen = %listen_addr, error = %err, "TCP accept error");
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    Ok(())
+}
+
+pub fn bind_tcp_socket(listen_addr: &str) -> io::Result<std::net::TcpListener> {
+    let sa = SocketAddr::from_str(listen_addr)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("Bad listen addr '{listen_addr}': {e}")))?;
+
+    let domain = if sa.is_ipv6() {
+        Domain::IPV6
+    } else {
+        Domain::IPV4
+    };
+    let sock = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
+    sock.set_reuse_address(true)?;
+    if sa.is_ipv6() && sa.ip().is_unspecified() {
+        let _ = sock.set_only_v6(false);
+    }
+    sock.set_nonblocking(true)?;
+    sock.bind(&sa.into())?;
+    sock.listen(1024)?;
+    Ok(sock.into())
+}
+
+pub async fn connect_tcp_with_options(
+    target_addr: SocketAddr,
+    outbound_bind: Option<&str>,
+    connect_timeout: Duration,
+    nodelay: bool,
+    keepalive: bool,
+) -> io::Result<TcpStream> {
+    let tokio_sock = if target_addr.is_ipv6() {
+        tokio::net::TcpSocket::new_v6()?
+    } else {
+        tokio::net::TcpSocket::new_v4()?
+    };
+
+    if let Some(bind_ip_raw) = outbound_bind.map(str::trim).filter(|s| !s.is_empty())
+        && let Ok(bind_ip) = IpAddr::from_str(bind_ip_raw)
+        && ((bind_ip.is_ipv6() && target_addr.is_ipv6())
+            || (bind_ip.is_ipv4() && target_addr.is_ipv4()))
+    {
+        tokio_sock.bind(SocketAddr::new(bind_ip, 0))?;
+    }
+
+    let stream = tokio::time::timeout(connect_timeout, tokio_sock.connect(target_addr))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Upstream TCP connect timed out"))??;
+
+    let _ = stream.set_nodelay(nodelay);
+    if keepalive {
+        let sock_ref = socket2::SockRef::from(&stream);
+        let ka = TcpKeepalive::new()
+            .with_time(Duration::from_secs(60))
+            .with_interval(Duration::from_secs(15));
+        let _ = sock_ref.set_tcp_keepalive(&ka);
+    }
+
+    Ok(stream)
+}
+
+async fn handle_tcp_connection(
+    mut client: TcpStream,
+    peer_addr: SocketAddr,
+    protocol: EdgeProtocol,
+    router: Arc<ArcSwap<RouterTable>>,
+    resolver: Arc<ArcSwap<EdgeResolver>>,
+    telemetry: TelemetryHub,
+    cancel: CancellationToken,
+) {
+    let _ = client.set_nodelay(true);
+    let table = router.load_full();
+    let max_conns = table.config.limits.max_tcp_conns;
+    if max_conns > 0
+        && telemetry.counters.active_tcp_conns.load(Ordering::Relaxed) >= max_conns as u64
+    {
+        telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+
+    telemetry.counters.active_tcp_conns.fetch_add(1, Ordering::Relaxed);
+    telemetry.counters.total_tcp_conns.fetch_add(1, Ordering::Relaxed);
+
+    let handshake_timeout = Duration::from_millis(table.config.limits.handshake_timeout_ms.clamp(250, 15_000));
+    let mut peek_buf = BytesMut::with_capacity(4096);
+
+    let (server_name, is_acme_challenge, has_ech) = match peek_protocol_header(&mut client, protocol, handshake_timeout, &mut peek_buf).await {
+        Some(res) => res,
+        None => {
+            telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+            return;
+        }
+    };
+
+    let decision = table.resolve(protocol, server_name.as_deref(), is_acme_challenge);
+    let local_addr = client.local_addr().unwrap_or(peer_addr);
+    let empty_blocked: HashSet<IpAddr> = HashSet::new();
+
+    match decision {
+        RouteDecision::Drop => {
+            telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+            telemetry.record_event(TrafficEvent {
+                protocol: protocol_label(protocol),
+                client: peer_addr.to_string(),
+                server_name,
+                has_ech,
+                target: "drop".to_string(),
+                rule: "drop".to_string(),
+                status: "dropped",
+            });
+        }
+        RouteDecision::Kestrel => {
+            let listeners = &table.config.listeners;
+            let target_str = if protocol == EdgeProtocol::Http {
+                &listeners.kestrel_http
+            } else {
+                &listeners.kestrel_https
+            };
+
+            let res = forward_to_target(
+                &mut client,
+                &peek_buf,
+                peer_addr,
+                local_addr,
+                target_str,
+                RouteTargetMode::Kestrel,
+                listeners.kestrel_proxy_protocol,
+                None,
+                server_name.as_deref(),
+                if protocol == EdgeProtocol::Http { 5080 } else { 5443 },
+                Duration::from_secs(5),
+                Duration::from_secs(3600),
+                false,
+                &empty_blocked,
+                &resolver,
+                &telemetry,
+                &cancel,
+            )
+            .await;
+
+            telemetry.record_event(TrafficEvent {
+                protocol: protocol_label(protocol),
+                client: peer_addr.to_string(),
+                server_name,
+                has_ech,
+                target: target_str.to_string(),
+                rule: "kestrel".to_string(),
+                status: if res.is_ok() { "ok" } else { "error" },
+            });
+        }
+        RouteDecision::Upstream {
+            rule_name,
+            target,
+            mode,
+            proxy_protocol,
+            outbound_bind,
+            connect_timeout_secs,
+            idle_timeout_secs,
+        } => {
+            let default_port = if protocol == EdgeProtocol::Http { 80 } else { 443 };
+            let res = forward_to_target(
+                &mut client,
+                &peek_buf,
+                peer_addr,
+                local_addr,
+                &target,
+                mode,
+                proxy_protocol,
+                outbound_bind.as_deref(),
+                server_name.as_deref(),
+                default_port,
+                Duration::from_secs(connect_timeout_secs),
+                Duration::from_secs(idle_timeout_secs),
+                false,
+                &empty_blocked,
+                &resolver,
+                &telemetry,
+                &cancel,
+            )
+            .await;
+
+            if let Err(err) = &res {
+                debug!(%peer_addr, sni = ?server_name, %target, error = %err, "TCP upstream forward failed");
+            }
+            telemetry.record_event(TrafficEvent {
+                protocol: protocol_label(protocol),
+                client: peer_addr.to_string(),
+                server_name,
+                has_ech,
+                target,
+                rule: rule_name,
+                status: if res.is_ok() { "ok" } else { "error" },
+            });
+        }
+        RouteDecision::DynamicOrigin {
+            rule_name,
+            host,
+            port,
+            proxy_protocol,
+            outbound_bind,
+            connect_timeout_secs,
+            idle_timeout_secs,
+        } => {
+            let blocked_ips = build_blocked_ip_set(&table.config.blocked_origin_ips);
+            let target_str = format!("{host}:{port}");
+            let res = forward_to_target(
+                &mut client,
+                &peek_buf,
+                peer_addr,
+                local_addr,
+                &target_str,
+                RouteTargetMode::Direct,
+                proxy_protocol,
+                outbound_bind.as_deref(),
+                Some(&host),
+                port,
+                Duration::from_secs(connect_timeout_secs),
+                Duration::from_secs(idle_timeout_secs),
+                true,
+                &blocked_ips,
+                &resolver,
+                &telemetry,
+                &cancel,
+            )
+            .await;
+
+            if let Err(err) = &res {
+                debug!(%peer_addr, %host, port, error = %err, "TCP dynamic origin forward failed");
+            }
+            telemetry.record_event(TrafficEvent {
+                protocol: protocol_label(protocol),
+                client: peer_addr.to_string(),
+                server_name,
+                has_ech,
+                target: target_str,
+                rule: rule_name,
+                status: if res.is_ok() { "ok" } else { "error" },
+            });
+        }
+    }
+
+    telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+}
+
+async fn peek_protocol_header(
+    client: &mut TcpStream,
+    protocol: EdgeProtocol,
+    timeout: Duration,
+    buf: &mut BytesMut,
+) -> Option<(Option<String>, bool, bool)> {
+    let deadline = tokio::time::Instant::now() + timeout;
+
+    loop {
+        if buf.len() >= 16 * 1024 {
+            return Some((None, false, false));
+        }
+
+        let mut tmp = [0u8; 2048];
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Some((None, false, false));
+        }
+
+        match tokio::time::timeout(remaining, client.read(&mut tmp)).await {
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => {
+                if buf.is_empty() {
+                    return None;
+                }
+                return Some((None, false, false));
+            }
+            Ok(Ok(n)) => {
+                buf.extend_from_slice(&tmp[..n]);
+                match protocol {
+                    EdgeProtocol::Http => match parse_http_head(buf) {
+                        HttpHeadParseResult::Incomplete => continue,
+                        HttpHeadParseResult::Invalid => return Some((None, false, false)),
+                        HttpHeadParseResult::Parsed(info) => {
+                            return Some((info.host, info.is_acme_challenge, false));
+                        }
+                    },
+                    EdgeProtocol::Tls | EdgeProtocol::Quic => match parse_tls_record_client_hello(buf) {
+                        ClientHelloParseResult::Incomplete => continue,
+                        ClientHelloParseResult::Invalid => return Some((None, false, false)),
+                        ClientHelloParseResult::Parsed(info) => {
+                            return Some((info.sni, false, info.has_ech));
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn forward_to_target(
+    client: &mut TcpStream,
+    initial_bytes: &[u8],
+    peer_addr: SocketAddr,
+    local_addr: SocketAddr,
+    target: &str,
+    mode: RouteTargetMode,
+    proxy_protocol: ProxyProtocolMode,
+    outbound_bind: Option<&str>,
+    server_name: Option<&str>,
+    default_port: u16,
+    connect_timeout: Duration,
+    idle_timeout: Duration,
+    public_origin_only: bool,
+    blocked_ips: &HashSet<IpAddr>,
+    resolver: &Arc<ArcSwap<EdgeResolver>>,
+    telemetry: &TelemetryHub,
+    cancel: &CancellationToken,
+) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(uds_path) = target.strip_prefix("unix:") {
+        let mut upstream = tokio::time::timeout(connect_timeout, tokio::net::UnixStream::connect(uds_path))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "UDS connect timed out"))??;
+        let pp_header = encode_proxy_protocol_header(proxy_protocol, peer_addr, local_addr);
+        if !pp_header.is_empty() {
+            upstream.write_all(&pp_header).await?;
+        }
+        if !initial_bytes.is_empty() {
+            upstream.write_all(initial_bytes).await?;
+        }
+        return pump_streams(client, &mut upstream, idle_timeout, telemetry, cancel).await;
+    }
+
+    let current_resolver = resolver.load_full();
+    let addrs = current_resolver
+        .resolve_target(target, default_port, public_origin_only, blocked_ips)
+        .await
+        .map_err(|e| io::Error::other(e.to_string()))?;
+
+    let mut last_err = None;
+    let mut connected: Option<TcpStream> = None;
+
+    for addr in addrs {
+        match connect_tcp_with_options(addr, outbound_bind, connect_timeout, true, true).await {
+            Ok(stream) => {
+                connected = Some(stream);
+                break;
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+
+    let mut upstream = match connected {
+        Some(stream) => stream,
+        None => {
+            return Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "No upstream reachable")));
+        }
+    };
+
+    if mode == RouteTargetMode::Socks5 {
+        let host = server_name.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "SOCKS5 route requires non-empty SNI/Host")
+        })?;
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            socks5_connect_domain(&mut upstream, host, default_port),
+        )
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SOCKS5 handshake timed out"))??;
+    }
+
+    let pp_header = encode_proxy_protocol_header(proxy_protocol, peer_addr, local_addr);
+    if !pp_header.is_empty() {
+        upstream.write_all(&pp_header).await?;
+    }
+
+    if !initial_bytes.is_empty() {
+        upstream.write_all(initial_bytes).await?;
+    }
+
+    pump_streams(client, &mut upstream, idle_timeout, telemetry, cancel).await
+}
+
+struct IdleActivityTracker {
+    origin: Instant,
+    last_active_ms: AtomicU64,
+    tx_bytes: AtomicU64,
+    rx_bytes: AtomicU64,
+}
+
+impl IdleActivityTracker {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            origin: Instant::now(),
+            last_active_ms: AtomicU64::new(0),
+            tx_bytes: AtomicU64::new(0),
+            rx_bytes: AtomicU64::new(0),
+        })
+    }
+
+    fn touch(&self) {
+        self.last_active_ms
+            .store(self.origin.elapsed().as_millis() as u64, Ordering::Relaxed);
+    }
+
+    fn idle_elapsed(&self) -> Duration {
+        let now_ms = self.origin.elapsed().as_millis() as u64;
+        let last = self.last_active_ms.load(Ordering::Relaxed);
+        Duration::from_millis(now_ms.saturating_sub(last))
+    }
+}
+
+struct IdleTrackingStream<S> {
+    inner: S,
+    tracker: Arc<IdleActivityTracker>,
+    is_upstream: bool,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for IdleTrackingStream<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let poll = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if matches!(&poll, Poll::Ready(Ok(()))) && buf.filled().len() > before {
+            self.tracker.touch();
+        }
+        poll
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for IdleTrackingStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let poll = Pin::new(&mut self.inner).poll_write(cx, buf);
+        if let Poll::Ready(Ok(n)) = &poll
+            && *n > 0
+        {
+            self.tracker.touch();
+            if self.is_upstream {
+                self.tracker.tx_bytes.fetch_add(*n as u64, Ordering::Relaxed);
+            } else {
+                self.tracker.rx_bytes.fetch_add(*n as u64, Ordering::Relaxed);
+            }
+        }
+        poll
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+struct CountersFlushGuard<'a> {
+    telemetry: &'a TelemetryHub,
+    tracker: &'a IdleActivityTracker,
+}
+
+impl Drop for CountersFlushGuard<'_> {
+    fn drop(&mut self) {
+        let tx = self.tracker.tx_bytes.load(Ordering::Relaxed);
+        let rx = self.tracker.rx_bytes.load(Ordering::Relaxed);
+        if tx > 0 {
+            self.telemetry.counters.bytes_tx.fetch_add(tx, Ordering::Relaxed);
+        }
+        if rx > 0 {
+            self.telemetry.counters.bytes_rx.fetch_add(rx, Ordering::Relaxed);
+        }
+    }
+}
+
+pub async fn pump_streams<A, B>(
+    a: &mut A,
+    b: &mut B,
+    idle_timeout: Duration,
+    telemetry: &TelemetryHub,
+    cancel: &CancellationToken,
+) -> io::Result<()>
+where
+    A: AsyncRead + AsyncWrite + Unpin,
+    B: AsyncRead + AsyncWrite + Unpin,
+{
+    let tracker = IdleActivityTracker::new();
+    let _flush_guard = CountersFlushGuard {
+        telemetry,
+        tracker: &tracker,
+    };
+    let mut wrapped_a = IdleTrackingStream {
+        inner: a,
+        tracker: Arc::clone(&tracker),
+        is_upstream: false,
+    };
+    let mut wrapped_b = IdleTrackingStream {
+        inner: b,
+        tracker: Arc::clone(&tracker),
+        is_upstream: true,
+    };
+
+    let check_interval = (idle_timeout / 4).clamp(Duration::from_secs(1), Duration::from_secs(30));
+    let mut ticker = tokio::time::interval(check_interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    let copy_fut = tokio::io::copy_bidirectional(&mut wrapped_a, &mut wrapped_b);
+    tokio::pin!(copy_fut);
+
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            res = &mut copy_fut => {
+                return res.map(|_| ());
+            }
+            _ = ticker.tick() => {
+                if tracker.idle_elapsed() >= idle_timeout {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+fn protocol_label(p: EdgeProtocol) -> &'static str {
+    match p {
+        EdgeProtocol::Http => "http",
+        EdgeProtocol::Tls => "tls",
+        EdgeProtocol::Quic => "quic",
+    }
+}

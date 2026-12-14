@@ -1,0 +1,205 @@
+using Mendako.DTOs;
+using Mendako.Models;
+using Mendako.Repositories;
+using Mendako.Services.Ingress;
+using Microsoft.AspNetCore.Mvc;
+
+namespace Mendako.Controllers
+{
+    [ApiController]
+    [Route("api/ingress")]
+    public class IngressController(
+        IngressRepository repository,
+        ProxyEdgeHostedService edgeService) : ControllerBase
+    {
+        [HttpGet("status")]
+        public ActionResult<IngressStatusDto> GetStatus()
+        {
+            return Ok(edgeService.GetStatusSnapshot());
+        }
+
+        [HttpPost("reload")]
+        public async Task<ActionResult<IngressStatusDto>> Reload(CancellationToken cancellationToken)
+        {
+            await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+            return Ok(edgeService.GetStatusSnapshot());
+        }
+
+        [HttpGet("settings")]
+        public async Task<ActionResult<IngressSettingsDto>> GetSettings(CancellationToken cancellationToken)
+        {
+            var settings = await repository.GetSettingsAsync(cancellationToken).ConfigureAwait(false);
+            return Ok(settings);
+        }
+
+        [HttpPut("settings")]
+        public async Task<ActionResult<IngressSettingsDto>> UpdateSettings(
+            [FromBody] UpdateIngressSettingsRequest request,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var updated = await repository.UpdateSettingsAsync(request, cancellationToken).ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return Ok(updated);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpGet("routes")]
+        public async Task<ActionResult<IReadOnlyList<SniRouteDto>>> GetRoutes(CancellationToken cancellationToken)
+        {
+            var routes = await repository.GetRoutesAsync(cancellationToken).ConfigureAwait(false);
+            return Ok(routes.Select(ToRouteDto).ToList());
+        }
+
+        [HttpPost("routes")]
+        public async Task<ActionResult<SniRouteDto>> CreateRoute(
+            [FromBody] UpsertSniRouteRequest request,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var created = await repository.CreateRouteAsync(request, cancellationToken).ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return Ok(ToRouteDto(created));
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpPut("routes/{routeId:guid}")]
+        public async Task<ActionResult<SniRouteDto>> UpdateRoute(
+            Guid routeId,
+            [FromBody] UpsertSniRouteRequest request,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var updated = await repository.UpdateRouteAsync(routeId, request, cancellationToken).ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return Ok(ToRouteDto(updated));
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new ApiErrorDto(ex.Message));
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpDelete("routes/{routeId:guid}")]
+        public async Task<ActionResult> DeleteRoute(Guid routeId, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await repository.DeleteRouteAsync(routeId, cancellationToken).ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return NoContent();
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpGet("tunnels")]
+        public async Task<ActionResult<IReadOnlyList<NetworkTunnelDto>>> GetTunnels(CancellationToken cancellationToken)
+        {
+            var tunnels = await repository.GetTunnelsAsync(cancellationToken).ConfigureAwait(false);
+            return Ok(tunnels.Select(ToTunnelDto).ToList());
+        }
+
+        [HttpPost("tunnels")]
+        public async Task<ActionResult<NetworkTunnelDto>> CreateTunnel(
+            [FromBody] UpsertNetworkTunnelRequest request,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var created = await repository.CreateTunnelAsync(request, cancellationToken).ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return Ok(ToTunnelDto(created));
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpPut("tunnels/{tunnelId:guid}")]
+        public async Task<ActionResult<NetworkTunnelDto>> UpdateTunnel(
+            Guid tunnelId,
+            [FromBody] UpsertNetworkTunnelRequest request,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var updated = await repository.UpdateTunnelAsync(tunnelId, request, cancellationToken).ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return Ok(ToTunnelDto(updated));
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new ApiErrorDto(ex.Message));
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpDelete("tunnels/{tunnelId:guid}")]
+        public async Task<ActionResult> DeleteTunnel(Guid tunnelId, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await repository.DeleteTunnelAsync(tunnelId, cancellationToken).ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return NoContent();
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        private static SniRouteDto ToRouteDto(SniRoute r) => new(
+            r.Id,
+            r.Name,
+            r.Enabled,
+            r.Priority,
+            r.Pattern,
+            r.Protocols.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            r.Target,
+            r.Mode,
+            r.ProxyProtocol,
+            r.OutboundBind,
+            r.ConnectTimeoutSecs,
+            r.IdleTimeoutSecs,
+            r.UpdatedAtUtc);
+
+        private static NetworkTunnelDto ToTunnelDto(NetworkTunnel t) => new(
+            t.Id,
+            t.Name,
+            t.Enabled,
+            t.Protocol,
+            t.ListenAddress,
+            t.ListenPort,
+            t.Target,
+            t.OutboundBind,
+            t.ProxyProtocol,
+            t.ConnectTimeoutSecs,
+            t.IdleTimeoutSecs,
+            t.TcpNoDelay,
+            t.TcpKeepAlive,
+            t.UpdatedAtUtc);
+    }
+}

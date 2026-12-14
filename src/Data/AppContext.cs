@@ -39,6 +39,10 @@ namespace Mendako
 
         public DbSet<DomainList> DomainLists { get; set; }
 
+        public DbSet<SniRoute> SniRoutes { get; set; }
+
+        public DbSet<NetworkTunnel> NetworkTunnels { get; set; }
+
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
@@ -107,6 +111,16 @@ namespace Mendako
             modelBuilder.Entity<DomainList>(entity =>
             {
                 entity.HasIndex(list => list.Name).IsUnique();
+            });
+
+            modelBuilder.Entity<SniRoute>(entity =>
+            {
+                entity.HasIndex(route => route.Priority);
+            });
+
+            modelBuilder.Entity<NetworkTunnel>(entity =>
+            {
+                entity.HasIndex(tunnel => new { tunnel.ListenAddress, tunnel.ListenPort });
             });
         }
 

@@ -9,6 +9,7 @@ using Mendako.Repositories;
 using Mendako.Scripts;
 using Mendako.Scripts.Interfaces;
 using Mendako.Services;
+using Mendako.Services.Ingress;
 using Mendako.Utils;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
@@ -37,6 +38,8 @@ builder.Services.AddSingleton<AuthoritativeDnsStore>();
 builder.Services.AddScoped<DnsZoneRepository>();
 builder.Services.AddHostedServiceAsSingletone<DomainListStore>();
 builder.Services.AddScoped<DomainListRepository>();
+builder.Services.AddScoped<IngressRepository>();
+builder.Services.AddHostedServiceAsSingletone<ProxyEdgeHostedService>();
 
 builder.Services.AddDbContext<AppContext>();
 
@@ -54,6 +57,11 @@ var httpPort = builder.Configuration.GetValue<int?>("WebServer:HttpPort")
     ?? builder.Configuration.GetValue<int?>("ASPNETCORE_HTTP_PORT")
     ?? 80;
 
+var useEdgeIngress = !builder.Configuration.GetValue<bool>("Ingress:Disable") && ProxyEdgeNative.TryProbeLibrary();
+var kestrelHttpPort = builder.Configuration.GetValue<int?>("Ingress:KestrelHttpPort") ?? 5080;
+var kestrelHttpsPort = builder.Configuration.GetValue<int?>("Ingress:KestrelHttpsPort") ?? 5443;
+var kestrelUdsPath = builder.Configuration["Ingress:KestrelUdsPath"];
+
 builder.Services.AddHttpsRedirection(options =>
 {
     options.HttpsPort = httpsPort;
@@ -61,8 +69,7 @@ builder.Services.AddHttpsRedirection(options =>
 
 builder.WebHost.ConfigureKestrel((_, serverOptions) =>
 {
-    serverOptions.ListenAnyIP(httpPort);
-    serverOptions.ListenAnyIP(httpsPort, listenOptions =>
+    void ConfigureTls(Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions listenOptions)
     {
         listenOptions.Protocols = (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
             && QuicListener.IsSupported
@@ -81,7 +88,32 @@ builder.WebHost.ConfigureKestrel((_, serverOptions) =>
                 });
             },
         });
-    });
+    }
+
+    if (useEdgeIngress)
+    {
+        serverOptions.Listen(System.Net.IPAddress.Loopback, kestrelHttpPort);
+        serverOptions.Listen(System.Net.IPAddress.Loopback, kestrelHttpsPort, ConfigureTls);
+
+        if (!OperatingSystem.IsWindows() && !string.IsNullOrWhiteSpace(kestrelUdsPath))
+        {
+            var dir = Path.GetDirectoryName(kestrelUdsPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+            if (File.Exists(kestrelUdsPath))
+            {
+                File.Delete(kestrelUdsPath);
+            }
+            serverOptions.ListenUnixSocket(kestrelUdsPath);
+        }
+    }
+    else
+    {
+        serverOptions.ListenAnyIP(httpPort);
+        serverOptions.ListenAnyIP(httpsPort, ConfigureTls);
+    }
 });
 
 var app = builder.Build();

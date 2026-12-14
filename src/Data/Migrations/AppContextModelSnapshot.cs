@@ -16,7 +16,7 @@ partial class AppContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261214172856_AddDomainLists";
+    public override string LastMigrationId => "20261214182758_AddIngressRoutesAndTunnels";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -211,6 +211,66 @@ partial class AppContextModelSnapshot : ModelSnapshot
                 b.ToTable("Settings");
             });
 
+        modelBuilder.Entity("Mendako.Models.NetworkTunnel", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<int>("ConnectTimeoutSecs")
+                    .HasColumnType("INTEGER");
+
+                b.Property<bool>("Enabled")
+                    .HasColumnType("INTEGER");
+
+                b.Property<int>("IdleTimeoutSecs")
+                    .HasColumnType("INTEGER");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("ListenAddress")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<int>("ListenPort")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("OutboundBind")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Protocol")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("ProxyProtocol")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Target")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("TcpKeepAlive")
+                    .HasColumnType("INTEGER");
+
+                b.Property<bool>("TcpNoDelay")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("ListenAddress", "ListenPort");
+
+                b.ToTable("NetworkTunnels");
+            });
+
         modelBuilder.Entity("Mendako.Models.PipelineGraph", b =>
             {
                 b.Property<Guid>("Id")
@@ -283,6 +343,63 @@ partial class AppContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("PipelineGraphVersions");
+            });
+
+        modelBuilder.Entity("Mendako.Models.SniRoute", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<int>("ConnectTimeoutSecs")
+                    .HasColumnType("INTEGER");
+
+                b.Property<bool>("Enabled")
+                    .HasColumnType("INTEGER");
+
+                b.Property<int>("IdleTimeoutSecs")
+                    .HasColumnType("INTEGER");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Mode")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("OutboundBind")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Pattern")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<int>("Priority")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Protocols")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("ProxyProtocol")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Target")
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Priority");
+
+                b.ToTable("SniRoutes");
             });
 
         modelBuilder.Entity("Mendako.Models.TlsCertificate", b =>

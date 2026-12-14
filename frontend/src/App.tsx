@@ -22,6 +22,8 @@ const DnsPipelinePage = lazy(() =>
 import { MainPage } from './pages/MainPage';
 import { DnsZonesPage } from './pages/DnsZonesPage';
 import { DomainListsPage } from './pages/DomainListsPage';
+import { SniProxyPage } from './pages/SniProxyPage';
+import { TunnelsPage } from './pages/TunnelsPage';
 import { ScriptsPage } from './pages/ScriptsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import {
@@ -38,6 +40,8 @@ const ROUTE_TITLES: Record<string, string> = {
   '/dnspipeline': 'DNS Pipeline',
   '/dnszones': 'DNS Zones',
   '/domainlists': 'Domain Lists',
+  '/sniproxy': 'SNI Proxy',
+  '/tunnels': 'Tunnels',
   '/scripts': 'Scripts',
   '/certificates': 'Certificates',
   '/logs': 'Logs',
@@ -317,6 +321,8 @@ export default function App() {
             path="/domainlists"
             element={<DomainListsPage onListsChanged={fetchAll} />}
           />
+          <Route path="/sniproxy" element={<SniProxyPage serviceStatus={status} />} />
+          <Route path="/tunnels" element={<TunnelsPage serviceStatus={status} />} />
           <Route
             path="/certificates"
             element={<CertificatesPage onCertificatesChanged={fetchAll} />}

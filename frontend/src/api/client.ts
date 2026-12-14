@@ -270,6 +270,112 @@ export interface StatusInterface {
   addresses: StatusAddress[];
 }
 
+export interface SniRouteDto {
+  id: string;
+  name: string;
+  enabled: boolean;
+  priority: number;
+  pattern: string;
+  protocols: string[];
+  target?: string | null;
+  mode: 'direct' | 'socks5' | 'kestrel' | 'drop' | string;
+  proxyProtocol: 'none' | 'v1' | 'v2' | string;
+  outboundBind?: string | null;
+  connectTimeoutSecs: number;
+  idleTimeoutSecs: number;
+  updatedAtUtc: string;
+}
+
+export interface UpsertSniRouteRequest {
+  name: string;
+  enabled: boolean;
+  priority: number;
+  pattern: string;
+  protocols: string[];
+  target?: string | null;
+  mode: string;
+  proxyProtocol: string;
+  outboundBind?: string | null;
+  connectTimeoutSecs: number;
+  idleTimeoutSecs: number;
+}
+
+export interface NetworkTunnelDto {
+  id: string;
+  name: string;
+  enabled: boolean;
+  protocol: 'tcp' | 'udp' | 'both' | string;
+  listenAddress: string;
+  listenPort: number;
+  target: string;
+  outboundBind?: string | null;
+  proxyProtocol: 'none' | 'v1' | 'v2' | string;
+  connectTimeoutSecs: number;
+  idleTimeoutSecs: number;
+  tcpNoDelay: boolean;
+  tcpKeepAlive: boolean;
+  updatedAtUtc: string;
+}
+
+export interface UpsertNetworkTunnelRequest {
+  name: string;
+  enabled: boolean;
+  protocol: string;
+  listenAddress: string;
+  listenPort: number;
+  target: string;
+  outboundBind?: string | null;
+  proxyProtocol: string;
+  connectTimeoutSecs: number;
+  idleTimeoutSecs: number;
+  tcpNoDelay: boolean;
+  tcpKeepAlive: boolean;
+}
+
+export interface IngressSettingsDto {
+  enabled: boolean;
+  httpListen: string;
+  tlsListen: string;
+  quicListen: string;
+  emptySniAction: 'drop' | 'kestrel' | 'upstream' | string;
+  emptySniTarget?: string | null;
+  defaultPolicy: 'dynamic_sni' | 'kestrel' | 'drop' | 'upstream' | string;
+  defaultTarget?: string | null;
+  resolverMode: 'cloudflare_dot' | 'google_dot' | 'custom_udp' | string;
+  resolverServers: string[];
+  resolverIpv6: boolean;
+  handshakeTimeoutMs: number;
+}
+
+export interface IngressStatusDto {
+  nativeLibraryLoaded: boolean;
+  engineRunning: boolean;
+  lastError?: string | null;
+  kestrelHttpEndpoint: string;
+  kestrelHttpsEndpoint: string;
+  stats: {
+    activeTcpConns: number;
+    totalTcpConns: number;
+    activeUdpSessions: number;
+    totalUdpSessions: number;
+    activeTunnels: number;
+    routeDrops: number;
+    bytesTx: number;
+    bytesRx: number;
+    droppedEvents?: number;
+  };
+  recentEvents: {
+    protocol: string;
+    client: string;
+    serverName?: string | null;
+    hasEch?: boolean;
+    target: string;
+    rule: string;
+    status: string;
+    timestampUtc: string;
+  }[];
+}
+
 export interface ServiceStatus {
   version: string;
   commit: string | null;
@@ -668,4 +774,56 @@ export const api = {
     requestJson<DomainListTestResult>(
       `/api/domain-lists/${encodeURIComponent(listId)}/test?domain=${encodeURIComponent(domain)}`,
     ),
+  getIngressStatus: () => requestJson<IngressStatusDto>('/api/ingress/status'),
+  reloadIngress: () =>
+    requestJson<IngressStatusDto>('/api/ingress/reload', { method: 'POST' }),
+  getIngressSettings: () => requestJson<IngressSettingsDto>('/api/ingress/settings'),
+  updateIngressSettings: (payload: IngressSettingsDto) =>
+    requestJson<IngressSettingsDto>('/api/ingress/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  getSniRoutes: () => requestJson<SniRouteDto[]>('/api/ingress/routes'),
+  createSniRoute: (payload: UpsertSniRouteRequest) =>
+    requestJson<SniRouteDto>('/api/ingress/routes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateSniRoute: (routeId: string, payload: UpsertSniRouteRequest) =>
+    requestJson<SniRouteDto>(`/api/ingress/routes/${encodeURIComponent(routeId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteSniRoute: async (routeId: string): Promise<void> => {
+    const response = await fetch(`/api/ingress/routes/${encodeURIComponent(routeId)}`, {
+      method: 'DELETE',
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on DELETE /api/ingress/routes/${routeId}`);
+    }
+  },
+  getNetworkTunnels: () => requestJson<NetworkTunnelDto[]>('/api/ingress/tunnels'),
+  createNetworkTunnel: (payload: UpsertNetworkTunnelRequest) =>
+    requestJson<NetworkTunnelDto>('/api/ingress/tunnels', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateNetworkTunnel: (tunnelId: string, payload: UpsertNetworkTunnelRequest) =>
+    requestJson<NetworkTunnelDto>(`/api/ingress/tunnels/${encodeURIComponent(tunnelId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteNetworkTunnel: async (tunnelId: string): Promise<void> => {
+    const response = await fetch(`/api/ingress/tunnels/${encodeURIComponent(tunnelId)}`, {
+      method: 'DELETE',
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on DELETE /api/ingress/tunnels/${tunnelId}`);
+    }
+  },
 };

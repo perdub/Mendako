@@ -1,0 +1,535 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use arc_swap::ArcSwap;
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+use tracing::{error, info};
+
+use crate::config::{DnsResolverConfig, EdgeConfig, EdgeProtocol, ListenersConfig, RouterTable};
+use crate::handlers::raw_tunnel::TunnelManager;
+use crate::handlers::tcp_proxy::spawn_tcp_listener;
+use crate::handlers::udp_proxy::spawn_quic_listener;
+use crate::resolver::EdgeResolver;
+use crate::telemetry::{CallbackSink, EdgeStatsSnapshot, TelemetryHub, TrafficEvent};
+use crate::update_log_level;
+
+struct PrimaryListenersGuard {
+    cancel: CancellationToken,
+    listeners_cfg: ListenersConfig,
+}
+
+pub struct EdgeEngine {
+    runtime: tokio::runtime::Runtime,
+    root_cancel: CancellationToken,
+    tracker: TaskTracker,
+    router: Arc<ArcSwap<RouterTable>>,
+    resolver: Arc<ArcSwap<EdgeResolver>>,
+    last_dns_cfg: Mutex<DnsResolverConfig>,
+    primary_guard: Mutex<Option<PrimaryListenersGuard>>,
+    tunnels: Mutex<TunnelManager>,
+    telemetry: TelemetryHub,
+}
+
+impl EdgeEngine {
+    pub fn start(config_json: &str, sink: CallbackSink) -> Result<Self, String> {
+        let config: EdgeConfig =
+            serde_json::from_str(config_json).map_err(|e| format!("Invalid EdgeConfig JSON: {e}"))?;
+        update_log_level(&config.log_level);
+        let table = RouterTable::compile(config.clone()).map_err(|e| e.to_string())?;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name("proxy-edge-worker")
+            .build()
+            .map_err(|e| format!("Failed creating Tokio runtime: {e}"))?;
+
+        let root_cancel = CancellationToken::new();
+        let tracker = TaskTracker::new();
+        let (telemetry, mut event_rx) = TelemetryHub::new(sink);
+
+        // Background batching task for TrafficEvent callback
+        {
+            let sink_copy = sink;
+            let cancel = root_cancel.clone();
+            tracker.spawn_on(
+                async move {
+                    let mut batch: Vec<TrafficEvent> = Vec::with_capacity(64);
+                    let mut ticker = tokio::time::interval(Duration::from_millis(200));
+                    loop {
+                        tokio::select! {
+                            _ = cancel.cancelled() => break,
+                            maybe = event_rx.recv() => {
+                                match maybe {
+                                    Some(ev) => {
+                                        batch.push(ev);
+                                        if batch.len() >= 64
+                                            && let Ok(json) = serde_json::to_string(&batch)
+                                        {
+                                            sink_copy.emit_event_json(&json);
+                                            batch.clear();
+                                        }
+                                    }
+                                    None => break,
+                                }
+                            }
+                            _ = ticker.tick() => {
+                                if !batch.is_empty()
+                                    && let Ok(json) = serde_json::to_string(&batch)
+                                {
+                                    sink_copy.emit_event_json(&json);
+                                    batch.clear();
+                                }
+                            }
+                        }
+                    }
+
+                    // Drain and flush any remaining queued events before shutdown
+                    while let Ok(ev) = event_rx.try_recv() {
+                        batch.push(ev);
+                    }
+                    if !batch.is_empty()
+                        && let Ok(json) = serde_json::to_string(&batch)
+                    {
+                        sink_copy.emit_event_json(&json);
+                    }
+                },
+                runtime.handle(),
+            );
+        }
+
+        let dns_cfg = config.dns_resolver.clone();
+        let initial_resolver = runtime
+            .block_on(async { EdgeResolver::new(&dns_cfg) })
+            .map_err(|e| e.to_string())?;
+        let resolver = Arc::new(ArcSwap::from_pointee(initial_resolver));
+        let router = Arc::new(ArcSwap::from_pointee(table));
+
+        let engine = Self {
+            runtime,
+            root_cancel,
+            tracker,
+            router,
+            resolver,
+            last_dns_cfg: Mutex::new(dns_cfg),
+            primary_guard: Mutex::new(None),
+            tunnels: Mutex::new(TunnelManager::default()),
+            telemetry,
+        };
+
+        engine.apply_listeners_and_tunnels(&config)?;
+        info!(
+            sni_rules = config.sni_routes.len(),
+            tunnels = config.raw_forwards.len(),
+            "proxy_edge engine started"
+        );
+        Ok(engine)
+    }
+
+    pub fn reload(&self, config_json: &str) -> Result<(), String> {
+        let config: EdgeConfig =
+            serde_json::from_str(config_json).map_err(|e| format!("Invalid EdgeConfig JSON: {e}"))?;
+        update_log_level(&config.log_level);
+        let table = RouterTable::compile(config.clone()).map_err(|e| e.to_string())?;
+
+        self.apply_listeners_and_tunnels(&config)?;
+        self.router.store(Arc::new(table));
+
+        info!(
+            sni_rules = config.sni_routes.len(),
+            tunnels = config.raw_forwards.len(),
+            "proxy_edge configuration reloaded"
+        );
+        Ok(())
+    }
+
+    pub fn stats_snapshot(&self) -> EdgeStatsSnapshot {
+        self.telemetry.counters.snapshot()
+    }
+
+    pub fn stop(self) {
+        info!("Stopping proxy_edge engine...");
+        self.runtime.block_on(async {
+            {
+                let mut guard = self.primary_guard.lock().await;
+                if let Some(prev) = guard.take() {
+                    prev.cancel.cancel();
+                }
+            }
+            {
+                let mut tunnels = self.tunnels.lock().await;
+                tunnels.stop_all(&self.telemetry).await;
+            }
+            self.root_cancel.cancel();
+            self.tracker.close();
+            let _ = tokio::time::timeout(Duration::from_secs(3), self.tracker.wait()).await;
+        });
+        self.runtime.shutdown_timeout(Duration::from_secs(2));
+    }
+
+    fn apply_listeners_and_tunnels(&self, config: &EdgeConfig) -> Result<(), String> {
+        let _guard = self.runtime.enter();
+        self.runtime.block_on(async {
+            // 1. Rebuild resolver only if DNS config changed
+            {
+                let mut dns_lock = self.last_dns_cfg.lock().await;
+                if *dns_lock != config.dns_resolver {
+                    let next_resolver = EdgeResolver::new(&config.dns_resolver).map_err(|e| e.to_string())?;
+                    self.resolver.store(Arc::new(next_resolver));
+                    *dns_lock = config.dns_resolver.clone();
+                }
+            }
+
+            // 2. Restart primary listeners (80/443) only if listener addresses changed
+            {
+                let mut primary = self.primary_guard.lock().await;
+                let changed = match primary.as_ref() {
+                    Some(cur) => {
+                        cur.listeners_cfg.http_listen != config.listeners.http_listen
+                            || cur.listeners_cfg.tls_listen != config.listeners.tls_listen
+                            || cur.listeners_cfg.quic_listen != config.listeners.quic_listen
+                    }
+                    None => true,
+                };
+
+                if changed {
+                    if let Some(prev) = primary.take() {
+                        prev.cancel.cancel();
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+
+                    let child = self.root_cancel.child_token();
+                    if let Some(http_addr) = config
+                        .listeners
+                        .http_listen
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        && let Err(err) = spawn_tcp_listener(
+                            http_addr.to_string(),
+                            EdgeProtocol::Http,
+                            Arc::clone(&self.router),
+                            Arc::clone(&self.resolver),
+                            self.telemetry.clone(),
+                            self.tracker.clone(),
+                            child.clone(),
+                        )
+                    {
+                        child.cancel();
+                        error!(listen = %http_addr, error = %err, "Failed to bind HTTP ingress");
+                        return Err(format!("Failed binding HTTP listener on {http_addr}: {err}"));
+                    }
+
+                    if let Some(tls_addr) = config
+                        .listeners
+                        .tls_listen
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        && let Err(err) = spawn_tcp_listener(
+                            tls_addr.to_string(),
+                            EdgeProtocol::Tls,
+                            Arc::clone(&self.router),
+                            Arc::clone(&self.resolver),
+                            self.telemetry.clone(),
+                            self.tracker.clone(),
+                            child.clone(),
+                        )
+                    {
+                        child.cancel();
+                        error!(listen = %tls_addr, error = %err, "Failed to bind TLS ingress");
+                        return Err(format!("Failed binding TLS listener on {tls_addr}: {err}"));
+                    }
+
+                    if let Some(quic_addr) = config
+                        .listeners
+                        .quic_listen
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        && let Err(err) = spawn_quic_listener(
+                            quic_addr.to_string(),
+                            Arc::clone(&self.router),
+                            Arc::clone(&self.resolver),
+                            self.telemetry.clone(),
+                            self.tracker.clone(),
+                            child.clone(),
+                        )
+                    {
+                        child.cancel();
+                        error!(listen = %quic_addr, error = %err, "Failed to bind QUIC ingress");
+                        return Err(format!("Failed binding QUIC listener on {quic_addr}: {err}"));
+                    }
+
+                    *primary = Some(PrimaryListenersGuard {
+                        cancel: child,
+                        listeners_cfg: config.listeners.clone(),
+                    });
+                }
+            }
+
+            // 3. Reconcile raw TCP/UDP tunnels (only starts/stops changed ones)
+            {
+                let mut tunnels = self.tunnels.lock().await;
+                tunnels
+                    .reconcile(
+                        &config.raw_forwards,
+                        &config.limits,
+                        &self.resolver,
+                        &self.telemetry,
+                        &self.root_cancel,
+                    )
+                    .await?;
+            }
+
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::quic::{test_helpers::build_synthetic_initial, QUIC_V1};
+    use crate::protocol::tls::{
+        parse_tls_record_client_hello, test_helpers::*, ClientHelloParseResult,
+    };
+    use std::net::TcpListener as StdTcpListener;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpStream, UdpSocket};
+
+    fn free_tcp_port() -> u16 {
+        let l = StdTcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    }
+
+    fn free_udp_port() -> u16 {
+        let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        s.local_addr().unwrap().port()
+    }
+
+    #[test]
+    fn engine_forwards_sni_tls_quic_and_raw_udp_tunnel_end_to_end() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        let (tls_echo_port, quic_echo_port, udp_echo_port) = rt.block_on(async {
+            let tls_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let tls_port = tls_listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                if let Ok((mut s, _)) = tls_listener.accept().await {
+                    let mut buf = [0u8; 512];
+                    if let Ok(n) = s.read(&mut buf).await {
+                        if let ClientHelloParseResult::Parsed(info) = parse_tls_record_client_hello(&buf[..n]) {
+                            assert_eq!(info.sni.as_deref(), Some("app.example.test"));
+                        }
+                        let _ = s.write_all(b"OK_SNI").await;
+                    }
+                }
+            });
+
+            let quic_echo = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let quic_port = quic_echo.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                if let Ok((n, peer)) = quic_echo.recv_from(&mut buf).await {
+                    let mut reply = b"QUIC_OK:".to_vec();
+                    reply.extend_from_slice(&buf[..n.min(16)]);
+                    let _ = quic_echo.send_to(&reply, peer).await;
+                }
+            });
+
+            let udp_echo = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let udp_port = udp_echo.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 512];
+                if let Ok((n, peer)) = udp_echo.recv_from(&mut buf).await {
+                    let _ = udp_echo.send_to(&buf[..n], peer).await;
+                }
+            });
+
+            (tls_port, quic_port, udp_port)
+        });
+
+        let ingress_tls_port = free_tcp_port();
+        let ingress_quic_port = free_udp_port();
+        let tunnel_udp_port = free_udp_port();
+
+        let cfg = serde_json::json!({
+            "log_level": "debug",
+            "listeners": {
+                "http_listen": null,
+                "tls_listen": format!("127.0.0.1:{ingress_tls_port}"),
+                "quic_listen": format!("127.0.0.1:{ingress_quic_port}"),
+                "kestrel_http": "127.0.0.1:5080",
+                "kestrel_https": "127.0.0.1:5443"
+            },
+            "sni_routes": [
+                {
+                    "id": "r1",
+                    "name": "Example TLS",
+                    "enabled": true,
+                    "pattern": ".example.test",
+                    "protocols": ["tls"],
+                    "target": format!("127.0.0.1:{tls_echo_port}"),
+                    "mode": "direct"
+                },
+                {
+                    "id": "r2",
+                    "name": "Example QUIC",
+                    "enabled": true,
+                    "pattern": ".quic.test",
+                    "protocols": ["quic"],
+                    "target": format!("127.0.0.1:{quic_echo_port}"),
+                    "mode": "direct"
+                }
+            ],
+            "raw_forwards": [{
+                "id": "t1",
+                "name": "Brawl UDP",
+                "enabled": true,
+                "protocol": "udp",
+                "listen": format!("127.0.0.1:{tunnel_udp_port}"),
+                "target": format!("127.0.0.1:{udp_echo_port}")
+            }]
+        });
+
+        let sink = CallbackSink {
+            log_cb: None,
+            event_cb: None,
+            user_data: 0,
+        };
+        let engine = EdgeEngine::start(&cfg.to_string(), sink).expect("engine should start");
+
+        rt.block_on(async {
+            // 1. Test TLS SNI forwarding
+            let hs = build_client_hello_handshake(Some("app.example.test"), &["http/1.1"]);
+            let rec = wrap_tls_record(&hs);
+            let mut client = TcpStream::connect(format!("127.0.0.1:{ingress_tls_port}")).await.unwrap();
+            client.write_all(&rec).await.unwrap();
+            let mut resp = [0u8; 64];
+            let n = client.read(&mut resp).await.unwrap();
+            assert_eq!(&resp[..n], b"OK_SNI");
+
+            // 2. Test QUIC Initial SNI decryption + UDP NAT forwarding (verifies no DashMap deadlock!)
+            let quic_hs = build_client_hello_handshake(Some("api.quic.test"), &["h3"]);
+            let dcid = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+            let quic_pkt = build_synthetic_initial(QUIC_V1, &dcid, 1, 0, &quic_hs);
+            let qcli = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            qcli.send_to(&quic_pkt, format!("127.0.0.1:{ingress_quic_port}")).await.unwrap();
+            let mut qresp = [0u8; 256];
+            let (qn, _) = tokio::time::timeout(Duration::from_secs(2), qcli.recv_from(&mut qresp))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(qresp[..qn].starts_with(b"QUIC_OK:"));
+
+            // 3. Test raw UDP tunnel forwarding
+            let ucli = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            ucli.send_to(b"BRAWL_PING", format!("127.0.0.1:{tunnel_udp_port}")).await.unwrap();
+            let mut uresp = [0u8; 64];
+            let (un, _) = tokio::time::timeout(Duration::from_secs(2), ucli.recv_from(&mut uresp))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&uresp[..un], b"BRAWL_PING");
+        });
+
+        let snap = engine.stats_snapshot();
+        assert!(snap.total_tcp_conns >= 1);
+        assert!(snap.total_udp_sessions >= 2);
+        engine.stop();
+    }
+
+    #[test]
+    fn reload_updates_tunnel_target_same_listen_port_and_dynamic_origin_blocks_localhost() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (echo1, echo2) = rt.block_on(async {
+            let s1 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let p1 = s1.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 64];
+                while let Ok((_, peer)) = s1.recv_from(&mut buf).await {
+                    let _ = s1.send_to(b"TARGET_ONE", peer).await;
+                }
+            });
+
+            let s2 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let p2 = s2.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 64];
+                while let Ok((_, peer)) = s2.recv_from(&mut buf).await {
+                    let _ = s2.send_to(b"TARGET_TWO", peer).await;
+                }
+            });
+            (p1, p2)
+        });
+
+        let tunnel_port = free_udp_port();
+        let tls_port = free_tcp_port();
+
+        let make_cfg = |target_port: u16| {
+            serde_json::json!({
+                "listeners": {
+                    "http_listen": null,
+                    "tls_listen": format!("127.0.0.1:{tls_port}"),
+                    "quic_listen": null,
+                    "kestrel_http": "127.0.0.1:5080",
+                    "kestrel_https": "127.0.0.1:5443"
+                },
+                "default_policy": "dynamic_sni",
+                "raw_forwards": [{
+                    "id": "t-rebind",
+                    "name": "Rebind Test",
+                    "enabled": true,
+                    "protocol": "udp",
+                    "listen": format!("127.0.0.1:{tunnel_port}"),
+                    "target": format!("127.0.0.1:{target_port}")
+                }]
+            })
+            .to_string()
+        };
+
+        let sink = CallbackSink {
+            log_cb: None,
+            event_cb: None,
+            user_data: 0,
+        };
+        let engine = EdgeEngine::start(&make_cfg(echo1), sink).expect("engine start");
+
+        rt.block_on(async {
+            let cli = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            cli.send_to(b"1", format!("127.0.0.1:{tunnel_port}")).await.unwrap();
+            let mut buf = [0u8; 64];
+            let (n, _) = tokio::time::timeout(Duration::from_secs(2), cli.recv_from(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&buf[..n], b"TARGET_ONE");
+        });
+
+        engine.reload(&make_cfg(echo2)).expect("reload same port with updated target must not fail EADDRINUSE");
+
+        rt.block_on(async {
+            let cli = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            cli.send_to(b"2", format!("127.0.0.1:{tunnel_port}")).await.unwrap();
+            let mut buf = [0u8; 64];
+            let (n, _) = tokio::time::timeout(Duration::from_secs(2), cli.recv_from(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&buf[..n], b"TARGET_TWO");
+
+            // DynamicOrigin SSRF check: SNI resolving to localhost / literal loopback must be closed cleanly
+            let hs = build_client_hello_handshake(Some("127.0.0.1"), &["http/1.1"]);
+            let rec = wrap_tls_record(&hs);
+            let mut tcp = TcpStream::connect(format!("127.0.0.1:{tls_port}")).await.unwrap();
+            tcp.write_all(&rec).await.unwrap();
+            let mut r = [0u8; 32];
+            let n = tokio::time::timeout(Duration::from_secs(2), tcp.read(&mut r)).await.unwrap().unwrap();
+            assert_eq!(n, 0);
+        });
+
+        engine.stop();
+    }
+}

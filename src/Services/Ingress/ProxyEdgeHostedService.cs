@@ -1,0 +1,362 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Threading.Channels;
+using Mendako.DTOs;
+using Mendako.Repositories;
+
+namespace Mendako.Services.Ingress
+{
+    public sealed class ProxyEdgeHostedService(
+        IServiceProvider serviceProvider,
+        IConfiguration configuration,
+        IHostEnvironment environment,
+        ILogger<ProxyEdgeHostedService> logger) : IHostedService, IDisposable
+    {
+        private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+
+        private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+        private readonly Channel<(byte Level, string Message)> _logChannel =
+            Channel.CreateBounded<(byte, string)>(new BoundedChannelOptions(2048)
+            {
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+            });
+        private readonly ConcurrentQueue<IngressTrafficEventDto> _recentEvents = new();
+
+        private nint _engineHandle;
+        private GCHandle _selfPin;
+        private CancellationTokenSource? _logPumpCts;
+        private Task? _logPumpTask;
+        private volatile bool _nativeAvailable;
+        private volatile string? _lastError;
+
+        public string KestrelHttpEndpoint =>
+            $"127.0.0.1:{configuration.GetValue<int?>("Ingress:KestrelHttpPort") ?? 5080}";
+
+        public string KestrelHttpsEndpoint =>
+            $"127.0.0.1:{configuration.GetValue<int?>("Ingress:KestrelHttpsPort") ?? 5443}";
+
+        public string? KestrelUdsPath => configuration["Ingress:KestrelUdsPath"];
+
+        public bool IsNativeAvailable => _nativeAvailable;
+
+        public bool IsRunning => _engineHandle != 0;
+
+        public async Task StartAsync(CancellationToken cancellationToken)
+        {
+            _nativeAvailable = ProxyEdgeNative.TryProbeLibrary();
+            _logPumpCts = new CancellationTokenSource();
+            _logPumpTask = PumpRustLogsAsync(_logPumpCts.Token);
+
+            if (!_nativeAvailable)
+            {
+                _lastError = "Native library 'mendako_ingress' was not found next to the application.";
+                var allowFallback = environment.IsDevelopment()
+                    || configuration.GetValue<bool>("Ingress:AllowStandaloneFallback");
+                if (!allowFallback)
+                {
+                    throw new FileNotFoundException(
+                        "Required native ingress library 'mendako_ingress' (libmendako_ingress.so / mendako_ingress.dll) was not found.",
+                        ProxyEdgeNative.LibraryName);
+                }
+
+                logger.LogWarning("mendako_ingress native library is not present; running Kestrel standalone (Development/fallback mode).");
+                return;
+            }
+
+            await ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        public async Task ReloadConfigurationAsync(CancellationToken cancellationToken = default)
+        {
+            if (!_nativeAvailable)
+            {
+                return;
+            }
+
+            await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await using var scope = serviceProvider.CreateAsyncScope();
+                var repo = scope.ServiceProvider.GetRequiredService<IngressRepository>();
+                var settings = await repo.GetSettingsAsync(cancellationToken).ConfigureAwait(false);
+
+                if (!settings.Enabled)
+                {
+                    StopEngineUnsafe();
+                    _lastError = null;
+                    return;
+                }
+
+                var configJson = await repo.BuildNativeConfigJsonAsync(
+                    KestrelHttpEndpoint,
+                    KestrelHttpsEndpoint,
+                    KestrelUdsPath,
+                    environment.IsDevelopment(),
+                    cancellationToken).ConfigureAwait(false);
+
+                if (_engineHandle == 0)
+                {
+                    if (!_selfPin.IsAllocated)
+                    {
+                        _selfPin = GCHandle.Alloc(this);
+                    }
+
+                    unsafe
+                    {
+                        var handle = ProxyEdgeNative.Start(
+                            configJson,
+                            &OnEngineLog,
+                            &OnTrafficEvent,
+                            GCHandle.ToIntPtr(_selfPin),
+                            out var errPtr);
+
+                        var errMsg = ProxyEdgeNative.ConsumeOwnedString(errPtr);
+                        if (handle == 0)
+                        {
+                            _lastError = errMsg ?? "Unknown error starting mendako_ingress";
+                            logger.LogError("Failed to start mendako_ingress: {Error}", _lastError);
+                            return;
+                        }
+
+                        _engineHandle = handle;
+                        _lastError = null;
+                    }
+                }
+                else
+                {
+                    var rc = ProxyEdgeNative.ReloadConfig(_engineHandle, configJson, out var errPtr);
+                    var errMsg = ProxyEdgeNative.ConsumeOwnedString(errPtr);
+                    if (rc != 0)
+                    {
+                        _lastError = errMsg ?? $"Reload failed with code {rc}";
+                        logger.LogError("Failed to reload mendako_ingress config: {Error}", _lastError);
+                    }
+                    else
+                    {
+                        _lastError = null;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _lastError = ex.Message;
+                logger.LogError(ex, "Error applying mendako_ingress configuration.");
+            }
+            finally
+            {
+                _lifecycleLock.Release();
+            }
+        }
+
+        public IngressStatusDto GetStatusSnapshot()
+        {
+            IngressRuntimeStatsDto stats = new(0, 0, 0, 0, 0, 0, 0, 0, 0);
+            if (_engineHandle != 0)
+            {
+                var jsonPtr = ProxyEdgeNative.GetStatsJson(_engineHandle);
+                var json = ProxyEdgeNative.ConsumeOwnedString(jsonPtr);
+                if (!string.IsNullOrWhiteSpace(json))
+                {
+                    try
+                    {
+                        var parsed = JsonSerializer.Deserialize<NativeStatsPayload>(json, WebJson);
+                        if (parsed is not null)
+                        {
+                            stats = new IngressRuntimeStatsDto(
+                                parsed.active_tcp_conns,
+                                parsed.total_tcp_conns,
+                                parsed.active_udp_sessions,
+                                parsed.total_udp_sessions,
+                                parsed.active_tunnels,
+                                parsed.route_drops,
+                                parsed.bytes_tx,
+                                parsed.bytes_rx,
+                                parsed.dropped_events);
+                        }
+                    }
+                    catch (JsonException)
+                    {
+                        // Ignore malformed stats snapshot
+                    }
+                }
+            }
+
+            return new IngressStatusDto(
+                NativeLibraryLoaded: _nativeAvailable,
+                EngineRunning: _engineHandle != 0,
+                LastError: _lastError,
+                KestrelHttpEndpoint: KestrelHttpEndpoint,
+                KestrelHttpsEndpoint: KestrelHttpsEndpoint,
+                Stats: stats,
+                RecentEvents: _recentEvents.Reverse().ToList());
+        }
+
+        public async Task StopAsync(CancellationToken cancellationToken)
+        {
+            await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                StopEngineUnsafe();
+            }
+            finally
+            {
+                _lifecycleLock.Release();
+            }
+
+            if (_logPumpCts is not null)
+            {
+                await _logPumpCts.CancelAsync().ConfigureAwait(false);
+                if (_logPumpTask is not null)
+                {
+                    try
+                    {
+                        await _logPumpTask.ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // Expected
+                    }
+                }
+                _logPumpCts.Dispose();
+                _logPumpCts = null;
+            }
+        }
+
+        public void Dispose()
+        {
+            StopEngineUnsafe();
+            _logPumpCts?.Cancel();
+            _logPumpCts?.Dispose();
+            _lifecycleLock.Dispose();
+        }
+
+        private void StopEngineUnsafe()
+        {
+            if (_engineHandle != 0)
+            {
+                ProxyEdgeNative.Stop(_engineHandle);
+                _engineHandle = 0;
+            }
+
+            if (_selfPin.IsAllocated)
+            {
+                _selfPin.Free();
+            }
+        }
+
+        private async Task PumpRustLogsAsync(CancellationToken cancellationToken)
+        {
+            await foreach (var (level, msg) in _logChannel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                switch (level)
+                {
+                    case 4:
+                        logger.LogError("{Message}", msg);
+                        break;
+                    case 3:
+                        logger.LogWarning("{Message}", msg);
+                        break;
+                    case 2:
+                        logger.LogInformation("{Message}", msg);
+                        break;
+                    default:
+                        logger.LogDebug("{Message}", msg);
+                        break;
+                }
+            }
+        }
+
+        [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+        private static unsafe void OnEngineLog(nint userData, byte level, byte* utf8Ptr, nuint len)
+        {
+            if (userData == 0)
+            {
+                return;
+            }
+
+            var pin = GCHandle.FromIntPtr(userData);
+            if (pin.Target is not ProxyEdgeHostedService service)
+            {
+                return;
+            }
+
+            var text = ProxyEdgeNative.ReadUtf8Slice(utf8Ptr, len);
+            service._logChannel.Writer.TryWrite((level, text));
+        }
+
+        [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+        private static unsafe void OnTrafficEvent(nint userData, byte* jsonPtr, nuint len)
+        {
+            if (userData == 0)
+            {
+                return;
+            }
+
+            var pin = GCHandle.FromIntPtr(userData);
+            if (pin.Target is not ProxyEdgeHostedService service)
+            {
+                return;
+            }
+
+            var json = ProxyEdgeNative.ReadUtf8Slice(jsonPtr, len);
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return;
+            }
+
+            try
+            {
+                var items = JsonSerializer.Deserialize<List<NativeTrafficEventPayload>>(json, WebJson);
+                if (items is null)
+                {
+                    return;
+                }
+
+                var now = DateTime.UtcNow;
+                foreach (var item in items)
+                {
+                    service._recentEvents.Enqueue(new IngressTrafficEventDto(
+                        item.protocol,
+                        item.client,
+                        item.server_name,
+                        item.target,
+                        item.rule,
+                        item.status,
+                        now,
+                        item.has_ech));
+                    while (service._recentEvents.Count > 100)
+                    {
+                        service._recentEvents.TryDequeue(out _);
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // Ignore malformed batch
+            }
+        }
+
+        private sealed record NativeStatsPayload(
+            ulong active_tcp_conns,
+            ulong total_tcp_conns,
+            ulong active_udp_sessions,
+            ulong total_udp_sessions,
+            ulong active_tunnels,
+            ulong route_drops,
+            ulong bytes_tx,
+            ulong bytes_rx,
+            ulong dropped_events);
+
+        private sealed record NativeTrafficEventPayload(
+            string protocol,
+            string client,
+            string? server_name,
+            bool has_ech,
+            string target,
+            string rule,
+            string status);
+    }
+}

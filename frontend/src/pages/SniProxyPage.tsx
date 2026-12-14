@@ -1,0 +1,695 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Save,
+  Shield,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  api,
+  type IngressSettingsDto,
+  type IngressStatusDto,
+  type ServiceStatus,
+  type SniRouteDto,
+} from '../api/client';
+
+interface SniProxyPageProps {
+  serviceStatus: ServiceStatus | null;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
+  const [status, setStatus] = useState<IngressStatusDto | null>(null);
+  const [settings, setSettings] = useState<IngressSettingsDto | null>(null);
+  const [routes, setRoutes] = useState<SniRouteDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Route form
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [enabled, setEnabled] = useState(true);
+  const [priority, setPriority] = useState(100);
+  const [pattern, setPattern] = useState('');
+  const [protocols, setProtocols] = useState<string[]>(['http', 'tls', 'quic']);
+  const [mode, setMode] = useState('direct');
+  const [target, setTarget] = useState('');
+  const [proxyProtocol, setProxyProtocol] = useState('none');
+  const [outboundBind, setOutboundBind] = useState('');
+  const [connectTimeoutSecs, setConnectTimeoutSecs] = useState(5);
+  const [idleTimeoutSecs, setIdleTimeoutSecs] = useState(3600);
+
+  const interfaceIps = useMemo(() => {
+    const out: { ip: string; label: string }[] = [];
+    for (const iface of serviceStatus?.interfaces ?? []) {
+      for (const addr of iface.addresses) {
+        if (addr.scope === 'link-local' || addr.scope === 'loopback') continue;
+        out.push({ ip: addr.address, label: `${addr.address} (${iface.name}, ${addr.scope})` });
+      }
+    }
+    return out;
+  }, [serviceStatus]);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [st, cfg, list] = await Promise.all([
+        api.getIngressStatus(),
+        api.getIngressSettings(),
+        api.getSniRoutes(),
+      ]);
+      setStatus(st);
+      setSettings(cfg);
+      setRoutes(list);
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to load SNI proxy data.',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const resetForm = () => {
+    setEditingId(null);
+    setName('');
+    setEnabled(true);
+    setPriority(100);
+    setPattern('');
+    setProtocols(['http', 'tls', 'quic']);
+    setMode('direct');
+    setTarget('');
+    setProxyProtocol('none');
+    setOutboundBind('');
+    setConnectTimeoutSecs(5);
+    setIdleTimeoutSecs(3600);
+  };
+
+  const handleEditRoute = (r: SniRouteDto) => {
+    setEditingId(r.id);
+    setName(r.name);
+    setEnabled(r.enabled);
+    setPriority(r.priority);
+    setPattern(r.pattern);
+    setProtocols(r.protocols.length > 0 ? r.protocols : ['http', 'tls', 'quic']);
+    setMode(r.mode);
+    setTarget(r.target ?? '');
+    setProxyProtocol(r.proxyProtocol);
+    setOutboundBind(r.outboundBind ?? '');
+    setConnectTimeoutSecs(r.connectTimeoutSecs);
+    setIdleTimeoutSecs(r.idleTimeoutSecs);
+  };
+
+  const toggleProtocol = (proto: string) => {
+    setProtocols((prev) =>
+      prev.includes(proto) ? prev.filter((p) => p !== proto) : [...prev, proto],
+    );
+  };
+
+  const handleSubmitRoute = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pattern.trim()) return;
+    setFeedback(null);
+    try {
+      const payload = {
+        name: name.trim() || pattern.trim(),
+        enabled,
+        priority,
+        pattern: pattern.trim(),
+        protocols: protocols.length > 0 ? protocols : ['http', 'tls', 'quic'],
+        target: target.trim() || null,
+        mode,
+        proxyProtocol,
+        outboundBind: outboundBind.trim() || null,
+        connectTimeoutSecs,
+        idleTimeoutSecs,
+      };
+      if (editingId) {
+        await api.updateSniRoute(editingId, payload);
+        setFeedback({ ok: true, text: 'SNI rule updated and applied.' });
+      } else {
+        await api.createSniRoute(payload);
+        setFeedback({ ok: true, text: 'SNI rule added and applied.' });
+      }
+      resetForm();
+      await loadAll();
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to save SNI route.',
+      });
+    }
+  };
+
+  const handleDeleteRoute = async (r: SniRouteDto) => {
+    if (!window.confirm(`Delete SNI route '${r.name || r.pattern}'?`)) return;
+    try {
+      await api.deleteSniRoute(r.id);
+      if (editingId === r.id) resetForm();
+      await loadAll();
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to delete SNI route.',
+      });
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settings) return;
+    setFeedback(null);
+    try {
+      const updated = await api.updateIngressSettings(settings);
+      setSettings(updated);
+      const st = await api.getIngressStatus();
+      setStatus(st);
+      setFeedback({ ok: true, text: 'Ingress settings saved and reloaded.' });
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to save ingress settings.',
+      });
+    }
+  };
+
+  return (
+    <div className="flex-1 space-y-5 overflow-y-auto bg-[#1e1e1e] p-6">
+      {/* Status Banner */}
+      <section className="rounded border border-[#2b2b2b] bg-[#181818] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Shield className="h-4 w-4 text-[var(--accent)]" />
+            <div>
+              <div className="text-xs font-semibold text-white">
+                Rust Edge Ingress (`mendako_ingress`)
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-3 font-mono text-[11px] text-zinc-400">
+                <span
+                  className={
+                    status?.nativeLibraryLoaded ? 'text-emerald-300' : 'text-amber-300'
+                  }
+                >
+                  Lib: {status?.nativeLibraryLoaded ? 'loaded' : 'not loaded'}
+                </span>
+                <span className={status?.engineRunning ? 'text-emerald-300' : 'text-zinc-400'}>
+                  Engine: {status?.engineRunning ? 'running' : 'stopped'}
+                </span>
+                <span>Kestrel HTTP: {status?.kestrelHttpEndpoint}</span>
+                <span>Kestrel HTTPS: {status?.kestrelHttpsEndpoint}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void api.reloadIngress().then(setStatus)}
+              className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1 text-xs text-zinc-200 hover:border-white"
+            >
+              Force Reload
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadAll()}
+              className="inline-flex items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1 text-xs text-zinc-200 hover:border-white"
+            >
+              <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        {status && (
+          <div className="mt-3 grid grid-cols-2 gap-2 border-t border-[#2b2b2b] pt-3 font-mono text-[11px] sm:grid-cols-6">
+            <div className="rounded bg-[#141414] px-2.5 py-1.5">
+              <div className="text-zinc-500">TCP Active</div>
+              <div className="text-white">{status.stats.activeTcpConns}</div>
+            </div>
+            <div className="rounded bg-[#141414] px-2.5 py-1.5">
+              <div className="text-zinc-500">TCP Total</div>
+              <div className="text-white">{status.stats.totalTcpConns}</div>
+            </div>
+            <div className="rounded bg-[#141414] px-2.5 py-1.5">
+              <div className="text-zinc-500">QUIC Active</div>
+              <div className="text-white">{status.stats.activeUdpSessions}</div>
+            </div>
+            <div className="rounded bg-[#141414] px-2.5 py-1.5">
+              <div className="text-zinc-500">Tunnels</div>
+              <div className="text-white">{status.stats.activeTunnels}</div>
+            </div>
+            <div className="rounded bg-[#141414] px-2.5 py-1.5">
+              <div className="text-zinc-500">Drops</div>
+              <div className="text-white">
+                {status.stats.routeDrops}
+                {(status.stats.droppedEvents ?? 0) > 0 && (
+                  <span className="ml-1 text-amber-300" title="Dropped telemetry events">
+                    ({status.stats.droppedEvents} ev)
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="rounded bg-[#141414] px-2.5 py-1.5">
+              <div className="text-zinc-500">TX / RX</div>
+              <div className="text-white">
+                {formatBytes(status.stats.bytesTx)} / {formatBytes(status.stats.bytesRx)}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {status?.lastError && (
+          <div className="mt-3 flex items-center gap-2 rounded border border-amber-700/50 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            {status.lastError}
+          </div>
+        )}
+      </section>
+
+      {feedback && (
+        <div
+          className={`rounded border px-3 py-2 text-xs ${
+            feedback.ok
+              ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
+              : 'border-red-700/60 bg-red-950/40 text-red-200'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      {/* Global Listeners, Fallback & DoT Resolver */}
+      {settings && (
+        <form
+          onSubmit={handleSaveSettings}
+          className="space-y-3 rounded border border-[#2b2b2b] bg-[#181818] p-4"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-white">
+              Listeners, Fallback Policy &amp; DoT Resolver
+            </span>
+            <button
+              type="button"
+              onClick={() => setSettings({ ...settings, enabled: !settings.enabled })}
+              className={`rounded border px-2.5 py-1 text-xs font-medium ${
+                settings.enabled
+                  ? 'border-emerald-600/60 bg-emerald-950/30 text-emerald-300'
+                  : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
+              }`}
+            >
+              {settings.enabled ? 'Ingress Enabled' : 'Ingress Disabled'}
+            </button>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label className="block text-[11px] text-zinc-400">HTTP Listen (80)</label>
+              <input
+                type="text"
+                value={settings.httpListen}
+                onChange={(e) => setSettings({ ...settings, httpListen: e.target.value })}
+                className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-zinc-400">TLS Listen (443 TCP)</label>
+              <input
+                type="text"
+                value={settings.tlsListen}
+                onChange={(e) => setSettings({ ...settings, tlsListen: e.target.value })}
+                className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-zinc-400">QUIC Listen (443 UDP)</label>
+              <input
+                type="text"
+                value={settings.quicListen}
+                onChange={(e) => setSettings({ ...settings, quicListen: e.target.value })}
+                className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+              />
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-4">
+            <div>
+              <label className="block text-[11px] text-zinc-400">Empty SNI Action</label>
+              <select
+                value={settings.emptySniAction}
+                onChange={(e) => setSettings({ ...settings, emptySniAction: e.target.value })}
+                className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+              >
+                <option value="drop">drop (blackhole)</option>
+                <option value="kestrel">kestrel</option>
+                <option value="upstream">upstream</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] text-zinc-400">Default Policy</label>
+              <select
+                value={settings.defaultPolicy}
+                onChange={(e) => setSettings({ ...settings, defaultPolicy: e.target.value })}
+                className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+              >
+                <option value="drop">drop (recommended)</option>
+                <option value="kestrel">kestrel (Admin/DoH)</option>
+                <option value="upstream">upstream</option>
+                <option value="dynamic_sni">dynamic_sni ($sni:443 — open proxy risk)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] text-zinc-400">DNS Resolver (for SNI/Tunnels)</label>
+              <select
+                value={settings.resolverMode}
+                onChange={(e) => setSettings({ ...settings, resolverMode: e.target.value })}
+                className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+              >
+                <option value="cloudflare_dot">Cloudflare DoT (1.1.1.1:853)</option>
+                <option value="google_dot">Google DoT (8.8.8.8:853)</option>
+                <option value="custom_udp">Custom UDP/TCP</option>
+              </select>
+            </div>
+            <div className="flex items-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSettings({ ...settings, resolverIpv6: !settings.resolverIpv6 })}
+                className={`rounded border px-2.5 py-1.5 text-xs ${
+                  settings.resolverIpv6
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                    : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
+                }`}
+              >
+                IPv6: {settings.resolverIpv6 ? 'On' : 'Off'}
+              </button>
+              <button
+                type="submit"
+                className="inline-flex flex-1 items-center justify-center gap-1 rounded bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Apply
+              </button>
+            </div>
+          </div>
+
+          {(settings.defaultPolicy === 'upstream' || settings.emptySniAction === 'upstream') && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {settings.emptySniAction === 'upstream' && (
+                <div>
+                  <label className="block text-[11px] text-zinc-400">Empty SNI Target</label>
+                  <input
+                    type="text"
+                    value={settings.emptySniTarget ?? ''}
+                    onChange={(e) => setSettings({ ...settings, emptySniTarget: e.target.value })}
+                    placeholder="127.0.0.1:9"
+                    className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                  />
+                </div>
+              )}
+              {settings.defaultPolicy === 'upstream' && (
+                <div>
+                  <label className="block text-[11px] text-zinc-400">Default Target</label>
+                  <input
+                    type="text"
+                    value={settings.defaultTarget ?? ''}
+                    onChange={(e) => setSettings({ ...settings, defaultTarget: e.target.value })}
+                    placeholder="127.0.0.1:8443"
+                    className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </form>
+      )}
+
+      {/* Add / Edit SNI Route */}
+      <form
+        onSubmit={handleSubmitRoute}
+        className="space-y-3 rounded border border-[#2b2b2b] bg-[#181818] p-4"
+      >
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold text-white">
+            {editingId ? 'Edit SNI Rule' : 'Add SNI Rule'}
+          </span>
+          {editingId && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" /> Cancel
+            </button>
+          )}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-12">
+          <div className="sm:col-span-3">
+            <label className="block text-[11px] text-zinc-400">Pattern (Regex or .domain)</label>
+            <input
+              type="text"
+              value={pattern}
+              onChange={(e) => setPattern(e.target.value)}
+              placeholder=".tranny.eu.cc or \.onion$"
+              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block text-[11px] text-zinc-400">Name</label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="NPM IPv6"
+              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-white"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block text-[11px] text-zinc-400">Mode</label>
+            <select
+              value={mode}
+              onChange={(e) => setMode(e.target.value)}
+              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+            >
+              <option value="direct">direct (or dynamic SNI)</option>
+              <option value="socks5">socks5 (Tor / I2P)</option>
+              <option value="kestrel">kestrel (Admin / DoH)</option>
+              <option value="drop">drop</option>
+            </select>
+          </div>
+          <div className="sm:col-span-3">
+            <label className="block text-[11px] text-zinc-400">
+              Target (empty = dynamic by SNI)
+            </label>
+            <input
+              type="text"
+              disabled={mode === 'kestrel' || mode === 'drop'}
+              value={target}
+              onChange={(e) => setTarget(e.target.value)}
+              placeholder="[2a12:...]:443 or 127.0.0.1:9050"
+              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white disabled:opacity-40"
+            />
+          </div>
+          <div className="sm:col-span-1">
+            <label className="block text-[11px] text-zinc-400">Priority</label>
+            <input
+              type="number"
+              value={priority}
+              onChange={(e) => setPriority(Number(e.target.value))}
+              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+            />
+          </div>
+          <div className="flex items-end sm:col-span-1">
+            <button
+              type="submit"
+              disabled={!pattern.trim()}
+              className="inline-flex w-full items-center justify-center gap-1 rounded bg-white px-2.5 py-1.5 text-xs font-semibold text-black hover:bg-zinc-200 disabled:opacity-40"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {editingId ? 'Save' : 'Add'}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid gap-3 border-t border-[#2b2b2b] pt-3 sm:grid-cols-4">
+          <div>
+            <label className="block text-[11px] text-zinc-400">Protocols</label>
+            <div className="mt-1 flex gap-1.5">
+              {(['http', 'tls', 'quic'] as const).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => toggleProtocol(p)}
+                  className={`rounded border px-2 py-1 font-mono text-[11px] uppercase ${
+                    protocols.includes(p)
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/20 text-white'
+                      : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-500'
+                  }`}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <label className="block text-[11px] text-zinc-400">PROXY Protocol</label>
+            <select
+              value={proxyProtocol}
+              onChange={(e) => setProxyProtocol(e.target.value)}
+              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 font-mono text-xs text-white"
+            >
+              <option value="none">None</option>
+              <option value="v1">v1 (text)</option>
+              <option value="v2">v2 (binary)</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] text-zinc-400">Outbound Bind IP (optional)</label>
+            <select
+              value={outboundBind}
+              onChange={(e) => setOutboundBind(e.target.value)}
+              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 font-mono text-xs text-white"
+            >
+              <option value="">auto (OS default)</option>
+              {interfaceIps.map((opt) => (
+                <option key={opt.ip} value={opt.ip}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex items-end justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setEnabled((v) => !v)}
+              className={`rounded border px-2.5 py-1 text-xs ${
+                enabled
+                  ? 'border-emerald-600/60 bg-emerald-950/30 text-emerald-300'
+                  : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
+              }`}
+            >
+              {enabled ? 'Enabled' : 'Disabled'}
+            </button>
+            <div className="flex items-center gap-1 text-[11px] text-zinc-400">
+              <span>Idle(s):</span>
+              <input
+                type="number"
+                value={idleTimeoutSecs}
+                onChange={(e) => setIdleTimeoutSecs(Number(e.target.value))}
+                className="w-16 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-1.5 py-1 font-mono text-xs text-white"
+              />
+            </div>
+          </div>
+        </div>
+      </form>
+
+      {/* Rules Table */}
+      <section className="overflow-hidden rounded border border-[#2b2b2b] bg-[#181818]">
+        <table className="w-full text-left font-mono text-xs">
+          <thead className="border-b border-[#2b2b2b] bg-[#141414] text-[11px] text-zinc-400">
+            <tr>
+              <th className="px-3 py-2">Prio</th>
+              <th className="px-3 py-2">Name</th>
+              <th className="px-3 py-2">Pattern</th>
+              <th className="px-3 py-2">Protocols</th>
+              <th className="px-3 py-2">Mode</th>
+              <th className="px-3 py-2">Target</th>
+              <th className="px-3 py-2 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#252526]">
+            {routes.length === 0 ? (
+              <tr>
+                <td colSpan={7} className="px-3 py-6 text-center text-zinc-500">
+                  No SNI rules yet. Requests follow Default Policy ({settings?.defaultPolicy ?? 'drop'}).
+                </td>
+              </tr>
+            ) : (
+              routes.map((r) => (
+                <tr key={r.id} className={!r.enabled ? 'opacity-50' : 'hover:bg-[#1f1f1f]'}>
+                  <td className="px-3 py-2 text-zinc-400">{r.priority}</td>
+                  <td className="px-3 py-2 text-white">{r.name}</td>
+                  <td className="px-3 py-2 text-[var(--accent)]">{r.pattern}</td>
+                  <td className="px-3 py-2 text-zinc-400">{r.protocols.join(', ')}</td>
+                  <td className="px-3 py-2 text-zinc-300">{r.mode}</td>
+                  <td className="px-3 py-2 text-zinc-300">
+                    {r.mode === 'kestrel'
+                      ? 'kestrel'
+                      : r.mode === 'drop'
+                        ? 'drop'
+                        : r.target || '<dynamic SNI>'}
+                  </td>
+                  <td className="px-3 py-2 text-right">
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleEditRoute(r)}
+                        className="rounded p-1 text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteRoute(r)}
+                        className="rounded p-1 text-zinc-400 hover:bg-[#2a2d2e] hover:text-red-300"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </section>
+
+      {/* Recent Traffic Events */}
+      {status && status.recentEvents.length > 0 && (
+        <section className="rounded border border-[#2b2b2b] bg-[#181818] p-4">
+          <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-white">
+            <Activity className="h-3.5 w-3.5 text-[var(--accent)]" />
+            Recent SNI Connections ({status.recentEvents.length})
+          </div>
+          <div className="max-h-56 space-y-1 overflow-y-auto font-mono text-[11px]">
+            {status.recentEvents.slice(0, 30).map((ev, idx) => (
+              <div
+                key={`${ev.timestampUtc}-${idx}`}
+                className="flex flex-wrap items-center justify-between gap-2 rounded bg-[#141414] px-2.5 py-1 text-zinc-300"
+              >
+                <span>
+                  <span className="text-[var(--accent)]">{ev.protocol.toUpperCase()}</span>{' '}
+                  {ev.hasEch && (
+                    <span className="mr-1 rounded border border-sky-700/60 bg-sky-950/40 px-1 py-0.2 text-[10px] text-sky-300">
+                      ECH
+                    </span>
+                  )}
+                  {ev.client} → <span className="text-white">{ev.serverName ?? '<empty>'}</span> →{' '}
+                  {ev.target}
+                </span>
+                <span className="text-zinc-500">
+                  [{ev.rule}] {ev.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

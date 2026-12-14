@@ -1,0 +1,36 @@
+[package]
+name = "mendako-ingress"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "mendako_ingress"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+socket2 = { version = "0.5", features = ["all"] }
+regex = "1"
+arc-swap = "1"
+dashmap = "6"
+hickory-resolver = { version = "0.26", features = ["tokio", "tls-ring"] }
+hkdf = "0.12"
+sha2 = "0.10"
+aes = "0.8"
+aes-gcm = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+bytes = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2"
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"
+opt-level = 3
+debug = 1
+strip = false

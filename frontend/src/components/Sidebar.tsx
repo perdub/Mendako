@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
+  ArrowLeftRight,
   ChevronDown,
   ChevronRight,
   Code2,
@@ -15,6 +16,7 @@ import {
   ScrollText,
   Server,
   Settings,
+  Shield,
   ShieldCheck,
 } from 'lucide-react';
 
@@ -36,6 +38,7 @@ export function Sidebar({
   onLogout,
 }: SidebarProps) {
   const [dnsGroupOpen, setDnsGroupOpen] = useState(true);
+  const [ingressGroupOpen, setIngressGroupOpen] = useState(true);
 
   const linkClass = ({ isActive }: { isActive: boolean }) =>
     `flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
@@ -141,6 +144,47 @@ export function Sidebar({
                 >
                   <ListFilter className="h-4 w-4 shrink-0" />
                   {sidebarOpen && <span>Domain Lists</span>}
+                </NavLink>
+              </div>
+            )}
+          </div>
+
+          <div className="pt-2">
+            {sidebarOpen ? (
+              <button
+                type="button"
+                onClick={() => setIngressGroupOpen((v) => !v)}
+                className="flex w-full items-center justify-between px-2.5 py-1.5 text-xs font-medium text-zinc-500 hover:text-zinc-300"
+              >
+                <span>Ingress</span>
+                {ingressGroupOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                )}
+              </button>
+            ) : (
+              <div className="my-2 border-t border-[#2b2b2b]" />
+            )}
+
+            {(ingressGroupOpen || !sidebarOpen) && (
+              <div className="mt-0.5 space-y-1">
+                <NavLink
+                  to="/sniproxy"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
+                >
+                  <Shield className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>SNI Proxy</span>}
+                </NavLink>
+
+                <NavLink
+                  to="/tunnels"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
+                >
+                  <ArrowLeftRight className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>Tunnels</span>}
                 </NavLink>
               </div>
             )}
