@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useLayoutEffect } from 'react';
 import {
   Handle,
   Position,
@@ -76,8 +76,12 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
       !node.isEnter,
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     updateNodeInternals(id);
+    const frameId = window.requestAnimationFrame(() => {
+      updateNodeInternals(id);
+    });
+    return () => window.cancelAnimationFrame(frameId);
   }, [id, orientation, ports.length, updateNodeInternals]);
 
   return (
@@ -104,12 +108,13 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
 
       {!node.isEnter && (
         <Handle
+          key={`${orientation}-target`}
           type="target"
           position={isVertical ? Position.Top : Position.Left}
-          className={`!border !border-[#181818] transition-all ${
+          className={`!border-2 !border-[#181818] transition-colors hover:!scale-125 ${
             isConnectionCandidate
-              ? '!h-3.5 !w-3.5 !bg-[var(--accent)]'
-              : '!h-3 !w-3 !bg-white'
+              ? '!h-5 !w-5 !bg-[var(--accent)] !ring-2 !ring-[var(--accent)]/40'
+              : '!h-4 !w-4 !bg-white hover:!border-[var(--accent)]'
           }`}
         />
       )}
@@ -162,12 +167,13 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
                   </span>
                 )}
                 <Handle
+                  key={`${orientation}-${port.id}`}
                   type="source"
                   id={port.id}
                   position={Position.Bottom}
                   isConnectableEnd={false}
                   style={{ position: 'relative', left: 'auto', bottom: 'auto', transform: 'none' }}
-                  className={`!h-2.5 !w-2.5 !border !border-[#181818] ${port.isAddPort ? '!bg-zinc-400' : '!bg-white'}`}
+                  className={`!h-3.5 !w-3.5 !border-2 !border-[#181818] transition-transform hover:!scale-125 hover:!border-[var(--accent)] ${port.isAddPort ? '!bg-zinc-400' : '!bg-white'}`}
                 />
               </div>
             ))}
@@ -189,11 +195,12 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
                   <span className="mr-1.5 truncate">{port.label}</span>
                 )}
                 <Handle
+                  key={`${orientation}-${port.id}`}
                   type="source"
                   id={port.id}
                   position={Position.Right}
                   isConnectableEnd={false}
-                  className={`!h-2.5 !w-2.5 !border !border-[#181818] ${port.isAddPort ? '!bg-zinc-400' : '!bg-white'}`}
+                  className={`!h-3.5 !w-3.5 !border-2 !border-[#181818] transition-transform hover:!scale-125 hover:!border-[var(--accent)] ${port.isAddPort ? '!bg-zinc-400' : '!bg-white'}`}
                 />
               </div>
             ))}

@@ -24,11 +24,10 @@ namespace Mendako.Controllers
 
                 public override async ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
                 {
-                    var question = dnsContext.Request.Questions.FirstOrDefault();
-                    if (question is not null && question.Name.ToString().EndsWith(BlockedSuffix, StringComparison.OrdinalIgnoreCase))
+                    if (dnsContext.NormalizedDomain.EndsWith(BlockedSuffix.TrimEnd('.'), StringComparison.OrdinalIgnoreCase))
                     {
-                        var response = dnsContext.CreateResponse(ReturnCode.NxDomain);
-                        dnsContext.Response = response;
+                        dnsContext.Verdict = new FilterVerdict { IsBlocked = true };
+                        dnsContext.Response = dnsContext.CreateResponse(ReturnCode.NxDomain);
                         return;
                     }
 

@@ -5,12 +5,14 @@ import {
   Controls,
   MarkerType,
   Panel,
+  Position,
   ReactFlow,
   ReactFlowProvider,
   SelectionMode,
   useEdgesState,
   useNodesState,
   useReactFlow,
+  useUpdateNodeInternals,
   type Connection,
   type Edge,
   type FinalConnectionState,
@@ -164,7 +166,10 @@ interface PipelineCanvasProps {
 }
 
 function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasProps) {
-  const { screenToFlowPosition, fitView } = useReactFlow();
+  const { screenToFlowPosition, fitView, getViewport, setViewport, setCenter } = useReactFlow();
+  const updateNodeInternals = useUpdateNodeInternals();
+  const canvasWrapperRef = useRef<HTMLDivElement>(null);
+  const pinchSaveTimerRef = useRef<number | null>(null);
   const [initialViewport] = useState(() => loadPipelineViewport());
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<Node>([]);
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<Edge>([]);
@@ -292,6 +297,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
 
       const nextNodes: Node[] = sourceGraph.nodes.map((node, index) => {
         const cloned = clonePipelineNode(node);
+        const orientation = savedOrientations[cloned.id] ?? 'horizontal';
         const pos =
           cloned.graphObject.x === 0 && cloned.graphObject.y === 0 && index > 0
             ? { x: 80 + index * 320, y: 140 }
@@ -303,10 +309,12 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           id: cloned.id,
           type: 'pipelineNode',
           position: pos,
+          targetPosition: orientation === 'vertical' ? Position.Top : Position.Left,
+          sourcePosition: orientation === 'vertical' ? Position.Bottom : Position.Right,
           deletable: !cloned.isEnter,
           data: {
             node: cloned,
-            orientation: savedOrientations[cloned.id] ?? 'horizontal',
+            orientation,
             ...(typeof rawMissing === 'string' && rawMissing.trim()
               ? { missingScriptFullName: rawMissing.trim() }
               : {}),
@@ -514,13 +522,18 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           n.id === nodeId
             ? {
                 ...n,
+                targetPosition: orientation === 'vertical' ? Position.Top : Position.Left,
+                sourcePosition: orientation === 'vertical' ? Position.Bottom : Position.Right,
                 data: { ...n.data, orientation },
               }
             : n,
         ),
       );
+      window.requestAnimationFrame(() => {
+        updateNodeInternals(nodeId);
+      });
     },
-    [setRfNodes],
+    [setRfNodes, updateNodeInternals],
   );
 
   const handleUpdatePipelineNode = useCallback(
@@ -799,7 +812,221 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
     [catalog, createEdgeObject, setRfEdges, setRfNodes],
   );
 
+  const nodeLayoutSignature = useMemo(
+    () => rfNodes.map((n) => `${n.id}:${String(n.data?.orientation ?? 'h')}`).join('|'),
+    [rfNodes],
+  );
+  const nodeIdsRef = useRef<string[]>([]);
+  nodeIdsRef.current = rfNodes.map((n) => n.id);
+
   useEffect(() => {
+    const el = canvasWrapperRef.current;
+    if (!el || !nodeLayoutSignature) return;
+
+    const redrawAll = () => {
+      const ids = nodeIdsRef.current;
+      if (ids.length === 0) return;
+      window.requestAnimationFrame(() => {
+        updateNodeInternals(ids);
+      });
+    };
+
+    redrawAll();
+
+    const onVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        redrawAll();
+      }
+    };
+
+    let prevWidth = el.clientWidth;
+    let prevHeight = el.clientHeight;
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver((entries) => {
+            const rect = entries[0]?.contentRect;
+            if (!rect || rect.width === 0 || rect.height === 0) {
+              prevWidth = rect?.width ?? 0;
+              prevHeight = rect?.height ?? 0;
+              return;
+            }
+            if (Math.abs(rect.width - prevWidth) > 1 || Math.abs(rect.height - prevHeight) > 1) {
+              prevWidth = rect.width;
+              prevHeight = rect.height;
+              redrawAll();
+            }
+          })
+        : null;
+
+    resizeObserver?.observe(el);
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    window.addEventListener('focus', redrawAll);
+
+    return () => {
+      resizeObserver?.disconnect();
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      window.removeEventListener('focus', redrawAll);
+    };
+  }, [nodeLayoutSignature, updateNodeInternals]);
+
+  useEffect(() => {
+    const el = canvasWrapperRef.current;
+    if (!el) return;
+
+    const onWheelCapture = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+
+      const vp = getViewport();
+      const rect = el.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+
+      const clampedDelta = Math.max(-45, Math.min(45, e.deltaY));
+      const factor = Math.exp(-clampedDelta * 0.024);
+      const nextZoom = Math.min(3, Math.max(0.15, vp.zoom * factor));
+
+      if (Math.abs(nextZoom - vp.zoom) < 0.0001) return;
+
+      const fx = (px - vp.x) / vp.zoom;
+      const fy = (py - vp.y) / vp.zoom;
+      const nextViewport = {
+        x: px - fx * nextZoom,
+        y: py - fy * nextZoom,
+        zoom: nextZoom,
+      };
+
+      void setViewport(nextViewport);
+
+      if (pinchSaveTimerRef.current !== null) {
+        window.clearTimeout(pinchSaveTimerRef.current);
+      }
+      pinchSaveTimerRef.current = window.setTimeout(() => {
+        savePipelineViewport(nextViewport);
+      }, 150);
+    };
+
+    el.addEventListener('wheel', onWheelCapture, { passive: false, capture: true });
+    return () => {
+      el.removeEventListener('wheel', onWheelCapture, { capture: true });
+      if (pinchSaveTimerRef.current !== null) {
+        window.clearTimeout(pinchSaveTimerRef.current);
+      }
+    };
+  }, [getViewport, setViewport]);
+
+  const navigateAndFocusNode = useCallback(
+    (targetNode: Node) => {
+      selectOnlyNode(targetNode.id);
+
+      const el = canvasWrapperRef.current;
+      const vp = getViewport();
+      const nodeW = targetNode.measured?.width ?? 200;
+      const nodeH = targetNode.measured?.height ?? 80;
+      const cx = targetNode.position.x + nodeW / 2;
+      const cy = targetNode.position.y + nodeH / 2;
+
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const screenX = cx * vp.zoom + vp.x;
+      const screenY = cy * vp.zoom + vp.y;
+      const pad = 80;
+
+      if (
+        screenX < pad ||
+        screenY < pad ||
+        screenX > rect.width - pad ||
+        screenY > rect.height - pad
+      ) {
+        void setCenter(cx, cy, { zoom: vp.zoom, duration: 160 });
+      }
+    },
+    [getViewport, selectOnlyNode, setCenter],
+  );
+
+  useEffect(() => {
+    const getNodeCenter = (n: Node) => ({
+      x: n.position.x + (n.measured?.width ?? 200) / 2,
+      y: n.position.y + (n.measured?.height ?? 80) / 2,
+    });
+
+    const buildTraversalOrder = (): Node[] => {
+      if (rfNodes.length === 0) return [];
+      const byId = new Map(rfNodes.map((n) => [n.id, n]));
+      const enter = rfNodes.find((n) => isEnterPipelineNode(n.data?.node as PipelineNode));
+      const visited = new Set<string>();
+      const order: Node[] = [];
+
+      const visit = (node: Node) => {
+        if (visited.has(node.id)) return;
+        visited.add(node.id);
+        order.push(node);
+
+        const pNode = node.data?.node as PipelineNode | undefined;
+        const outgoing = rfEdges.filter((e) => e.source === node.id);
+        const linkPriority = new Map<string, number>();
+        pNode?.links.forEach((l, idx) => linkPriority.set(l.key, idx));
+
+        outgoing.sort((a, b) => {
+          const ah = (a.sourceHandle ?? 'Next').split(':')[0];
+          const bh = (b.sourceHandle ?? 'Next').split(':')[0];
+          const pa = linkPriority.get(ah) ?? 999;
+          const pb = linkPriority.get(bh) ?? 999;
+          if (pa !== pb) return pa - pb;
+          return (a.sourceHandle ?? '').localeCompare(b.sourceHandle ?? '');
+        });
+
+        for (const edge of outgoing) {
+          const target = byId.get(edge.target);
+          if (target) visit(target);
+        }
+      };
+
+      if (enter) visit(enter);
+
+      const remaining = rfNodes
+        .filter((n) => !visited.has(n.id))
+        .sort((a, b) => (a.position.y - b.position.y) || (a.position.x - b.position.x));
+      for (const n of remaining) visit(n);
+
+      return order;
+    };
+
+    const pickSpatialNeighbor = (current: Node, direction: 'ArrowRight' | 'ArrowLeft' | 'ArrowUp' | 'ArrowDown'): Node | null => {
+      const cur = getNodeCenter(current);
+      let best: Node | null = null;
+      let bestScore = Number.POSITIVE_INFINITY;
+
+      for (const candidate of rfNodes) {
+        if (candidate.id === current.id) continue;
+        const c = getNodeCenter(candidate);
+        const dx = c.x - cur.x;
+        const dy = c.y - cur.y;
+
+        const valid =
+          (direction === 'ArrowRight' && dx > 12) ||
+          (direction === 'ArrowLeft' && dx < -12) ||
+          (direction === 'ArrowDown' && dy > 12) ||
+          (direction === 'ArrowUp' && dy < -12);
+        if (!valid) continue;
+
+        const primaryDist =
+          direction === 'ArrowRight' || direction === 'ArrowLeft' ? Math.abs(dx) : Math.abs(dy);
+        const orthoDist =
+          direction === 'ArrowRight' || direction === 'ArrowLeft' ? Math.abs(dy) : Math.abs(dx);
+        const score = primaryDist + orthoDist * 1.8;
+        if (score < bestScore) {
+          bestScore = score;
+          best = candidate;
+        }
+      }
+
+      return best;
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setMenu(null);
@@ -822,12 +1049,107 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
           e.preventDefault();
           void handlePasteNodes();
         }
+        return;
+      }
+
+      if (menu) return;
+
+      if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (rfNodes.length === 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+
+        const order = buildTraversalOrder();
+        const curId = selectedRfNodes[0]?.id;
+        const curIdx = curId ? order.findIndex((n) => n.id === curId) : -1;
+        const nextIdx =
+          curIdx < 0
+            ? (e.shiftKey ? order.length - 1 : 0)
+            : (curIdx + (e.shiftKey ? -1 : 1) + order.length) % order.length;
+        const nextNode = order[nextIdx];
+        if (nextNode) navigateAndFocusNode(nextNode);
+        return;
+      }
+
+      if (
+        (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        if (rfNodes.length === 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+
+        const current =
+          selectedRfNodes[0] ??
+          rfNodes.find((n) => isEnterPipelineNode(n.data?.node as PipelineNode)) ??
+          rfNodes[0];
+
+        if (!current) return;
+        if (selectedRfNodes.length === 0) {
+          navigateAndFocusNode(current);
+          return;
+        }
+
+        const byId = new Map(rfNodes.map((n) => [n.id, n]));
+        const curOrientation = (current.data?.orientation as NodeOrientation | undefined) ?? 'horizontal';
+        const isVertical = curOrientation === 'vertical';
+
+        const outgoingNodes = rfEdges
+          .filter((ed) => ed.source === current.id)
+          .map((ed) => byId.get(ed.target))
+          .filter((n): n is Node => Boolean(n));
+        const incomingNodes = rfEdges
+          .filter((ed) => ed.target === current.id)
+          .map((ed) => byId.get(ed.source))
+          .filter((n): n is Node => Boolean(n));
+
+        let nextTarget: Node | null = null;
+
+        if ((e.key === 'ArrowRight' && !isVertical) || (e.key === 'ArrowDown' && isVertical)) {
+          nextTarget = outgoingNodes[0] ?? pickSpatialNeighbor(current, e.key);
+        } else if ((e.key === 'ArrowLeft' && !isVertical) || (e.key === 'ArrowUp' && isVertical)) {
+          nextTarget = incomingNodes[0] ?? pickSpatialNeighbor(current, e.key);
+        } else {
+          // Up/Down in horizontal mode (or Left/Right in vertical mode): jump across sibling branches first, else spatial
+          const parentEdge = rfEdges.find((ed) => ed.target === current.id);
+          if (parentEdge) {
+            const siblings = rfEdges
+              .filter((ed) => ed.source === parentEdge.source)
+              .map((ed) => byId.get(ed.target))
+              .filter((n): n is Node => Boolean(n))
+              .sort((a, b) => (isVertical ? a.position.x - b.position.x : a.position.y - b.position.y));
+            const sibIdx = siblings.findIndex((s) => s.id === current.id);
+            if (sibIdx >= 0 && siblings.length > 1) {
+              const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
+              const cand = siblings[(sibIdx + step + siblings.length) % siblings.length];
+              if (cand && cand.id !== current.id) {
+                nextTarget = cand;
+              }
+            }
+          }
+          nextTarget ??= pickSpatialNeighbor(current, e.key);
+        }
+
+        if (nextTarget) {
+          navigateAndFocusNode(nextTarget);
+        }
       }
     };
 
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleCopySelection, handlePasteNodes, selectedRfNodes.length]);
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
+  }, [
+    handleCopySelection,
+    handlePasteNodes,
+    menu,
+    navigateAndFocusNode,
+    rfEdges,
+    rfNodes,
+    selectedRfNodes,
+  ]);
 
   const handleConnect = useCallback(
     (connection: Connection) => {
@@ -1350,12 +1672,14 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
 
   return (
     <div className="flex min-h-0 flex-1 bg-[#1e1e1e]">
-      <div className="relative min-w-0 flex-1">
+      <div ref={canvasWrapperRef} className="relative min-w-0 flex-1">
         <ReactFlow
           nodes={rfNodes}
           edges={rfEdges}
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
+          minZoom={0.15}
+          maxZoom={3}
           deleteKeyCode={['Backspace', 'Delete']}
           panOnDrag={true}
           selectionKeyCode="Shift"
