@@ -71,7 +71,8 @@ builder.WebHost.ConfigureKestrel((_, serverOptions) =>
 {
     void ConfigureTls(Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions listenOptions)
     {
-        listenOptions.Protocols = (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+        listenOptions.Protocols = !useEdgeIngress
+            && (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
             && QuicListener.IsSupported
             ? HttpProtocols.Http1AndHttp2AndHttp3
             : HttpProtocols.Http1AndHttp2;

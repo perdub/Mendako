@@ -367,8 +367,8 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                 onChange={(e) => setSettings({ ...settings, emptySniAction: e.target.value })}
                 className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
               >
+                <option value="kestrel">kestrel (recommended default)</option>
                 <option value="drop">drop (blackhole)</option>
-                <option value="kestrel">kestrel</option>
                 <option value="upstream">upstream</option>
               </select>
             </div>
@@ -379,8 +379,8 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                 onChange={(e) => setSettings({ ...settings, defaultPolicy: e.target.value })}
                 className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
               >
-                <option value="drop">drop (recommended)</option>
-                <option value="kestrel">kestrel (Admin/DoH)</option>
+                <option value="kestrel">kestrel (recommended default — Admin/DoH)</option>
+                <option value="drop">drop</option>
                 <option value="upstream">upstream</option>
                 <option value="dynamic_sni">dynamic_sni ($sni:443 — open proxy risk)</option>
               </select>
@@ -879,7 +879,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
             {routes.length === 0 ? (
               <tr>
                 <td colSpan={7} className="px-3 py-6 text-center text-zinc-500">
-                  No SNI rules yet. Requests follow Default Policy ({settings?.defaultPolicy ?? 'drop'}).
+                  No SNI rules yet. Requests follow Default Policy ({settings?.defaultPolicy ?? 'kestrel'}).
                 </td>
               </tr>
             ) : (

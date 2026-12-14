@@ -283,14 +283,20 @@ async fn handle_new_quic_datagram(
             });
             return;
         }
-        RouteDecision::Kestrel => (
-            table.config.listeners.kestrel_https.clone(),
-            None,
-            "kestrel".to_string(),
-            Duration::from_secs(180),
-            false,
-            false,
-        ),
+        RouteDecision::Kestrel => {
+            // Kestrel behind ingress serves HTTP/1.1+HTTP/2 on TCP; drop QUIC UDP so browser uses TCP :443 cleanly
+            telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+            telemetry.record_event(TrafficEvent {
+                protocol: "quic",
+                client: client_addr.to_string(),
+                server_name,
+                has_ech,
+                target: "kestrel-tcp-fallback".to_string(),
+                rule: "kestrel".to_string(),
+                status: "dropped",
+            });
+            return;
+        }
         RouteDecision::Upstream {
             mode: RouteTargetMode::Socks5,
             rule_name,

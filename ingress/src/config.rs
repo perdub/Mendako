@@ -48,8 +48,8 @@ pub enum ProxyProtocolMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EmptySniAction {
-    #[default]
     Drop,
+    #[default]
     Kestrel,
     Upstream,
 }
@@ -57,9 +57,9 @@ pub enum EmptySniAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DefaultRoutePolicy {
-    #[default]
     Drop,
     DynamicSni,
+    #[default]
     Kestrel,
     Upstream,
 }
@@ -289,9 +289,9 @@ impl Default for EdgeConfig {
             auth: AuthConfig::default(),
             default_dynamic_require_auth: true,
             sni_routes: Vec::new(),
-            empty_sni_action: EmptySniAction::Drop,
+            empty_sni_action: EmptySniAction::Kestrel,
             empty_sni_target: None,
-            default_policy: DefaultRoutePolicy::Drop,
+            default_policy: DefaultRoutePolicy::Kestrel,
             default_target: None,
             blocked_origin_ips: Vec::new(),
             raw_forwards: Vec::new(),
@@ -603,10 +603,16 @@ mod tests {
 
         assert_eq!(
             table.resolve(EdgeProtocol::Tls, None, false),
-            RouteDecision::Drop
+            RouteDecision::Kestrel
         );
         assert_eq!(
             table.resolve(EdgeProtocol::Http, Some("chatgpt.com"), true),
+            RouteDecision::Kestrel
+        );
+
+        let default_table = RouterTable::compile(EdgeConfig::default()).unwrap();
+        assert_eq!(
+            default_table.resolve(EdgeProtocol::Tls, Some("unknown.example"), false),
             RouteDecision::Kestrel
         );
     }

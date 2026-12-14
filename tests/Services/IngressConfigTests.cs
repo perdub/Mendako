@@ -30,7 +30,8 @@ namespace tests.Services
                 var repo = scope.ServiceProvider.GetRequiredService<IngressRepository>();
 
                 var defaults = await repo.GetSettingsAsync();
-                Assert.Equal("drop", defaults.DefaultPolicy);
+                Assert.Equal("kestrel", defaults.DefaultPolicy);
+                Assert.Equal("kestrel", defaults.EmptySniAction);
 
                 await repo.UpdateSettingsAsync(new UpdateIngressSettingsRequest(
                     Enabled: true,
