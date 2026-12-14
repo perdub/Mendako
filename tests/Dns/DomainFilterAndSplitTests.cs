@@ -183,6 +183,25 @@ namespace tests.Dns
                 var exceptionCtx = CreateContext("subadd.add.example.com");
                 await filter.Process(exceptionCtx);
                 Assert.Null(exceptionCtx.Response);
+
+                // Test unified RawContent parsing with comments/tags, @include, URL, rules & !exceptions
+                var unified = await repo.CreateAsync(new UpsertDomainListRequest(
+                    Name: "Unified Config",
+                    RawContent: """
+                        # [Video & Social]
+                        youtube.com # video streaming
+                        *.tiktok.com
+
+                        # [Nested List]
+                        @Base Ads
+
+                        # [Allowed Exceptions]
+                        !studio.youtube.com
+                        """));
+                Assert.Contains("youtube.com", unified.RawContent, StringComparison.Ordinal);
+                Assert.True(store.IsMatch("Unified Config", "www.youtube.com"));
+                Assert.False(store.IsMatch("Unified Config", "studio.youtube.com"));
+                Assert.True(store.IsMatch("Unified Config", "ads.doubleclick.test"));
             }
             finally
             {

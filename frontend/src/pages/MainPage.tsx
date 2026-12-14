@@ -1,5 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { ServiceStatus, StatusAddress, StatusInterface } from '../api/client';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import * as echarts from 'echarts/core';
+import { LineChart } from 'echarts/charts';
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
+import { CanvasRenderer } from 'echarts/renderers';
+import type { EChartsCoreOption } from 'echarts/core';
+import {
+  api,
+  type MetricsOverviewDto,
+  type ServiceStatus,
+  type StatusAddress,
+  type StatusInterface,
+} from '../api/client';
+
+echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
 
 interface MainPageProps {
   status: ServiceStatus | null;
@@ -27,6 +40,13 @@ function formatTimestamp(iso: string): string {
   return new Date(parsed).toLocaleString();
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes.toFixed(0)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
 function formatScopeLabel(scope: StatusAddress['scope']): string {
   switch (scope) {
     case 'public':
@@ -51,6 +71,52 @@ function scopeTextClass(scope: StatusAddress['scope']): string {
     default:
       return 'text-neutral-400';
   }
+}
+
+function EChartCard({
+  title,
+  subtitle,
+  option,
+}: {
+  title: string;
+  subtitle: string;
+  option: EChartsCoreOption;
+}) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<echarts.ECharts | null>(null);
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+
+    const instance = echarts.init(el);
+    chartRef.current = instance;
+
+    const observer = new ResizeObserver(() => {
+      instance.resize();
+    });
+    observer.observe(el);
+
+    return () => {
+      observer.disconnect();
+      instance.dispose();
+      chartRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    chartRef.current?.setOption(option, { notMerge: false, lazyUpdate: true });
+  }, [option]);
+
+  return (
+    <div className="border border-neutral-800 bg-[#181818] p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 pb-2">
+        <div className="text-xs font-medium text-neutral-100">{title}</div>
+        <div className="font-mono text-[11px] text-neutral-400">{subtitle}</div>
+      </div>
+      <div ref={hostRef} className="h-44 w-full" />
+    </div>
+  );
 }
 
 function PrimaryInterfaceRow({ iface }: { iface: StatusInterface }) {
@@ -97,14 +163,69 @@ function PrimaryInterfaceRow({ iface }: { iface: StatusInterface }) {
   );
 }
 
+function buildBaseOption(labels: string[]): Partial<EChartsCoreOption> {
+  return {
+    animationDurationUpdate: 250,
+    backgroundColor: 'transparent',
+    grid: { top: 28, right: 12, bottom: 22, left: 44 },
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: '#141414',
+      borderColor: '#333',
+      textStyle: { color: '#e5e5e5', fontSize: 11 },
+    },
+    legend: {
+      top: 0,
+      right: 4,
+      textStyle: { color: '#a3a3a3', fontSize: 10 },
+      itemWidth: 10,
+      itemHeight: 6,
+    },
+    xAxis: {
+      type: 'category',
+      boundaryGap: false,
+      data: labels,
+      axisLine: { lineStyle: { color: '#333' } },
+      axisLabel: { color: '#737373', fontSize: 10 },
+    },
+    yAxis: {
+      type: 'value',
+      splitLine: { lineStyle: { color: '#262626' } },
+      axisLabel: { color: '#737373', fontSize: 10 },
+    },
+  };
+}
+
 export function MainPage({ status, clockOffsetMs }: MainPageProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [metrics, setMetrics] = useState<MetricsOverviewDto | null>(null);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
     return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const data = await api.getMetrics();
+        if (!cancelled) {
+          setMetrics(data);
+        }
+      } catch {
+        // Ignore transient poll failure
+      }
+    };
+
+    void poll();
+    const timer = window.setInterval(() => void poll(), 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, []);
 
   const liveUptimeSeconds = useMemo(() => {
@@ -125,13 +246,117 @@ export function MainPage({ status, clockOffsetMs }: MainPageProps) {
 
   const shortCommit = status?.commit ? status.commit.slice(0, 7) : 'local';
 
+  const chartOptions = useMemo(() => {
+    const history = metrics?.history ?? [];
+    const labels = history.map((p) => {
+      const d = new Date(p.timestampUtc);
+      return d.toLocaleTimeString([], { hour12: false, minute: '2-digit', second: '2-digit' });
+    });
+
+    const dnsOption: EChartsCoreOption = {
+      ...buildBaseOption(labels),
+      series: [
+        {
+          name: 'Total req/s',
+          type: 'line',
+          smooth: true,
+          showSymbol: false,
+          data: history.map((p) => p.dnsQps),
+          lineStyle: { width: 2, color: '#38bdf8' },
+          areaStyle: { color: 'rgba(56, 189, 248, 0.14)' },
+        },
+        {
+          name: 'Blocked req/s',
+          type: 'line',
+          smooth: true,
+          showSymbol: false,
+          data: history.map((p) => p.dnsBlockedQps),
+          lineStyle: { width: 2, color: '#f43f5e' },
+          areaStyle: { color: 'rgba(244, 63, 94, 0.12)' },
+        },
+      ],
+    };
+
+    const trafficOption: EChartsCoreOption = {
+      ...buildBaseOption(labels),
+      series: [
+        {
+          name: 'RX KB/s',
+          type: 'line',
+          smooth: true,
+          showSymbol: false,
+          data: history.map((p) => Number((p.ingressRxBytesPerSec / 1024).toFixed(2))),
+          lineStyle: { width: 2, color: '#34d399' },
+          areaStyle: { color: 'rgba(52, 211, 153, 0.15)' },
+        },
+        {
+          name: 'TX KB/s',
+          type: 'line',
+          smooth: true,
+          showSymbol: false,
+          data: history.map((p) => Number((p.ingressTxBytesPerSec / 1024).toFixed(2))),
+          lineStyle: { width: 2, color: '#60a5fa' },
+          areaStyle: { color: 'rgba(96, 165, 250, 0.12)' },
+        },
+      ],
+    };
+
+    const cpuBase = buildBaseOption(labels);
+    const cpuOption: EChartsCoreOption = {
+      ...cpuBase,
+      yAxis: {
+        ...(cpuBase.yAxis as Record<string, unknown>),
+        min: 0,
+        max: 100,
+      },
+      series: [
+        {
+          name: 'CPU %',
+          type: 'line',
+          smooth: true,
+          showSymbol: false,
+          data: history.map((p) => p.cpuPercent),
+          lineStyle: { width: 2, color: '#fbbf24' },
+          areaStyle: { color: 'rgba(251, 191, 36, 0.14)' },
+        },
+      ],
+    };
+
+    const memoryOption: EChartsCoreOption = {
+      ...buildBaseOption(labels),
+      series: [
+        {
+          name: 'Working Set MB',
+          type: 'line',
+          smooth: true,
+          showSymbol: false,
+          data: history.map((p) => p.memoryWorkingSetMb),
+          lineStyle: { width: 2, color: '#a78bfa' },
+          areaStyle: { color: 'rgba(167, 139, 250, 0.15)' },
+        },
+        {
+          name: 'Managed Heap MB',
+          type: 'line',
+          smooth: true,
+          showSymbol: false,
+          data: history.map((p) => p.memoryManagedMb),
+          lineStyle: { width: 2, color: '#a1a1aa' },
+        },
+      ],
+    };
+
+    return { dnsOption, trafficOption, cpuOption, memoryOption };
+  }, [metrics]);
+
+  const current = metrics?.current;
+
   return (
     <main className="min-h-0 flex-1 overflow-y-auto bg-[#1e1e1e]">
       <div className="mx-auto max-w-5xl space-y-6 px-6 py-6">
         <div className="border-b border-neutral-800 pb-4">
           <h1 className="text-lg font-semibold text-neutral-100">Overview</h1>
           <p className="mt-1 text-xs text-neutral-400">
-            Service uptime, build version, and primary network interfaces.
+            Live telemetry, service uptime, build version, and primary network interfaces.
           </p>
         </div>
 
@@ -149,7 +374,7 @@ export function MainPage({ status, clockOffsetMs }: MainPageProps) {
                 </p>
               </div>
 
-              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4">
                 <div className="border border-neutral-800 bg-[#181818] px-4 py-3">
                   <div className="text-[11px] text-neutral-500">Uptime</div>
                   <div className="mt-1 font-mono text-base font-medium text-neutral-100">
@@ -171,6 +396,64 @@ export function MainPage({ status, clockOffsetMs }: MainPageProps) {
                     </span>
                   </div>
                 </div>
+
+                <div className="border border-neutral-800 bg-[#181818] px-4 py-3">
+                  <div className="text-[11px] text-neutral-500">DNS Queries (Total / Blocked)</div>
+                  <div className="mt-1 font-mono text-base font-medium text-neutral-100">
+                    {(current?.dnsTotalQueries ?? 0).toLocaleString()} /{' '}
+                    <span className="text-rose-400">
+                      {(current?.dnsBlockedQueries ?? 0).toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="border border-neutral-800 bg-[#181818] px-4 py-3">
+                  <div className="text-[11px] text-neutral-500">Ingress Traffic (RX / TX)</div>
+                  <div className="mt-1 font-mono text-base font-medium text-neutral-100">
+                    {formatBytes(current?.ingressTotalBytesRx ?? 0)} /{' '}
+                    {formatBytes(current?.ingressTotalBytesTx ?? 0)}
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section className="border border-neutral-800 bg-[#1b1b1b] p-5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-neutral-800 pb-3">
+                <div>
+                  <h2 className="text-sm font-medium text-neutral-100">Live Telemetry</h2>
+                  <p className="mt-0.5 text-xs text-neutral-400">
+                    Last 3 minutes sampled every 2 seconds ({metrics?.processorCount ?? 1} CPU core(s)).
+                  </p>
+                </div>
+                {current && (
+                  <div className="font-mono text-[11px] text-neutral-400">
+                    Active TCP: {current.ingressActiveTcp} · QUIC/UDP: {current.ingressActiveUdp} · Drops:{' '}
+                    {current.ingressDrops}
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <EChartCard
+                  title="DNS Requests"
+                  subtitle={`${current?.dnsQps ?? 0} req/s (${current?.dnsBlockedQps ?? 0} blocked/s)`}
+                  option={chartOptions.dnsOption}
+                />
+                <EChartCard
+                  title="Ingress Traffic (RX / TX)"
+                  subtitle={`RX ${((current?.ingressRxBytesPerSec ?? 0) / 1024).toFixed(1)} KB/s · TX ${((current?.ingressTxBytesPerSec ?? 0) / 1024).toFixed(1)} KB/s`}
+                  option={chartOptions.trafficOption}
+                />
+                <EChartCard
+                  title="Process CPU Usage"
+                  subtitle={`${current?.cpuPercent ?? 0}%`}
+                  option={chartOptions.cpuOption}
+                />
+                <EChartCard
+                  title="Process Memory Usage"
+                  subtitle={`${current?.memoryWorkingSetMb ?? 0} MB RSS · ${current?.memoryManagedMb ?? 0} MB GC`}
+                  option={chartOptions.memoryOption}
+                />
               </div>
             </section>
 

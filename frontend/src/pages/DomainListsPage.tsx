@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Hash,
   Link2,
   ListFilter,
   Plus,
@@ -9,6 +10,7 @@ import {
   Save,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import { api, type DomainListDto } from '../api/client';
 
@@ -16,11 +18,77 @@ interface DomainListsPageProps {
   onListsChanged?: () => Promise<void> | void;
 }
 
-function splitLines(raw: string): string[] {
-  return raw
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+interface ContentTag {
+  id: string;
+  label: string;
+  lineIndex: number;
+  lineNumber: number;
+  charOffset: number;
+  lineLength: number;
+}
+
+interface ContentSummary {
+  urls: number;
+  rules: number;
+  excludes: number;
+  includes: number;
+  tags: ContentTag[];
+}
+
+function analyzeUnifiedContent(raw: string): ContentSummary {
+  const lines = raw.split(/\r?\n/);
+  let urls = 0;
+  let rules = 0;
+  let excludes = 0;
+  let includes = 0;
+  const tags: ContentTag[] = [];
+  let offset = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+
+    if (trimmed.length > 0) {
+      if (trimmed.startsWith('#') || trimmed.startsWith('//')) {
+        let label = trimmed.replace(/^#+\s*/, '').replace(/^\/\/+\s*/, '').trim();
+        if (label.startsWith('[') && label.endsWith(']') && label.length > 2) {
+          label = label.slice(1, -1).trim();
+        }
+        if (label.toLowerCase().startsWith('@tag:')) {
+          label = label.slice(5).trim();
+        }
+        if (label.length > 0 && !/^[-=_*]{3,}$/.test(label)) {
+          tags.push({
+            id: `tag-${i}-${offset}`,
+            label,
+            lineIndex: i,
+            lineNumber: i + 1,
+            charOffset: offset,
+            lineLength: rawLine.length,
+          });
+        }
+      } else if (!trimmed.startsWith(';') && !trimmed.startsWith('[')) {
+        const lower = trimmed.toLowerCase();
+        if (
+          lower.startsWith('http://') ||
+          lower.startsWith('https://') ||
+          lower.startsWith('file://')
+        ) {
+          urls++;
+        } else if (trimmed.startsWith('@')) {
+          includes++;
+        } else if (trimmed.startsWith('!') || trimmed.startsWith('@@')) {
+          excludes++;
+        } else {
+          rules++;
+        }
+      }
+    }
+
+    offset += rawLine.length + 1;
+  }
+
+  return { urls, rules, excludes, includes, tags };
 }
 
 export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
@@ -35,30 +103,34 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
   const [newName, setNewName] = useState('');
   const [newDescription, setNewDescription] = useState('');
 
-  // Edit form
+  // Edit form (synced only when switching selectedId)
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [enabled, setEnabled] = useState(true);
   const [matchSubdomains, setMatchSubdomains] = useState(true);
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
   const [refreshIntervalHours, setRefreshIntervalHours] = useState(4);
-  const [urlsText, setUrlsText] = useState('');
-  const [domainsText, setDomainsText] = useState('');
-  const [excludeText, setExcludeText] = useState('');
-  const [referencedListIds, setReferencedListIds] = useState<string[]>([]);
+  const [rawContent, setRawContent] = useState('');
+
+  // Right-side section tag search
+  const [tagSearch, setTagSearch] = useState('');
+  const [activeTagId, setActiveTagId] = useState<string | null>(null);
+  const editorRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Domain tester
   const [testDomainInput, setTestDomainInput] = useState('');
   const [testResult, setTestResult] = useState<{ domain: string; matched: boolean } | null>(null);
 
-  const loadLists = useCallback(async () => {
+  const loadLists = useCallback(async (forceSelectId?: string | null) => {
     setLoading(true);
     try {
       const data = await api.getDomainLists();
       setLists(data);
-      setSelectedId((prev) =>
-        prev && data.some((l) => l.id === prev) ? prev : (data[0]?.id ?? null),
-      );
+      if (forceSelectId !== undefined) {
+        setSelectedId(forceSelectId);
+      } else {
+        setSelectedId((prev) => (prev && data.some((l) => l.id === prev) ? prev : null));
+      }
     } catch (err) {
       setStatus({
         ok: false,
@@ -70,7 +142,7 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
   }, []);
 
   useEffect(() => {
-    void loadLists();
+    void loadLists(null);
   }, [loadLists]);
 
   const selectedList = useMemo(
@@ -78,24 +150,45 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
     [lists, selectedId],
   );
 
-  useEffect(() => {
-    if (!selectedList) return;
-    setName(selectedList.name);
-    setDescription(selectedList.description);
-    setEnabled(selectedList.enabled);
-    setMatchSubdomains(selectedList.matchSubdomains);
-    setAutoRefreshEnabled(selectedList.autoRefreshEnabled);
-    setRefreshIntervalHours(selectedList.refreshIntervalHours);
-    setUrlsText(selectedList.urls.join('\n'));
-    setDomainsText(selectedList.domains.join('\n'));
-    setExcludeText(selectedList.excludeDomains.join('\n'));
-    setReferencedListIds(selectedList.referencedListIds);
+  const syncFormFromList = useCallback((list: DomainListDto) => {
+    setName(list.name);
+    setDescription(list.description);
+    setEnabled(list.enabled);
+    setMatchSubdomains(list.matchSubdomains);
+    setAutoRefreshEnabled(list.autoRefreshEnabled);
+    setRefreshIntervalHours(list.refreshIntervalHours);
+    setRawContent(list.rawContent ?? '');
     setTestResult(null);
-  }, [selectedList]);
+    setActiveTagId(null);
+  }, []);
+
+  useEffect(() => {
+    if (selectedList) {
+      syncFormFromList(selectedList);
+    }
+  }, [selectedList?.id, syncFormFromList, selectedList]);
+
+  const summary = useMemo(() => analyzeUnifiedContent(rawContent), [rawContent]);
+
+  const filteredTags = useMemo(() => {
+    const q = tagSearch.trim().toLowerCase();
+    if (!q) return summary.tags;
+    return summary.tags.filter((t) => t.label.toLowerCase().includes(q));
+  }, [summary.tags, tagSearch]);
+
+  const otherLists = useMemo(
+    () => lists.filter((l) => l.id !== selectedId),
+    [lists, selectedId],
+  );
+
+  const handleSelectList = (id: string) => {
+    setStatus(null);
+    setSelectedId((prev) => (prev === id ? null : id));
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) return;
+    if (!newName.trim() || saving) return;
     setStatus(null);
     setSaving(true);
     try {
@@ -106,15 +199,12 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
         matchSubdomains: true,
         refreshIntervalHours: 4,
         autoRefreshEnabled: true,
-        urls: [],
-        domains: [],
-        excludeDomains: [],
-        referencedListIds: [],
+        rawContent: '# [Rules]\n',
       });
       setNewName('');
       setNewDescription('');
-      await loadLists();
-      setSelectedId(created.id);
+      await loadLists(created.id);
+      syncFormFromList(created);
       await onListsChanged?.();
       setStatus({ ok: true, text: `Created virtual list '${created.name}'.` });
     } catch (err) {
@@ -129,7 +219,7 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedList || !name.trim()) return;
+    if (!selectedList || !name.trim() || saving) return;
     setStatus(null);
     setSaving(true);
     try {
@@ -140,17 +230,14 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
         matchSubdomains,
         refreshIntervalHours: Math.min(24, Math.max(1, refreshIntervalHours || 4)),
         autoRefreshEnabled,
-        urls: splitLines(urlsText),
-        domains: splitLines(domainsText),
-        excludeDomains: splitLines(excludeText),
-        referencedListIds,
+        rawContent,
       });
-      await loadLists();
-      setSelectedId(updated.id);
+      await loadLists(updated.id);
+      syncFormFromList(updated);
       await onListsChanged?.();
       setStatus({
         ok: true,
-        text: `Saved '${updated.name}' (${updated.compiledDomainCount} rules compiled).`,
+        text: `Saved '${updated.name}' (${updated.compiledDomainCount.toLocaleString()} rules compiled).`,
       });
     } catch (err) {
       setStatus({
@@ -167,10 +254,11 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
     if (!window.confirm(`Delete virtual list '${selectedList.name}'?`)) return;
     setStatus(null);
     try {
+      const deletedName = selectedList.name;
       await api.deleteDomainList(selectedList.id);
-      await loadLists();
+      await loadLists(null);
       await onListsChanged?.();
-      setStatus({ ok: true, text: `Deleted list '${selectedList.name}'.` });
+      setStatus({ ok: true, text: `Deleted list '${deletedName}'.` });
     } catch (err) {
       setStatus({
         ok: false,
@@ -185,13 +273,14 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
     setStatus(null);
     try {
       const refreshed = await api.refreshDomainList(selectedList.id);
-      await loadLists();
+      await loadLists(selectedList.id);
+      syncFormFromList(refreshed);
       await onListsChanged?.();
       setStatus({
         ok: !refreshed.lastError,
         text: refreshed.lastError
           ? `Refreshed with errors: ${refreshed.lastError}`
-          : `Refreshed '${refreshed.name}': ${refreshed.compiledDomainCount} rules compiled.`,
+          : `Refreshed '${refreshed.name}': ${refreshed.compiledDomainCount.toLocaleString()} rules compiled.`,
       });
     } catch (err) {
       setStatus({
@@ -235,21 +324,41 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
     }
   };
 
-  const toggleReferencedList = (otherId: string) => {
-    setReferencedListIds((prev) =>
-      prev.includes(otherId) ? prev.filter((id) => id !== otherId) : [...prev, otherId],
-    );
+  const insertLineSnippet = (snippet: string) => {
+    const el = editorRef.current;
+    if (!el) {
+      setRawContent((prev) => (prev && !prev.endsWith('\n') ? `${prev}\n${snippet}` : `${prev}${snippet}`));
+      return;
+    }
+
+    const start = el.selectionStart ?? rawContent.length;
+    const prefix = start > 0 && rawContent[start - 1] !== '\n' ? '\n' : '';
+    const suffix = start < rawContent.length && rawContent[start] !== '\n' ? '\n' : '';
+    const next = `${rawContent.slice(0, start)}${prefix}${snippet}${suffix}${rawContent.slice(start)}`;
+    setRawContent(next);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + prefix.length + snippet.length;
+      el.setSelectionRange(pos, pos);
+    });
   };
 
-  const otherLists = useMemo(
-    () => lists.filter((l) => l.id !== selectedId),
-    [lists, selectedId],
-  );
+  const jumpToTag = (tag: ContentTag) => {
+    setActiveTagId(tag.id);
+    const el = editorRef.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(tag.charOffset, tag.charOffset + tag.lineLength);
+
+    const lineHeight = 18;
+    const targetTop = Math.max(0, tag.lineIndex * lineHeight - el.clientHeight * 0.25);
+    el.scrollTo({ top: targetTop, behavior: 'smooth' });
+  };
 
   return (
     <div className="flex flex-1 overflow-hidden bg-[#1e1e1e]">
       {/* Left sidebar: Domain Lists */}
-      <aside className="flex w-80 shrink-0 flex-col border-r border-[#2b2b2b] bg-[#181818]">
+      <aside className="flex w-72 shrink-0 flex-col border-r border-[#2b2b2b] bg-[#181818]">
         <div className="flex items-center justify-between border-b border-[#2b2b2b] px-4 py-3">
           <div className="flex items-center gap-2 text-xs font-semibold text-white">
             <ListFilter className="h-4 w-4 text-[var(--accent)]" />
@@ -284,7 +393,7 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
             type="text"
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
-            placeholder="List name (e.g. Ads & Trackers)"
+            placeholder="New list name (e.g. Ads & Trackers)"
             className="w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-[var(--accent)] focus:outline-none"
           />
           <input
@@ -300,14 +409,14 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
             className="flex w-full items-center justify-center gap-1.5 rounded bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-40"
           >
             <Plus className="h-3.5 w-3.5" />
-            Create List
+            Create New List
           </button>
         </form>
 
         <div className="flex-1 space-y-1 overflow-y-auto p-2">
           {lists.length === 0 ? (
             <div className="p-3 text-xs text-zinc-500">
-              No virtual lists yet. Create a list, add URLs, domains, exceptions, or combine other lists, then pick it in a Pipeline <span className="font-mono text-zinc-300">Domain List Match</span> node.
+              No virtual lists yet. Create one above, then combine URLs, domains, <span className="font-mono text-zinc-300">@OtherList</span>, and <span className="font-mono text-zinc-300">!exceptions</span> in one editor.
             </div>
           ) : (
             lists.map((list) => {
@@ -316,7 +425,7 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
                 <button
                   key={list.id}
                   type="button"
-                  onClick={() => setSelectedId(list.id)}
+                  onClick={() => handleSelectList(list.id)}
                   className={`w-full rounded border p-2.5 text-left transition ${
                     active
                       ? 'border-[var(--accent)] bg-[#252526]'
@@ -361,11 +470,11 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
         </div>
       </aside>
 
-      {/* Main editor */}
-      <div className="flex-1 overflow-y-auto p-6">
+      {/* Main unified editor */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {status && (
           <div
-            className={`mb-4 rounded border px-3 py-2 text-xs ${
+            className={`mx-6 mt-4 rounded border px-3 py-2 text-xs ${
               status.ok
                 ? 'border-emerald-700/60 bg-emerald-950/30 text-emerald-200'
                 : 'border-red-700/60 bg-red-950/40 text-red-200'
@@ -376,11 +485,28 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
         )}
 
         {!selectedList ? (
-          <div className="rounded border border-[#2b2b2b] bg-[#181818] p-6 text-xs text-zinc-400">
-            Select or create a virtual Domain List on the left. Each list compiles external URLs, custom rules, nested list references, and exceptions into a single zero-allocation <span className="font-mono text-zinc-200">FlatDomainTrie</span>.
+          <div className="p-6">
+            <div className="rounded border border-[#2b2b2b] bg-[#181818] p-6 text-xs text-zinc-400">
+              <div className="text-sm font-semibold text-white">Virtual Domain Lists</div>
+              <p className="mt-2">
+                Select a list on the left or create a new one. Every list uses a single unified editor:
+              </p>
+              <pre className="mt-3 rounded border border-[#2b2b2b] bg-[#141414] p-3 font-mono text-[11px] text-zinc-300">
+{`# [External Lists]
+https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.mini.txt
+
+# [Custom Domains]
+*.doubleclick.net
+youtube.com # video traffic
+
+# [Include Lists & Exceptions]
+@Base Ads
+!studio.youtube.com`}
+              </pre>
+            </div>
           </div>
         ) : (
-          <form onSubmit={handleSave} className="space-y-5">
+          <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col space-y-4 overflow-y-auto p-6">
             {/* Header + actions */}
             <section className="rounded border border-[#2b2b2b] bg-[#181818] p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -447,6 +573,14 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
                     <Trash2 className="h-3.5 w-3.5" />
                     Delete
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedId(null)}
+                    title="Close editor"
+                    className="rounded border border-[#3c3c3c] bg-[#1e1e1e] p-1.5 text-zinc-400 hover:border-white hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               </div>
 
@@ -465,19 +599,12 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
                       : 'never'}
                   </span>
                 </span>
-                {selectedList.lastError && (
-                  <span className="text-amber-300">Error: {selectedList.lastError}</span>
-                )}
-              </div>
-
-              {/* Behavior options */}
-              <div className="mt-3 grid gap-3 border-t border-[#2b2b2b] pt-3 sm:grid-cols-3">
                 <button
                   type="button"
                   onClick={() => setMatchSubdomains((v) => !v)}
-                  className="flex items-center justify-between rounded border border-[#2b2b2b] bg-[#1e1e1e] px-3 py-2 text-left text-xs"
+                  className="rounded border border-[#2b2b2b] bg-[#1e1e1e] px-2 py-0.5 text-[11px]"
                 >
-                  <span className="text-zinc-200">Match Subdomains</span>
+                  Subdomains:{' '}
                   <span className={matchSubdomains ? 'text-[var(--accent)]' : 'text-zinc-500'}>
                     {matchSubdomains ? 'On' : 'Off'}
                   </span>
@@ -485,153 +612,185 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
                 <button
                   type="button"
                   onClick={() => setAutoRefreshEnabled((v) => !v)}
-                  className="flex items-center justify-between rounded border border-[#2b2b2b] bg-[#1e1e1e] px-3 py-2 text-left text-xs"
+                  className="rounded border border-[#2b2b2b] bg-[#1e1e1e] px-2 py-0.5 text-[11px]"
                 >
-                  <span className="text-zinc-200">Auto Refresh URLs</span>
+                  Auto-sync:{' '}
                   <span className={autoRefreshEnabled ? 'text-[var(--accent)]' : 'text-zinc-500'}>
-                    {autoRefreshEnabled ? 'On' : 'Off'}
+                    {autoRefreshEnabled ? `${refreshIntervalHours}h` : 'Off'}
                   </span>
                 </button>
-                <div className="flex items-center justify-between gap-2 rounded border border-[#2b2b2b] bg-[#1e1e1e] px-3 py-1.5 text-xs">
-                  <span className="text-zinc-200">Interval (h)</span>
+                {autoRefreshEnabled && (
                   <input
                     type="number"
                     min={1}
                     max={24}
                     value={refreshIntervalHours}
                     onChange={(e) => setRefreshIntervalHours(Number(e.target.value))}
-                    className="w-16 rounded border border-[#3c3c3c] bg-[#141414] px-2 py-0.5 text-right font-mono text-xs text-white"
+                    className="w-12 rounded border border-[#3c3c3c] bg-[#141414] px-1.5 py-0.5 text-right font-mono text-[11px] text-white"
+                    title="Refresh interval in hours"
                   />
-                </div>
+                )}
               </div>
             </section>
 
-            {/* Referenced virtual lists */}
-            <section className="rounded border border-[#2b2b2b] bg-[#181818] p-4">
-              <div className="text-xs font-semibold text-white">
-                Include Other Virtual Lists ({referencedListIds.length})
-              </div>
-              <div className="mt-0.5 text-[11px] text-zinc-400">
-                Compose reusable blocklists/allowlists by referencing other virtual lists here (cycles are blocked automatically).
-              </div>
-              {otherLists.length === 0 ? (
-                <div className="mt-2 text-xs text-zinc-500">
-                  Create another list to reference it here.
+            {/* Big Unified Textarea */}
+            <section className="flex min-h-[380px] flex-1 flex-col rounded border border-[#2b2b2b] bg-[#181818] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-white">Unified Rules Editor</span>
+                  <span className="font-mono text-[11px] text-zinc-400">
+                    {summary.urls} URL · {summary.rules} rules · {summary.excludes} !exc ·{' '}
+                    {summary.includes} @lists · {summary.tags.length} #tags
+                  </span>
                 </div>
-              ) : (
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {otherLists.map((other) => {
-                    const checked = referencedListIds.includes(other.id);
-                    return (
-                      <button
-                        key={other.id}
-                        type="button"
-                        onClick={() => toggleReferencedList(other.id)}
-                        className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs transition ${
-                          checked
-                            ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-white'
-                            : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400 hover:border-zinc-500 hover:text-zinc-200'
-                        }`}
-                      >
-                        <Link2 className="h-3 w-3" />
-                        <span>{other.name}</span>
-                        <span className="font-mono text-[10px] text-zinc-400">
-                          ({other.compiledDomainCount.toLocaleString()})
-                        </span>
-                      </button>
-                    );
-                  })}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => insertLineSnippet('# [Section Name]')}
+                    className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-0.5 font-mono text-[11px] text-zinc-300 hover:border-white"
+                  >
+                    + # Tag
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => insertLineSnippet('https://')}
+                    className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-0.5 font-mono text-[11px] text-sky-300 hover:border-sky-400"
+                  >
+                    + URL
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => insertLineSnippet('!allowed.example.com')}
+                    className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-0.5 font-mono text-[11px] text-emerald-300 hover:border-emerald-400"
+                  >
+                    + !Exception
+                  </button>
+                  {otherLists.slice(0, 5).map((other) => (
+                    <button
+                      key={other.id}
+                      type="button"
+                      onClick={() => insertLineSnippet(`@${other.name}`)}
+                      className="inline-flex items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-0.5 font-mono text-[11px] text-amber-200 hover:border-amber-400"
+                      title={`Insert @${other.name}`}
+                    >
+                      @{other.name}
+                    </button>
+                  ))}
                 </div>
-              )}
+              </div>
+
+              <div className="text-[11px] text-zinc-500">
+                Syntax: <span className="font-mono text-zinc-300"># [Tag]</span> section comment ·{' '}
+                <span className="font-mono text-sky-300">https://...</span> external list ·{' '}
+                <span className="font-mono text-amber-200">@ListName</span> include list ·{' '}
+                <span className="font-mono text-emerald-300">!domain</span> exception ·{' '}
+                <span className="font-mono text-zinc-200">domain / *.sub / ||rule^</span> direct rule
+              </div>
+
+              <textarea
+                ref={editorRef}
+                value={rawContent}
+                onChange={(e) => setRawContent(e.target.value)}
+                spellCheck={false}
+                placeholder={`# [Blocklists]\nhttps://example.com/list.txt\n\n# [Custom Domains]\n*.ads.example.com\n\n# [Exceptions]\n!allowed.ads.example.com`}
+                className="mt-2 min-h-[300px] flex-1 resize-y rounded border border-[#3c3c3c] bg-[#141414] p-3 font-mono text-xs leading-[18px] text-zinc-200 placeholder-zinc-600 focus:border-[var(--accent)] focus:outline-none"
+              />
             </section>
 
-            {/* URLs + Domains + Exceptions */}
-            <div className="grid gap-4 lg:grid-cols-3">
-              <section className="flex flex-col rounded border border-[#2b2b2b] bg-[#181818] p-4">
-                <label className="text-xs font-semibold text-white">
-                  External List URLs
-                </label>
-                <span className="mt-0.5 text-[11px] text-zinc-400">
-                  One HTTP(S) or file:// URL per line (hosts, plain domains, or AdGuard syntax).
-                </span>
-                <textarea
-                  rows={10}
-                  value={urlsText}
-                  onChange={(e) => setUrlsText(e.target.value)}
-                  placeholder={'https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.mini.txt'}
-                  className="mt-2 flex-1 rounded border border-[#3c3c3c] bg-[#141414] p-2.5 font-mono text-[11px] text-zinc-200 placeholder-zinc-600 focus:border-[var(--accent)] focus:outline-none"
+            {/* Domain matcher test bar */}
+            <section className="rounded border border-[#2b2b2b] bg-[#181818] p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Search className="h-4 w-4 text-zinc-400" />
+                <input
+                  type="text"
+                  value={testDomainInput}
+                  onChange={(e) => setTestDomainInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleTestDomain(e);
+                    }
+                  }}
+                  placeholder="Test compiled trie against a domain (e.g. sub.example.com)"
+                  className="min-w-64 flex-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white placeholder-zinc-500 focus:border-[var(--accent)] focus:outline-none"
                 />
-              </section>
-
-              <section className="flex flex-col rounded border border-[#2b2b2b] bg-[#181818] p-4">
-                <label className="text-xs font-semibold text-white">
-                  Custom Domains &amp; Rules
-                </label>
-                <span className="mt-0.5 text-[11px] text-zinc-400">
-                  One entry per line (`example.com`, `*.ads.com`, `||tracker.net^`, `@@||allow.net^`).
-                </span>
-                <textarea
-                  rows={10}
-                  value={domainsText}
-                  onChange={(e) => setDomainsText(e.target.value)}
-                  placeholder={'add.example.com\n*.telemetry.vendor.org'}
-                  className="mt-2 flex-1 rounded border border-[#3c3c3c] bg-[#141414] p-2.5 font-mono text-[11px] text-zinc-200 placeholder-zinc-600 focus:border-[var(--accent)] focus:outline-none"
-                />
-              </section>
-
-              <section className="flex flex-col rounded border border-[#2b2b2b] bg-[#181818] p-4">
-                <label className="text-xs font-semibold text-white">
-                  Exceptions (In-Tree Allow)
-                </label>
-                <span className="mt-0.5 text-[11px] text-zinc-400">
-                  Subdomains/domains excluded from matching inside the same trie (e.g. `subadd.add.example.com`).
-                </span>
-                <textarea
-                  rows={10}
-                  value={excludeText}
-                  onChange={(e) => setExcludeText(e.target.value)}
-                  placeholder={'subadd.add.example.com\n*.safe.example.com'}
-                  className="mt-2 flex-1 rounded border border-[#3c3c3c] bg-[#141414] p-2.5 font-mono text-[11px] text-emerald-200 placeholder-zinc-600 focus:border-[var(--accent)] focus:outline-none"
-                />
-              </section>
-            </div>
+                <button
+                  type="button"
+                  onClick={(e) => void handleTestDomain(e)}
+                  className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-3 py-1.5 text-xs font-medium text-white hover:border-white"
+                >
+                  Test Domain
+                </button>
+                {testResult && (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-mono text-xs ${
+                      testResult.matched
+                        ? 'bg-red-500/15 text-red-300'
+                        : 'bg-emerald-500/15 text-emerald-300'
+                    }`}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {testResult.domain}: {testResult.matched ? 'MATCHED' : 'NOT MATCHED'}
+                  </span>
+                )}
+              </div>
+            </section>
           </form>
         )}
-
-        {/* Domain matcher test bar */}
-        {selectedList && (
-          <section className="mt-5 rounded border border-[#2b2b2b] bg-[#181818] p-4">
-            <form onSubmit={handleTestDomain} className="flex flex-wrap items-center gap-2">
-              <Search className="h-4 w-4 text-zinc-400" />
-              <input
-                type="text"
-                value={testDomainInput}
-                onChange={(e) => setTestDomainInput(e.target.value)}
-                placeholder="Test compiled trie against a domain (e.g. subadd.add.example.com)"
-                className="min-w-64 flex-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white placeholder-zinc-500 focus:border-[var(--accent)] focus:outline-none"
-              />
-              <button
-                type="submit"
-                className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-3 py-1.5 text-xs font-medium text-white hover:border-white"
-              >
-                Test Domain
-              </button>
-              {testResult && (
-                <span
-                  className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-mono text-xs ${
-                    testResult.matched
-                      ? 'bg-red-500/15 text-red-300'
-                      : 'bg-emerald-500/15 text-emerald-300'
-                  }`}
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  {testResult.domain}: {testResult.matched ? 'MATCHED' : 'NOT MATCHED'}
-                </span>
-              )}
-            </form>
-          </section>
-        )}
       </div>
+
+      {/* Right section/tag jump navigation (like Settings) */}
+      {selectedList && (
+        <aside className="hidden w-64 shrink-0 flex-col border-l border-[#2a2a2a] bg-[#181818] p-4 lg:flex">
+          <div className="flex items-center gap-2 rounded border border-[#363636] bg-[#1e1e1e] px-2.5 py-1.5 focus-within:border-[var(--accent)]">
+            <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+            <input
+              type="text"
+              value={tagSearch}
+              onChange={(e) => setTagSearch(e.target.value)}
+              placeholder="Jump to # tag..."
+              className="w-full bg-transparent text-xs text-white placeholder-zinc-500 focus:outline-none"
+            />
+          </div>
+
+          <div className="mt-4 flex-1 overflow-y-auto">
+            <div className="flex items-center gap-1.5 px-2 text-[11px] font-medium text-zinc-500">
+              <Hash className="h-3 w-3" />
+              <span>Sections / Tags ({filteredTags.length})</span>
+            </div>
+
+            {filteredTags.length === 0 ? (
+              <div className="mt-2 px-2 text-[11px] text-zinc-500">
+                Add <span className="font-mono text-zinc-300"># [Section]</span> or{' '}
+                <span className="font-mono text-zinc-300"># comment</span> lines to jump directly to parts of this list.
+              </div>
+            ) : (
+              <div className="mt-2 space-y-0.5">
+                {filteredTags.map((tag) => {
+                  const active = activeTagId === tag.id;
+                  return (
+                    <button
+                      key={tag.id}
+                      type="button"
+                      onClick={() => jumpToTag(tag)}
+                      className={`flex w-full items-center justify-between gap-2 border-l-2 px-2.5 py-1.5 text-left text-xs transition ${
+                        active
+                          ? 'border-[var(--accent)] text-white'
+                          : 'border-transparent text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                      }`}
+                    >
+                      <span className="truncate">{tag.label}</span>
+                      <span className="shrink-0 font-mono text-[10px] text-zinc-500">
+                        L{tag.lineNumber}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </aside>
+      )}
     </div>
   );
 }

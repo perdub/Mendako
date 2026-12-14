@@ -62,6 +62,7 @@ export interface DomainListDto {
   lastRefreshedAtUtc?: string | null;
   lastError?: string | null;
   updatedAtUtc: string;
+  rawContent?: string;
 }
 
 export interface UpsertDomainListRequest {
@@ -71,10 +72,11 @@ export interface UpsertDomainListRequest {
   matchSubdomains: boolean;
   refreshIntervalHours: number;
   autoRefreshEnabled: boolean;
-  urls: string[];
-  domains: string[];
-  excludeDomains: string[];
-  referencedListIds: string[];
+  urls?: string[];
+  domains?: string[];
+  excludeDomains?: string[];
+  referencedListIds?: string[];
+  rawContent?: string | null;
 }
 
 export interface DomainListTestResult {
@@ -401,6 +403,30 @@ export interface ServiceStatus {
   uptimeSeconds: number;
   interfaces: StatusInterface[];
   utcTime: string;
+}
+
+export interface MetricsSampleDto {
+  timestampUtc: string;
+  cpuPercent: number;
+  memoryWorkingSetMb: number;
+  memoryManagedMb: number;
+  dnsQps: number;
+  dnsBlockedQps: number;
+  dnsTotalQueries: number;
+  dnsBlockedQueries: number;
+  ingressTxBytesPerSec: number;
+  ingressRxBytesPerSec: number;
+  ingressActiveTcp: number;
+  ingressActiveUdp: number;
+  ingressTotalBytesTx: number;
+  ingressTotalBytesRx: number;
+  ingressDrops: number;
+}
+
+export interface MetricsOverviewDto {
+  processorCount: number;
+  current: MetricsSampleDto;
+  history: MetricsSampleDto[];
 }
 
 export interface LogEntry {
@@ -844,4 +870,5 @@ export const api = {
       throw new Error(`HTTP ${response.status} on DELETE /api/ingress/tunnels/${tunnelId}`);
     }
   },
+  getMetrics: () => requestJson<MetricsOverviewDto>('/api/metrics'),
 };

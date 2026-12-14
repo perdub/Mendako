@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ChevronDown,
+  ChevronRight,
   Pencil,
   Plus,
   RefreshCw,
@@ -50,6 +52,52 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
   const [connectTimeoutSecs, setConnectTimeoutSecs] = useState(5);
   const [idleTimeoutSecs, setIdleTimeoutSecs] = useState(3600);
   const [requireAuth, setRequireAuth] = useState(false);
+  const [advancedAuthOpen, setAdvancedAuthOpen] = useState(false);
+
+  const applyRoutePreset = (preset: 'nginx' | 'tor' | 'kestrel' | 'dynamic') => {
+    setEditingId(null);
+    setEnabled(true);
+    setConnectTimeoutSecs(5);
+    setIdleTimeoutSecs(3600);
+    setOutboundBind('');
+    if (preset === 'nginx') {
+      setName('NGINX Backend');
+      setPattern('.example.com');
+      setProtocols(['http', 'tls', 'quic']);
+      setMode('direct');
+      setTarget('[2a12:bec4:1bb0:dfc::2]:443');
+      setProxyProtocol('v2');
+      setRequireAuth(false);
+      setPriority(10);
+    } else if (preset === 'tor') {
+      setName('Tor (.onion)');
+      setPattern('\\.onion$');
+      setProtocols(['http', 'tls']);
+      setMode('socks5');
+      setTarget('127.0.0.1:9050');
+      setProxyProtocol('none');
+      setRequireAuth(false);
+      setPriority(20);
+    } else if (preset === 'kestrel') {
+      setName('Mendako Admin / DoH');
+      setPattern('admin.example.com');
+      setProtocols(['http', 'tls']);
+      setMode('kestrel');
+      setTarget('');
+      setProxyProtocol('none');
+      setRequireAuth(false);
+      setPriority(5);
+    } else {
+      setName('Dynamic SNI (Auth)');
+      setPattern('.openai.com');
+      setProtocols(['tls', 'quic']);
+      setMode('direct');
+      setTarget('');
+      setProxyProtocol('none');
+      setRequireAuth(true);
+      setPriority(50);
+    }
+  };
 
   const generateHmacSecret = () => {
     if (!settings) return;
@@ -448,244 +496,274 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
             </div>
           )}
 
-          {/* Adaptive 3-Tier Auth, Subnets & Alt-Port */}
-          <div className="space-y-3 border-t border-[#2b2b2b] pt-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-300">
-                Adaptive 3-Tier Auth, Subnets &amp; Alt-Port (HTTPS RR)
+          {/* Adaptive 3-Tier Auth, Subnets & Alt-Port (Collapsed by default) */}
+          <div className="border-t border-[#2b2b2b] pt-3">
+            <button
+              type="button"
+              onClick={() => setAdvancedAuthOpen((v) => !v)}
+              className="flex w-full items-center justify-between rounded border border-[#2b2b2b] bg-[#141414] px-3 py-2 text-left text-xs text-zinc-300 hover:border-[#3c3c3c] hover:text-white"
+            >
+              <span className="flex items-center gap-2 font-medium">
+                {advancedAuthOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
+                )}
+                Advanced: 3-Tier Auth, IPv4/IPv6 Subnets &amp; Alt-Port (DNS HTTPS)
               </span>
               <span className="font-mono text-[10px] text-zinc-500">
-                {(settings.ipv6HmacPrefix || '2a12:bec4:1bb0:dfc::/64').split('/')[0].replace(/::$/, '')}:
-                {(settings.ipv6IidTopFixedValue || '67').padStart(2, '0')}HH:HHHH:HHHH:HH
-                {(settings.ipv6IidBottomFixedValue || '67').padStart(2, '0')} (
-                {Math.max(4, 64 - (settings.ipv6IidTopFixedBits ?? 8) - (settings.ipv6IidBottomFixedBits ?? 8))}
-                b hash)
+                {[
+                  settings.ipv4Subnet ? `v4:${settings.ipv4Subnet}` : null,
+                  settings.ipv6HmacPrefix ? `v6:${settings.ipv6HmacPrefix}` : null,
+                  settings.altTlsListen || settings.altQuicListen ? 'alt-port' : null,
+                  settings.ipv6HmacSecret ? 'HMAC' : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || 'not configured'}
               </span>
-            </div>
+            </button>
 
-            <div className="grid gap-3 sm:grid-cols-4">
-              <div>
-                <label className="block text-[11px] text-zinc-400">Alt-TLS Listen (Safari/FF port)</label>
-                <input
-                  type="text"
-                  value={settings.altTlsListen ?? ''}
-                  onChange={(e) => setSettings({ ...settings, altTlsListen: e.target.value })}
-                  placeholder="0.0.0.0:23443"
-                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-zinc-400">Alt-QUIC Listen (UDP)</label>
-                <input
-                  type="text"
-                  value={settings.altQuicListen ?? ''}
-                  onChange={(e) => setSettings({ ...settings, altQuicListen: e.target.value })}
-                  placeholder="0.0.0.0:23443"
-                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-zinc-400">IPv4 Subnet (CIDR for A / ipv4hint)</label>
-                <input
-                  type="text"
-                  value={settings.ipv4Subnet ?? ''}
-                  onChange={(e) => setSettings({ ...settings, ipv4Subnet: e.target.value })}
-                  placeholder="198.51.100.0/24 or x.x.x.x/32"
-                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-zinc-400">IPv4 CGNAT Mask (24..32)</label>
-                <input
-                  type="number"
-                  min={24}
-                  max={32}
-                  value={settings.ipv4CgnatPrefixLen ?? 32}
-                  onChange={(e) =>
-                    setSettings({ ...settings, ipv4CgnatPrefixLen: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
-                />
-              </div>
-            </div>
+            {advancedAuthOpen && (
+              <div className="mt-3 space-y-3 rounded border border-[#2b2b2b] bg-[#141414]/60 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+                  <span>
+                    Used only for routes with <span className="text-white">Auth Required</span> &amp; the DNS{' '}
+                    <span className="font-mono text-zinc-200">HTTPS / SNI Proxy Target</span> node.
+                  </span>
+                  <span className="font-mono text-[10px] text-zinc-500">
+                    {(settings.ipv6HmacPrefix || '2a12:bec4:1bb0:dfc::/64').split('/')[0].replace(/::$/, '')}:
+                    {(settings.ipv6IidTopFixedValue || '67').padStart(2, '0')}HH:HHHH:HHHH:HH
+                    {(settings.ipv6IidBottomFixedValue || '67').padStart(2, '0')} (
+                    {Math.max(4, 64 - (settings.ipv6IidTopFixedBits ?? 8) - (settings.ipv6IidBottomFixedBits ?? 8))}
+                    b hash)
+                  </span>
+                </div>
 
-            <div className="grid gap-3 sm:grid-cols-6">
-              <div className="sm:col-span-2">
-                <label className="block text-[11px] text-zinc-400">IPv6 Prefix (/64)</label>
-                <input
-                  type="text"
-                  value={settings.ipv6HmacPrefix ?? ''}
-                  onChange={(e) => setSettings({ ...settings, ipv6HmacPrefix: e.target.value })}
-                  placeholder="2a12:bec4:1bb0:dfc::/64"
-                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-zinc-400">Top Fixed Bits</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={56}
-                  value={settings.ipv6IidTopFixedBits ?? 8}
-                  onChange={(e) =>
-                    setSettings({ ...settings, ipv6IidTopFixedBits: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-zinc-400">Top Hex Value</label>
-                <input
-                  type="text"
-                  value={settings.ipv6IidTopFixedValue ?? '67'}
-                  onChange={(e) =>
-                    setSettings({ ...settings, ipv6IidTopFixedValue: e.target.value })
-                  }
-                  placeholder="67"
-                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-zinc-400">Bottom Fixed Bits</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={56}
-                  value={settings.ipv6IidBottomFixedBits ?? 8}
-                  onChange={(e) =>
-                    setSettings({ ...settings, ipv6IidBottomFixedBits: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-zinc-400">Bottom Hex Value</label>
-                <input
-                  type="text"
-                  value={settings.ipv6IidBottomFixedValue ?? '67'}
-                  onChange={(e) =>
-                    setSettings({ ...settings, ipv6IidBottomFixedValue: e.target.value })
-                  }
-                  placeholder="67"
-                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
-                />
-              </div>
-            </div>
+                <div className="grid gap-3 sm:grid-cols-4">
+                  <div>
+                    <label className="block text-[11px] text-zinc-400">Alt-TLS Listen (Safari/FF port)</label>
+                    <input
+                      type="text"
+                      value={settings.altTlsListen ?? ''}
+                      onChange={(e) => setSettings({ ...settings, altTlsListen: e.target.value })}
+                      placeholder="0.0.0.0:23443"
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400">Alt-QUIC Listen (UDP)</label>
+                    <input
+                      type="text"
+                      value={settings.altQuicListen ?? ''}
+                      onChange={(e) => setSettings({ ...settings, altQuicListen: e.target.value })}
+                      placeholder="0.0.0.0:23443"
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400">IPv4 Subnet (CIDR for A / ipv4hint)</label>
+                    <input
+                      type="text"
+                      value={settings.ipv4Subnet ?? ''}
+                      onChange={(e) => setSettings({ ...settings, ipv4Subnet: e.target.value })}
+                      placeholder="198.51.100.0/24 or x.x.x.x/32"
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400">IPv4 CGNAT Mask (24..32)</label>
+                    <input
+                      type="number"
+                      min={24}
+                      max={32}
+                      value={settings.ipv4CgnatPrefixLen ?? 32}
+                      onChange={(e) =>
+                        setSettings({ ...settings, ipv4CgnatPrefixLen: Number(e.target.value) })
+                      }
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                </div>
 
-            <div className="grid gap-3 sm:grid-cols-6">
-              <div className="sm:col-span-3">
-                <label className="block text-[11px] text-zinc-400">HMAC Secret (hex/string)</label>
-                <div className="mt-1 flex gap-1.5">
-                  <input
-                    type="password"
-                    value={settings.ipv6HmacSecret ?? ''}
-                    onChange={(e) =>
-                      setSettings({ ...settings, ipv6HmacSecret: e.target.value })
-                    }
-                    placeholder="Shared secret for IPv6 HMAC & IPv4 subnet hash"
-                    className="w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
-                  />
+                <div className="grid gap-3 sm:grid-cols-6">
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] text-zinc-400">IPv6 Prefix (/64)</label>
+                    <input
+                      type="text"
+                      value={settings.ipv6HmacPrefix ?? ''}
+                      onChange={(e) => setSettings({ ...settings, ipv6HmacPrefix: e.target.value })}
+                      placeholder="2a12:bec4:1bb0:dfc::/64"
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400">Top Fixed Bits</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={56}
+                      value={settings.ipv6IidTopFixedBits ?? 8}
+                      onChange={(e) =>
+                        setSettings({ ...settings, ipv6IidTopFixedBits: Number(e.target.value) })
+                      }
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400">Top Hex Value</label>
+                    <input
+                      type="text"
+                      value={settings.ipv6IidTopFixedValue ?? '67'}
+                      onChange={(e) =>
+                        setSettings({ ...settings, ipv6IidTopFixedValue: e.target.value })
+                      }
+                      placeholder="67"
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400">Bottom Fixed Bits</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={56}
+                      value={settings.ipv6IidBottomFixedBits ?? 8}
+                      onChange={(e) =>
+                        setSettings({ ...settings, ipv6IidBottomFixedBits: Number(e.target.value) })
+                      }
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400">Bottom Hex Value</label>
+                    <input
+                      type="text"
+                      value={settings.ipv6IidBottomFixedValue ?? '67'}
+                      onChange={(e) =>
+                        setSettings({ ...settings, ipv6IidBottomFixedValue: e.target.value })
+                      }
+                      placeholder="67"
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-6">
+                  <div className="sm:col-span-3">
+                    <label className="block text-[11px] text-zinc-400">HMAC Secret (hex/string)</label>
+                    <div className="mt-1 flex gap-1.5">
+                      <input
+                        type="password"
+                        value={settings.ipv6HmacSecret ?? ''}
+                        onChange={(e) =>
+                          setSettings({ ...settings, ipv6HmacSecret: e.target.value })
+                        }
+                        placeholder="Shared secret for IPv6 HMAC & IPv4 subnet hash"
+                        className="w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={generateHmacSecret}
+                        className="shrink-0 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1 text-xs text-zinc-200 hover:border-white"
+                      >
+                        Gen
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400">Bucket Window (s)</label>
+                    <input
+                      type="number"
+                      min={60}
+                      max={86400}
+                      value={settings.ipv6WindowSecs ?? 3600}
+                      onChange={(e) =>
+                        setSettings({ ...settings, ipv6WindowSecs: Number(e.target.value) })
+                      }
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400">Sliding TTL (s)</label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={86400}
+                      value={settings.slidingExtendSecs ?? 300}
+                      onChange={(e) =>
+                        setSettings({ ...settings, slidingExtendSecs: Number(e.target.value) })
+                      }
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400">Max Whitelist</label>
+                    <input
+                      type="number"
+                      min={64}
+                      max={1000000}
+                      value={settings.maxAllowedEntries ?? 65536}
+                      onChange={(e) =>
+                        setSettings({ ...settings, maxAllowedEntries: Number(e.target.value) })
+                      }
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={generateHmacSecret}
-                    className="shrink-0 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1 text-xs text-zinc-200 hover:border-white"
+                    onClick={() =>
+                      setSettings({
+                        ...settings,
+                        defaultDynamicRequireAuth: !(settings.defaultDynamicRequireAuth ?? true),
+                      })
+                    }
+                    className={`rounded border px-2.5 py-1 text-xs ${
+                      (settings.defaultDynamicRequireAuth ?? true)
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/20 text-white'
+                        : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
+                    }`}
                   >
-                    Gen
+                    Default Dynamic Require Auth:{' '}
+                    {(settings.defaultDynamicRequireAuth ?? true) ? 'On' : 'Off'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettings({
+                        ...settings,
+                        altPortGrantsAuth: !(settings.altPortGrantsAuth ?? false),
+                      })
+                    }
+                    className={`rounded border px-2.5 py-1 text-xs ${
+                      settings.altPortGrantsAuth
+                        ? 'border-amber-600/60 bg-amber-950/30 text-amber-200'
+                        : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
+                    }`}
+                  >
+                    Tier 3 Alt-Port Grants Auth: {settings.altPortGrantsAuth ? 'On' : 'Off'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettings({
+                        ...settings,
+                        ipv4HmacAuth: !(settings.ipv4HmacAuth ?? false),
+                      })
+                    }
+                    className={`rounded border px-2.5 py-1 text-xs ${
+                      settings.ipv4HmacAuth
+                        ? 'border-amber-600/60 bg-amber-950/30 text-amber-200'
+                        : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
+                    }`}
+                  >
+                    IPv4 Subnet HMAC Auth: {settings.ipv4HmacAuth ? 'On' : 'Off'}
                   </button>
                 </div>
               </div>
-              <div>
-                <label className="block text-[11px] text-zinc-400">Bucket Window (s)</label>
-                <input
-                  type="number"
-                  min={60}
-                  max={86400}
-                  value={settings.ipv6WindowSecs ?? 3600}
-                  onChange={(e) =>
-                    setSettings({ ...settings, ipv6WindowSecs: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-zinc-400">Sliding TTL (s)</label>
-                <input
-                  type="number"
-                  min={10}
-                  max={86400}
-                  value={settings.slidingExtendSecs ?? 300}
-                  onChange={(e) =>
-                    setSettings({ ...settings, slidingExtendSecs: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-zinc-400">Max Whitelist</label>
-                <input
-                  type="number"
-                  min={64}
-                  max={1000000}
-                  value={settings.maxAllowedEntries ?? 65536}
-                  onChange={(e) =>
-                    setSettings({ ...settings, maxAllowedEntries: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  setSettings({
-                    ...settings,
-                    defaultDynamicRequireAuth: !(settings.defaultDynamicRequireAuth ?? true),
-                  })
-                }
-                className={`rounded border px-2.5 py-1 text-xs ${
-                  (settings.defaultDynamicRequireAuth ?? true)
-                    ? 'border-[var(--accent)] bg-[var(--accent)]/20 text-white'
-                    : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
-                }`}
-              >
-                Default Dynamic Require Auth:{' '}
-                {(settings.defaultDynamicRequireAuth ?? true) ? 'On' : 'Off'}
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setSettings({
-                    ...settings,
-                    altPortGrantsAuth: !(settings.altPortGrantsAuth ?? false),
-                  })
-                }
-                className={`rounded border px-2.5 py-1 text-xs ${
-                  settings.altPortGrantsAuth
-                    ? 'border-amber-600/60 bg-amber-950/30 text-amber-200'
-                    : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
-                }`}
-              >
-                Tier 3 Alt-Port Grants Auth: {settings.altPortGrantsAuth ? 'On' : 'Off'}
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setSettings({
-                    ...settings,
-                    ipv4HmacAuth: !(settings.ipv4HmacAuth ?? false),
-                  })
-                }
-                className={`rounded border px-2.5 py-1 text-xs ${
-                  settings.ipv4HmacAuth
-                    ? 'border-amber-600/60 bg-amber-950/30 text-amber-200'
-                    : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
-                }`}
-              >
-                IPv4 Subnet HMAC Auth: {settings.ipv4HmacAuth ? 'On' : 'Off'}
-              </button>
-            </div>
+            )}
           </div>
         </form>
       )}
@@ -695,10 +773,42 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
         onSubmit={handleSubmitRoute}
         className="space-y-3 rounded border border-[#2b2b2b] bg-[#181818] p-4"
       >
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-white">
-            {editingId ? 'Edit SNI Rule' : 'Add SNI Rule'}
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-white">
+              {editingId ? 'Edit SNI Rule' : 'Add SNI Rule'}
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => applyRoutePreset('nginx')}
+                className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-0.5 text-[11px] text-zinc-300 hover:border-[var(--accent)] hover:text-white"
+              >
+                Preset: NGINX IPv6
+              </button>
+              <button
+                type="button"
+                onClick={() => applyRoutePreset('tor')}
+                className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-0.5 text-[11px] text-zinc-300 hover:border-[var(--accent)] hover:text-white"
+              >
+                Preset: Tor (.onion)
+              </button>
+              <button
+                type="button"
+                onClick={() => applyRoutePreset('kestrel')}
+                className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-0.5 text-[11px] text-zinc-300 hover:border-[var(--accent)] hover:text-white"
+              >
+                Preset: Admin / DoH
+              </button>
+              <button
+                type="button"
+                onClick={() => applyRoutePreset('dynamic')}
+                className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-0.5 text-[11px] text-zinc-300 hover:border-[var(--accent)] hover:text-white"
+              >
+                Preset: Dynamic SNI (Auth)
+              </button>
+            </div>
+          </div>
           {editingId && (
             <button
               type="button"

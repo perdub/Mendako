@@ -268,13 +268,12 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
   );
 
   const loadSources = useCallback(
-    async (selectId?: string) => {
+    async (selectId?: string | null) => {
       const list = await api.getScriptSources();
       setSources(list);
 
-      const targetId = selectId ?? (list[0]?.id || undefined);
-      if (targetId) {
-        const details = await api.getScriptSource(targetId);
+      if (selectId) {
+        const details = await api.getScriptSource(selectId);
         const nextCode = details.draftCode ?? '';
         setActiveSource(details);
         replaceActiveModelCode(getScriptModelPath(details.id), nextCode, false);
@@ -374,8 +373,20 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
     });
   };
 
+  const handleCloseSource = () => {
+    if (!activeSource) return;
+    const currentPath = getScriptModelPath(activeSource.id);
+    dirtyByPathRef.current.set(currentPath, draftDirtyRef.current);
+    setPublishResult(null);
+    setActiveSource(null);
+    replaceActiveModelCode(getScriptModelPath(null), '', false);
+  };
+
   const handleSelectSource = async (id: string) => {
-    if (activeSource?.id === id) return;
+    if (activeSource?.id === id) {
+      handleCloseSource();
+      return;
+    }
     setPublishResult(null);
     const currentPath = getScriptModelPath(activeSource?.id);
     dirtyByPathRef.current.set(currentPath, draftDirtyRef.current);
@@ -845,14 +856,24 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
                   {activeSource?.scriptName ?? 'ScratchScript.cs'}
                 </span>
                 {activeSource && (
-                  <button
-                    type="button"
-                    onClick={() => startRename(activeSource.id, activeSource.scriptName)}
-                    title="Rename script"
-                    className="ml-1.5 rounded p-0.5 text-zinc-500 hover:bg-[#2a2d2e] hover:text-white"
-                  >
-                    <Pencil className="h-3 w-3" />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => startRename(activeSource.id, activeSource.scriptName)}
+                      title="Rename script"
+                      className="ml-1.5 rounded p-0.5 text-zinc-500 hover:bg-[#2a2d2e] hover:text-white"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCloseSource}
+                      title="Close script"
+                      className="ml-1 rounded p-0.5 text-zinc-500 hover:bg-[#2a2d2e] hover:text-white"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </>
                 )}
                 {draftDirty && <span className="ml-1.5 text-amber-400">●</span>}
                 {errorCount > 0 && (

@@ -8,7 +8,6 @@ import {
   Database,
   Globe,
   Home,
-  Layers,
   ListFilter,
   LogOut,
   PanelLeftClose,
@@ -18,6 +17,7 @@ import {
   Settings,
   Shield,
   ShieldCheck,
+  Workflow,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -115,7 +115,7 @@ export function Sidebar({
                   onClick={onCloseMobileMenu}
                   className={linkClass}
                 >
-                  <Layers className="h-4 w-4 shrink-0" />
+                  <Workflow className="h-4 w-4 shrink-0" />
                   {sidebarOpen && <span>DNS Pipeline</span>}
                 </NavLink>
 

@@ -22,6 +22,8 @@ namespace Mendako.Models
 
         public string ReferencedListIdsJson { get; set; } = "[]";
 
+        public string RawContent { get; set; } = string.Empty;
+
         public int LastDomainCount { get; set; }
 
         public DateTime? LastRefreshedAtUtc { get; set; }

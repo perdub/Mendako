@@ -15,7 +15,8 @@ namespace Mendako.DTOs
         int CompiledDomainCount,
         DateTime? LastRefreshedAtUtc,
         string? LastError,
-        DateTime UpdatedAtUtc);
+        DateTime UpdatedAtUtc,
+        string RawContent = "");
 
     public sealed record UpsertDomainListRequest(
         string Name,
@@ -27,7 +28,8 @@ namespace Mendako.DTOs
         IReadOnlyList<string>? Urls = null,
         IReadOnlyList<string>? Domains = null,
         IReadOnlyList<string>? ExcludeDomains = null,
-        IReadOnlyList<Guid>? ReferencedListIds = null);
+        IReadOnlyList<Guid>? ReferencedListIds = null,
+        string? RawContent = null);
 
     public sealed record DomainListTestResultDto(
         string Domain,

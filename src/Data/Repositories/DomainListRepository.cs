@@ -44,15 +44,38 @@ namespace Mendako.Repositories
                 UpdatedAtUtc = DateTime.UtcNow,
             };
 
-            var urls = NormalizeLines(request.Urls);
-            var domains = NormalizeLines(request.Domains);
-            var excludes = NormalizeLines(request.ExcludeDomains);
-            var refIds = await ValidateReferencedListsAsync(entity.Id, request.ReferencedListIds, cancellationToken).ConfigureAwait(false);
+            List<string> urls;
+            List<string> domains;
+            List<string> excludes;
+            IReadOnlyList<Guid>? requestedRefIds;
+            string rawContent;
+
+            if (request.RawContent is not null)
+            {
+                (urls, domains, excludes, requestedRefIds) = await ParseUnifiedContentAsync(
+                    entity.Id,
+                    request.RawContent,
+                    request.ReferencedListIds,
+                    cancellationToken).ConfigureAwait(false);
+                rawContent = request.RawContent;
+            }
+            else
+            {
+                urls = NormalizeLines(request.Urls);
+                domains = NormalizeLines(request.Domains);
+                excludes = NormalizeLines(request.ExcludeDomains);
+                requestedRefIds = request.ReferencedListIds;
+                rawContent = await BuildUnifiedTextFromDbAsync(urls, domains, excludes, requestedRefIds, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            var refIds = await ValidateReferencedListsAsync(entity.Id, requestedRefIds, cancellationToken).ConfigureAwait(false);
 
             entity.UrlsJson = JsonSerializer.Serialize(urls, JsonOptions);
             entity.DomainsJson = JsonSerializer.Serialize(domains, JsonOptions);
             entity.ExcludeDomainsJson = JsonSerializer.Serialize(excludes, JsonOptions);
             entity.ReferencedListIdsJson = JsonSerializer.Serialize(refIds, JsonOptions);
+            entity.RawContent = rawContent;
 
             await context.DomainLists.AddAsync(entity, cancellationToken).ConfigureAwait(false);
             await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -84,12 +107,34 @@ namespace Mendako.Repositories
             }
 
             var oldUrls = DomainListStore.DeserializeStringList(entity.UrlsJson);
-            var newUrls = NormalizeLines(request.Urls);
-            var urlsChanged = !oldUrls.SequenceEqual(newUrls, StringComparer.OrdinalIgnoreCase);
 
-            var domains = NormalizeLines(request.Domains);
-            var excludes = NormalizeLines(request.ExcludeDomains);
-            var refIds = await ValidateReferencedListsAsync(id, request.ReferencedListIds, cancellationToken).ConfigureAwait(false);
+            List<string> newUrls;
+            List<string> domains;
+            List<string> excludes;
+            IReadOnlyList<Guid>? requestedRefIds;
+            string rawContent;
+
+            if (request.RawContent is not null)
+            {
+                (newUrls, domains, excludes, requestedRefIds) = await ParseUnifiedContentAsync(
+                    id,
+                    request.RawContent,
+                    request.ReferencedListIds,
+                    cancellationToken).ConfigureAwait(false);
+                rawContent = request.RawContent;
+            }
+            else
+            {
+                newUrls = NormalizeLines(request.Urls);
+                domains = NormalizeLines(request.Domains);
+                excludes = NormalizeLines(request.ExcludeDomains);
+                requestedRefIds = request.ReferencedListIds;
+                rawContent = await BuildUnifiedTextFromDbAsync(newUrls, domains, excludes, requestedRefIds, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            var urlsChanged = !oldUrls.SequenceEqual(newUrls, StringComparer.OrdinalIgnoreCase);
+            var refIds = await ValidateReferencedListsAsync(id, requestedRefIds, cancellationToken).ConfigureAwait(false);
 
             entity.Name = normalizedName;
             entity.Description = request.Description?.Trim() ?? string.Empty;
@@ -101,6 +146,7 @@ namespace Mendako.Repositories
             entity.DomainsJson = JsonSerializer.Serialize(domains, JsonOptions);
             entity.ExcludeDomainsJson = JsonSerializer.Serialize(excludes, JsonOptions);
             entity.ReferencedListIdsJson = JsonSerializer.Serialize(refIds, JsonOptions);
+            entity.RawContent = rawContent;
             entity.UpdatedAtUtc = DateTime.UtcNow;
 
             await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -237,6 +283,154 @@ namespace Mendako.Repositories
                 .Where(i => !string.IsNullOrWhiteSpace(i))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
+        }
+
+        private async Task<(List<string> Urls, List<string> Domains, List<string> Excludes, List<Guid> RefIds)> ParseUnifiedContentAsync(
+            Guid selfId,
+            string rawContent,
+            IReadOnlyList<Guid>? extraRefIds,
+            CancellationToken cancellationToken)
+        {
+            var urls = new List<string>();
+            var domains = new List<string>();
+            var excludes = new List<string>();
+            var refIds = new List<Guid>(extraRefIds ?? []);
+
+            var allLists = await context.DomainLists
+                .AsNoTracking()
+                .Select(l => new { l.Id, l.Name })
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            foreach (var rawLine in rawContent.Split(["\r\n", "\n"], StringSplitOptions.None))
+            {
+                var line = rawLine.Trim();
+                if (string.IsNullOrEmpty(line)
+                    || line.StartsWith('#')
+                    || line.StartsWith("//", StringComparison.Ordinal)
+                    || line.StartsWith(';')
+                    || line.StartsWith('['))
+                {
+                    continue;
+                }
+
+                // Strip inline `# ...` comments (require whitespace before # on URLs to keep fragments intact)
+                var isUrlCandidate = line.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                    || line.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                    || line.StartsWith("file://", StringComparison.OrdinalIgnoreCase);
+
+                var commentIdx = isUrlCandidate
+                    ? line.IndexOf(" #", StringComparison.Ordinal)
+                    : line.IndexOf('#');
+                if (commentIdx >= 0)
+                {
+                    line = line[..commentIdx].TrimEnd();
+                    if (string.IsNullOrEmpty(line))
+                    {
+                        continue;
+                    }
+                }
+
+                if (isUrlCandidate)
+                {
+                    urls.Add(line);
+                }
+                else if (line.StartsWith('@'))
+                {
+                    var refSpec = line.StartsWith("@list:", StringComparison.OrdinalIgnoreCase)
+                        ? line[6..].Trim()
+                        : line[1..].Trim();
+                    if (string.IsNullOrEmpty(refSpec))
+                    {
+                        continue;
+                    }
+
+                    Guid? matchedId = Guid.TryParse(refSpec, out var parsedGuid)
+                        ? parsedGuid
+                        : allLists.FirstOrDefault(l => string.Equals(l.Name, refSpec, StringComparison.OrdinalIgnoreCase))?.Id;
+
+                    if (!matchedId.HasValue || matchedId.Value == Guid.Empty)
+                    {
+                        throw new ArgumentException($"Referenced list '@{refSpec}' was not found.");
+                    }
+
+                    if (matchedId.Value == selfId)
+                    {
+                        throw new ArgumentException("A domain list cannot reference itself.");
+                    }
+
+                    refIds.Add(matchedId.Value);
+                }
+                else if (line.StartsWith('!'))
+                {
+                    var exc = line[1..].Trim();
+                    if (!string.IsNullOrEmpty(exc))
+                    {
+                        excludes.Add(exc);
+                    }
+                }
+                else
+                {
+                    domains.Add(line);
+                }
+            }
+
+            return (
+                NormalizeLines(urls),
+                NormalizeLines(domains),
+                NormalizeLines(excludes),
+                refIds.Distinct().ToList());
+        }
+
+        private async Task<string> BuildUnifiedTextFromDbAsync(
+            IReadOnlyList<string> urls,
+            IReadOnlyList<string> domains,
+            IReadOnlyList<string> excludes,
+            IReadOnlyList<Guid>? refIds,
+            CancellationToken cancellationToken)
+        {
+            var refNames = new List<string>();
+            if (refIds is { Count: > 0 })
+            {
+                var idToName = await context.DomainLists
+                    .AsNoTracking()
+                    .ToDictionaryAsync(l => l.Id, l => l.Name, cancellationToken)
+                    .ConfigureAwait(false);
+                foreach (var id in refIds)
+                {
+                    refNames.Add(idToName.TryGetValue(id, out var nm) ? nm : id.ToString());
+                }
+            }
+
+            return BuildUnifiedText(urls, domains, excludes, refNames);
+        }
+
+        public static string BuildUnifiedText(
+            IReadOnlyList<string> urls,
+            IReadOnlyList<string> domains,
+            IReadOnlyList<string> excludes,
+            IReadOnlyList<string> referencedListNames)
+        {
+            var sections = new List<string>();
+
+            if (referencedListNames.Count > 0)
+            {
+                sections.Add("# Included Lists\n" + string.Join('\n', referencedListNames.Select(n => $"@{n}")));
+            }
+            if (urls.Count > 0)
+            {
+                sections.Add("# External URLs\n" + string.Join('\n', urls));
+            }
+            if (domains.Count > 0)
+            {
+                sections.Add("# Rules\n" + string.Join('\n', domains));
+            }
+            if (excludes.Count > 0)
+            {
+                sections.Add("# Exceptions\n" + string.Join('\n', excludes.Select(e => e.StartsWith('!') ? e : $"!{e}")));
+            }
+
+            return string.Join("\n\n", sections);
         }
     }
 }

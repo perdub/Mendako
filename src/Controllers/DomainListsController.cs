@@ -16,7 +16,8 @@ namespace Mendako.Controllers
         public async Task<ActionResult<IReadOnlyList<DomainListDto>>> GetAll(CancellationToken cancellationToken)
         {
             var items = await repository.GetAllAsync(cancellationToken).ConfigureAwait(false);
-            return Ok(items.Select(ToDto).ToList());
+            var idToName = items.ToDictionary(l => l.Id, l => l.Name);
+            return Ok(items.Select(e => ToDto(e, idToName)).ToList());
         }
 
         [HttpPost]
@@ -27,7 +28,9 @@ namespace Mendako.Controllers
             try
             {
                 var created = await repository.CreateAsync(request, cancellationToken).ConfigureAwait(false);
-                return Ok(ToDto(created));
+                var items = await repository.GetAllAsync(cancellationToken).ConfigureAwait(false);
+                var idToName = items.ToDictionary(l => l.Id, l => l.Name);
+                return Ok(ToDto(created, idToName));
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
@@ -44,7 +47,9 @@ namespace Mendako.Controllers
             try
             {
                 var updated = await repository.UpdateAsync(listId, request, cancellationToken).ConfigureAwait(false);
-                return Ok(ToDto(updated));
+                var items = await repository.GetAllAsync(cancellationToken).ConfigureAwait(false);
+                var idToName = items.ToDictionary(l => l.Id, l => l.Name);
+                return Ok(ToDto(updated, idToName));
             }
             catch (KeyNotFoundException ex)
             {
@@ -80,8 +85,10 @@ namespace Mendako.Controllers
             }
 
             await store.ReloadFromDbAsync(fetchExternalUrls: true, onlyRefreshListId: listId, cancellationToken).ConfigureAwait(false);
-            var updated = (await repository.GetAllAsync(cancellationToken).ConfigureAwait(false)).First(l => l.Id == listId);
-            return Ok(ToDto(updated));
+            var itemsList = await repository.GetAllAsync(cancellationToken).ConfigureAwait(false);
+            var idToName = itemsList.ToDictionary(l => l.Id, l => l.Name);
+            var updated = itemsList.First(l => l.Id == listId);
+            return Ok(ToDto(updated, idToName));
         }
 
         [HttpPost("refresh-all")]
@@ -89,7 +96,8 @@ namespace Mendako.Controllers
         {
             await store.ReloadFromDbAsync(fetchExternalUrls: true, onlyRefreshListId: null, cancellationToken).ConfigureAwait(false);
             var items = await repository.GetAllAsync(cancellationToken).ConfigureAwait(false);
-            return Ok(items.Select(ToDto).ToList());
+            var idToName = items.ToDictionary(l => l.Id, l => l.Name);
+            return Ok(items.Select(e => ToDto(e, idToName)).ToList());
         }
 
         [HttpGet("{listId:guid}/test")]
@@ -107,13 +115,25 @@ namespace Mendako.Controllers
             return Ok(new DomainListTestResultDto(normalized, matched));
         }
 
-        private DomainListDto ToDto(DomainList entity)
+        private DomainListDto ToDto(DomainList entity, Dictionary<Guid, string> idToName)
         {
             var hasStats = store.TryGetRuntimeStats(
                 entity.Id,
                 out var count,
                 out var lastRefreshedAtUtc,
                 out var lastError);
+
+            var urls = DomainListStore.DeserializeStringList(entity.UrlsJson);
+            var domains = DomainListStore.DeserializeStringList(entity.DomainsJson);
+            var excludes = DomainListStore.DeserializeStringList(entity.ExcludeDomainsJson);
+            var refs = DomainListStore.DeserializeGuidList(entity.ReferencedListIdsJson);
+            var rawContent = !string.IsNullOrEmpty(entity.RawContent)
+                ? entity.RawContent
+                : DomainListRepository.BuildUnifiedText(
+                    urls,
+                    domains,
+                    excludes,
+                    refs.Select(id => idToName.TryGetValue(id, out var n) ? n : id.ToString()).ToList());
 
             return new DomainListDto(
                 entity.Id,
@@ -123,14 +143,15 @@ namespace Mendako.Controllers
                 entity.MatchSubdomains,
                 entity.RefreshIntervalHours,
                 entity.AutoRefreshEnabled,
-                DomainListStore.DeserializeStringList(entity.UrlsJson),
-                DomainListStore.DeserializeStringList(entity.DomainsJson),
-                DomainListStore.DeserializeStringList(entity.ExcludeDomainsJson),
-                DomainListStore.DeserializeGuidList(entity.ReferencedListIdsJson),
+                urls,
+                domains,
+                excludes,
+                refs,
                 hasStats ? count : entity.LastDomainCount,
                 hasStats ? lastRefreshedAtUtc : entity.LastRefreshedAtUtc,
                 hasStats ? lastError : entity.LastError,
-                entity.UpdatedAtUtc);
+                entity.UpdatedAtUtc,
+                rawContent);
         }
     }
 }
