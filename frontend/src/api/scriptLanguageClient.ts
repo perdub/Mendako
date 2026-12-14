@@ -344,6 +344,7 @@ export class ScriptLanguageWsClient {
     startColumn: number,
     endLine: number,
     endColumn: number,
+    includeRefactorings = true,
     token?: monacoEditor.CancellationToken,
   ): Promise<ScriptCodeActionDto[]> {
     const res = (await this.sendRequest(
@@ -354,6 +355,7 @@ export class ScriptLanguageWsClient {
         startColumn,
         endLine,
         endColumn,
+        includeRefactorings,
       },
       token,
     )) as { actions?: ScriptCodeActionDto[] };
@@ -604,11 +606,92 @@ function toMonacoRange(monaco: Monaco, edit: ScriptTextEditDto): monacoEditor.IR
 
 type CompletionWithMeta = monacoEditor.languages.CompletionItem & { _itemId?: string | null };
 
+function isZeroArgMethodWithoutOverloads(detail?: string | null): boolean {
+  if (!detail) return false;
+  if (/\(\+\s*\d+\s*overload/i.test(detail)) return false;
+  const openIdx = detail.indexOf('(');
+  const closeIdx = detail.indexOf(')', openIdx + 1);
+  if (openIdx < 0 || closeIdx < 0) return false;
+  return detail.slice(openIdx + 1, closeIdx).trim().length === 0;
+}
+
+function buildCompletionInsert(
+  monaco: Monaco,
+  item: ScriptCompletionItemDto,
+  hasTrailingCallOrGeneric: boolean,
+): {
+  insertText: string;
+  insertTextRules?: monacoEditor.languages.CompletionItemInsertTextRule;
+  command?: monacoEditor.languages.Command;
+} {
+  if (hasTrailingCallOrGeneric || (item.kind !== 'Method' && item.kind !== 'Function')) {
+    return { insertText: item.insertText };
+  }
+
+  if (isZeroArgMethodWithoutOverloads(item.detail)) {
+    return {
+      insertText: `${item.insertText}()$0`,
+      insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+    };
+  }
+
+  return {
+    insertText: `${item.insertText}($0)`,
+    insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+    command: {
+      id: 'editor.action.triggerParameterHints',
+      title: 'Trigger Parameter Hints',
+    },
+  };
+}
+
 export function registerCSharpLanguageProviders(
   monaco: Monaco,
   client: ScriptLanguageWsClient,
   onMetadataDefinition: (def: ScriptDefinitionDto) => void,
 ): MonacoDisposable[] {
+  const langConfigDisposable = monaco.languages.setLanguageConfiguration('csharp', {
+    comments: {
+      lineComment: '//',
+      blockComment: ['/*', '*/'],
+    },
+    brackets: [
+      ['{', '}'],
+      ['[', ']'],
+      ['(', ')'],
+    ],
+    autoClosingPairs: [
+      { open: '{', close: '}' },
+      { open: '[', close: ']' },
+      { open: '(', close: ')' },
+      { open: '"', close: '"', notIn: ['string'] },
+      { open: "'", close: "'", notIn: ['string'] },
+    ],
+    surroundingPairs: [
+      { open: '{', close: '}' },
+      { open: '[', close: ']' },
+      { open: '(', close: ')' },
+      { open: '"', close: '"' },
+      { open: "'", close: "'" },
+      { open: '<', close: '>' },
+    ],
+    indentationRules: {
+      increaseIndentPattern: /^.*\{[^}"']*$/,
+      decreaseIndentPattern: /^\s*\}.*$/,
+    },
+    onEnterRules: [
+      {
+        beforeText: /^\s*\/\/\/.*$/,
+        action: { indentAction: monaco.languages.IndentAction.None, appendText: '/// ' },
+      },
+      {
+        beforeText: /^.*\{\s*$/,
+        afterText: /^\s*\}.*$/,
+        action: { indentAction: monaco.languages.IndentAction.IndentOutdent },
+      },
+    ],
+  });
+
   const completionDisposable = monaco.languages.registerCompletionItemProvider('csharp', {
     triggerCharacters: ['.'],
     provideCompletionItems: async (
@@ -625,6 +708,9 @@ export function registerCSharpLanguageProviders(
           startColumn: word.startColumn,
           endColumn: word.endColumn,
         };
+        const afterText = model.getLineContent(position.lineNumber).slice(word.endColumn - 1);
+        const hasTrailingCallOrGeneric = /^\s*[<(]/.test(afterText);
+
         const items = await client.getCompletions(
           model.getValue(),
           position.lineNumber,
@@ -634,17 +720,22 @@ export function registerCSharpLanguageProviders(
         );
 
         return {
-          suggestions: items.map((item): CompletionWithMeta => ({
-            label: item.label,
-            kind: mapCompletionKind(monaco, item.kind),
-            insertText: item.insertText,
-            detail: item.detail ?? undefined,
-            documentation: item.documentation ?? undefined,
-            sortText: item.sortText,
-            filterText: item.filterText,
-            range,
-            _itemId: item.itemId,
-          })),
+          suggestions: items.map((item): CompletionWithMeta => {
+            const insertion = buildCompletionInsert(monaco, item, hasTrailingCallOrGeneric);
+            return {
+              label: item.label,
+              kind: mapCompletionKind(monaco, item.kind),
+              insertText: insertion.insertText,
+              insertTextRules: insertion.insertTextRules,
+              command: insertion.command,
+              detail: item.detail ?? undefined,
+              documentation: item.documentation ?? undefined,
+              sortText: item.sortText,
+              filterText: item.filterText,
+              range,
+              _itemId: item.itemId,
+            };
+          }),
         };
       } catch {
         return { suggestions: [] };
@@ -659,10 +750,14 @@ export function registerCSharpLanguageProviders(
       try {
         const resolved = await client.resolveCompletion(meta._itemId, token);
         if (resolved) {
+          const full = resolved.detail ?? '';
+          const newlineIdx = full.indexOf('\n');
+          const summary = newlineIdx >= 0 ? full.slice(0, newlineIdx).trim() : full.trim();
+          const docs = newlineIdx >= 0 ? full.slice(newlineIdx + 1).trim() : '';
           return {
             ...item,
-            detail: resolved.detail ?? item.detail,
-            documentation: resolved.documentation ?? item.documentation,
+            detail: summary || item.detail,
+            documentation: docs || resolved.documentation || item.documentation,
           };
         }
       } catch {
@@ -796,16 +891,18 @@ export function registerCSharpLanguageProviders(
       provideCodeActions: async (
         model: monacoEditor.editor.ITextModel,
         range: monacoEditor.Range,
-        _context: monacoEditor.languages.CodeActionContext,
+        context: monacoEditor.languages.CodeActionContext,
         token: monacoEditor.CancellationToken,
       ) => {
         try {
+          const includeRefactorings = context.trigger !== monaco.languages.CodeActionTriggerType.Auto;
           const actions = await client.getCodeActions(
             model.getValue(),
             range.startLineNumber,
             range.startColumn,
             range.endLineNumber,
             range.endColumn,
+            includeRefactorings,
             token,
           );
 
@@ -892,6 +989,7 @@ export function registerCSharpLanguageProviders(
   });
 
   return [
+    langConfigDisposable,
     completionDisposable,
     semanticTokensDisposable,
     signatureHelpDisposable,

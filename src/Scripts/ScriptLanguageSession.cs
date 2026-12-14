@@ -120,7 +120,7 @@ namespace Mendako.Scripts
                 SymbolDisplayMiscellaneousOptions.UseSpecialTypes |
                 SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
 
-        private readonly SemaphoreSlim _gate = new(1, 1);
+        private readonly Lock _workspaceLock = new();
         private readonly AdhocWorkspace _workspace;
         private readonly DocumentId _scriptDocId;
         private readonly IReadOnlyDictionary<string, IReadOnlyList<CodeFixProvider>> _codeFixersByDiagnostic;
@@ -169,79 +169,47 @@ namespace Mendako.Scripts
             _lastCode = string.Empty;
         }
 
-        public async Task UpdateCodeAsync(string code, CancellationToken cancellationToken = default)
+        public Task UpdateCodeAsync(string code, CancellationToken cancellationToken = default)
         {
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                ApplyCodeCore(code);
-            }
-            finally
-            {
-                _gate.Release();
-            }
+            cancellationToken.ThrowIfCancellationRequested();
+            ApplyAndGetDocument(code);
+            return Task.CompletedTask;
         }
 
         public async Task<IReadOnlyList<ScriptDiagnosticDto>> GetDiagnosticsAsync(
             string? code,
             CancellationToken cancellationToken = default)
         {
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
+            var doc = ApplyAndGetDocument(code);
+            var model = await doc.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+            if (model is null)
             {
-                if (code is not null)
-                {
-                    ApplyCodeCore(code);
-                }
-
-                var doc = GetScriptDocument();
-                var model = await doc.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-                if (model is null)
-                {
-                    return [];
-                }
-
-                return model.GetDiagnostics(cancellationToken: cancellationToken)
-                    .Where(d => d.Severity != DiagnosticSeverity.Hidden && d.Location.IsInSource)
-                    .Select(MapDiagnostic)
-                    .ToList();
+                return [];
             }
-            finally
-            {
-                _gate.Release();
-            }
+
+            return model.GetDiagnostics(cancellationToken: cancellationToken)
+                .Where(d => d.Severity != DiagnosticSeverity.Hidden && d.Location.IsInSource)
+                .Select(MapDiagnostic)
+                .ToList();
         }
 
         public async Task<ScriptSemanticTokensDto> GetSemanticTokensAsync(
             string? code,
             CancellationToken cancellationToken = default)
         {
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
+            var doc = ApplyAndGetDocument(code);
+            var text = await doc.GetTextAsync(cancellationToken).ConfigureAwait(false);
+            if (text.Length == 0)
             {
-                if (code is not null)
-                {
-                    ApplyCodeCore(code);
-                }
-
-                var doc = GetScriptDocument();
-                var text = await doc.GetTextAsync(cancellationToken).ConfigureAwait(false);
-                if (text.Length == 0)
-                {
-                    return new ScriptSemanticTokensDto([]);
-                }
-
-                var classified = await Classifier.GetClassifiedSpansAsync(
-                    doc,
-                    new TextSpan(0, text.Length),
-                    cancellationToken).ConfigureAwait(false);
-
-                return BuildSemanticTokens(text, classified);
+                return new ScriptSemanticTokensDto([]);
             }
-            finally
-            {
-                _gate.Release();
-            }
+
+            var classified = await Classifier.GetClassifiedSpansAsync(
+                doc,
+                new TextSpan(0, text.Length),
+                cancellationToken).ConfigureAwait(false);
+
+            return BuildSemanticTokens(text, classified);
         }
 
         public async Task<IReadOnlyList<ScriptCompletionItemDto>> GetCompletionsAsync(
@@ -251,108 +219,96 @@ namespace Mendako.Scripts
             string? triggerChar,
             CancellationToken cancellationToken = default)
         {
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
+            var doc = ApplyAndGetDocument(code);
+            var text = await doc.GetTextAsync(cancellationToken).ConfigureAwait(false);
+            var position = GetOffset(text, line, column);
+            var service = CompletionService.GetService(doc);
+            if (service is null)
             {
-                if (code is not null)
-                {
-                    ApplyCodeCore(code);
-                }
+                return [];
+            }
 
-                var doc = GetScriptDocument();
-                var text = await doc.GetTextAsync(cancellationToken).ConfigureAwait(false);
-                var position = GetOffset(text, line, column);
-                var service = CompletionService.GetService(doc);
-                if (service is null)
-                {
-                    return [];
-                }
+            var trigger = !string.IsNullOrEmpty(triggerChar)
+                ? CompletionTrigger.CreateInsertionTrigger(triggerChar[0])
+                : CompletionTrigger.Invoke;
 
-                var trigger = !string.IsNullOrEmpty(triggerChar)
-                    ? CompletionTrigger.CreateInsertionTrigger(triggerChar[0])
-                    : CompletionTrigger.Invoke;
+            var list = await service.GetCompletionsAsync(doc, position, trigger, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            if (list is null || list.ItemsList.Count == 0)
+            {
+                return [];
+            }
 
-                var list = await service.GetCompletionsAsync(doc, position, trigger, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
-                if (list is null || list.ItemsList.Count == 0)
-                {
-                    return [];
-                }
+            var prefix = ExtractIdentifierPrefix(text, position);
+            var filtered = FilterAndRankCompletions(list.ItemsList, prefix)
+                .Take(250)
+                .ToList();
 
-                var prefix = ExtractIdentifierPrefix(text, position);
-                var filtered = FilterAndRankCompletions(list.ItemsList, prefix)
-                    .Take(250)
-                    .ToList();
-
-                var generation = Interlocked.Increment(ref _completionGeneration);
+            long generation;
+            lock (_workspaceLock)
+            {
+                generation = Interlocked.Increment(ref _completionGeneration);
                 _lastCompletionSnapshot = (generation, doc, filtered);
-
-                var result = new List<ScriptCompletionItemDto>(filtered.Count);
-                for (var i = 0; i < filtered.Count; i++)
-                {
-                    result.Add(MapCompletionItem(filtered[i], $"{generation}:{i}"));
-                }
-
-                return result;
             }
-            finally
+
+            var details = await ResolveInlineDetailsAsync(service, doc, filtered, Math.Min(35, filtered.Count), cancellationToken)
+                .ConfigureAwait(false);
+
+            var result = new List<ScriptCompletionItemDto>(filtered.Count);
+            for (var i = 0; i < filtered.Count; i++)
             {
-                _gate.Release();
+                result.Add(MapCompletionItem(filtered[i], $"{generation}:{i}", details[i]));
             }
+
+            return result;
         }
 
         public async Task<ScriptCompletionItemDto?> ResolveCompletionAsync(
             string itemId,
             CancellationToken cancellationToken = default)
         {
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
+            if (string.IsNullOrWhiteSpace(itemId))
             {
-                if (string.IsNullOrWhiteSpace(itemId) || _lastCompletionSnapshot is not { } snapshot)
-                {
-                    return null;
-                }
-
-                var parts = itemId.Split(':', 2);
-                if (parts.Length != 2
-                    || !long.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var generation)
-                    || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var index)
-                    || generation != snapshot.Generation
-                    || index < 0
-                    || index >= snapshot.Items.Count)
-                {
-                    return null;
-                }
-
-                var item = snapshot.Items[index];
-                var service = CompletionService.GetService(snapshot.Document);
-                if (service is null)
-                {
-                    return null;
-                }
-
-                var desc = await service.GetDescriptionAsync(snapshot.Document, item, cancellationToken)
-                    .ConfigureAwait(false);
-                if (desc is null || desc.TaggedParts.IsDefaultOrEmpty)
-                {
-                    return MapCompletionItem(item, itemId);
-                }
-
-                var detail = string.Concat(desc.TaggedParts.Select(p => p.Text)).Trim();
-                return new ScriptCompletionItemDto(
-                    Label: FormatCompletionLabel(item),
-                    Kind: ResolveCompletionKind(item.Tags),
-                    InsertText: item.DisplayText,
-                    Detail: string.IsNullOrWhiteSpace(detail) ? null : detail,
-                    SortText: item.SortText,
-                    FilterText: item.FilterText,
-                    Documentation: null,
-                    ItemId: itemId);
+                return null;
             }
-            finally
+
+            (long Generation, Document Document, IReadOnlyList<CompletionItem> Items) snapshot;
+            lock (_workspaceLock)
             {
-                _gate.Release();
+                if (_lastCompletionSnapshot is not { } current)
+                {
+                    return null;
+                }
+                snapshot = current;
             }
+
+            var parts = itemId.Split(':', 2);
+            if (parts.Length != 2
+                || !long.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var generation)
+                || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var index)
+                || generation != snapshot.Generation
+                || index < 0
+                || index >= snapshot.Items.Count)
+            {
+                return null;
+            }
+
+            var item = snapshot.Items[index];
+            var service = CompletionService.GetService(snapshot.Document);
+            if (service is null)
+            {
+                return null;
+            }
+
+            var desc = await service.GetDescriptionAsync(snapshot.Document, item, cancellationToken)
+                .ConfigureAwait(false);
+            if (desc is null || desc.TaggedParts.IsDefaultOrEmpty)
+            {
+                return MapCompletionItem(item, itemId);
+            }
+
+            var detail = string.Concat(desc.TaggedParts.Select(p => p.Text)).Trim();
+            return MapCompletionItem(item, itemId, string.IsNullOrWhiteSpace(detail) ? null : detail);
         }
 
         public async Task<ScriptHoverDto?> GetHoverAsync(
@@ -361,47 +317,34 @@ namespace Mendako.Scripts
             int column,
             CancellationToken cancellationToken = default)
         {
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
+            var doc = ApplyAndGetDocument(code);
+            var text = await doc.GetTextAsync(cancellationToken).ConfigureAwait(false);
+            var position = GetOffset(text, line, column);
+            var service = QuickInfoService.GetService(doc);
+            if (service is null)
             {
-                if (code is not null)
-                {
-                    ApplyCodeCore(code);
-                }
-
-                var doc = GetScriptDocument();
-                var text = await doc.GetTextAsync(cancellationToken).ConfigureAwait(false);
-                var position = GetOffset(text, line, column);
-                var service = QuickInfoService.GetService(doc);
-                if (service is null)
-                {
-                    return null;
-                }
-
-                var info = await service.GetQuickInfoAsync(doc, position, cancellationToken).ConfigureAwait(false);
-                if (info is null || info.Sections.Length == 0)
-                {
-                    return null;
-                }
-
-                var lineSpan = text.Lines.GetLinePositionSpan(info.Span);
-                var markdown = FormatQuickInfo(info);
-                if (string.IsNullOrWhiteSpace(markdown))
-                {
-                    return null;
-                }
-
-                return new ScriptHoverDto(
-                    markdown,
-                    lineSpan.Start.Line + 1,
-                    lineSpan.Start.Character + 1,
-                    lineSpan.End.Line + 1,
-                    lineSpan.End.Character + 1);
+                return null;
             }
-            finally
+
+            var info = await service.GetQuickInfoAsync(doc, position, cancellationToken).ConfigureAwait(false);
+            if (info is null || info.Sections.Length == 0)
             {
-                _gate.Release();
+                return null;
             }
+
+            var lineSpan = text.Lines.GetLinePositionSpan(info.Span);
+            var markdown = FormatQuickInfo(info);
+            if (string.IsNullOrWhiteSpace(markdown))
+            {
+                return null;
+            }
+
+            return new ScriptHoverDto(
+                markdown,
+                lineSpan.Start.Line + 1,
+                lineSpan.Start.Character + 1,
+                lineSpan.End.Line + 1,
+                lineSpan.End.Character + 1);
         }
 
         public async Task<ScriptSignatureHelpDto?> GetSignatureHelpAsync(
@@ -410,30 +353,17 @@ namespace Mendako.Scripts
             int column,
             CancellationToken cancellationToken = default)
         {
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
+            var doc = ApplyAndGetDocument(code);
+            var text = await doc.GetTextAsync(cancellationToken).ConfigureAwait(false);
+            var root = await doc.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
+            var model = await doc.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+            if (root is null || model is null)
             {
-                if (code is not null)
-                {
-                    ApplyCodeCore(code);
-                }
-
-                var doc = GetScriptDocument();
-                var text = await doc.GetTextAsync(cancellationToken).ConfigureAwait(false);
-                var root = await doc.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-                var model = await doc.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-                if (root is null || model is null)
-                {
-                    return null;
-                }
-
-                var position = GetOffset(text, line, column);
-                return BuildSignatureHelp(root, model, position, cancellationToken);
+                return null;
             }
-            finally
-            {
-                _gate.Release();
-            }
+
+            var position = GetOffset(text, line, column);
+            return BuildSignatureHelp(root, model, position, cancellationToken);
         }
 
         public async Task<ScriptDefinitionDto?> GetDefinitionAsync(
@@ -442,56 +372,43 @@ namespace Mendako.Scripts
             int column,
             CancellationToken cancellationToken = default)
         {
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
+            var doc = ApplyAndGetDocument(code);
+            var text = await doc.GetTextAsync(cancellationToken).ConfigureAwait(false);
+            var model = await doc.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+            if (model is null)
             {
-                if (code is not null)
-                {
-                    ApplyCodeCore(code);
-                }
+                return null;
+            }
 
-                var doc = GetScriptDocument();
-                var text = await doc.GetTextAsync(cancellationToken).ConfigureAwait(false);
-                var model = await doc.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-                if (model is null)
-                {
-                    return null;
-                }
+            var position = GetOffset(text, line, column);
+            var symbol = await SymbolFinder.FindSymbolAtPositionAsync(model, position, doc.Project.Solution.Workspace, cancellationToken)
+                .ConfigureAwait(false);
+            if (symbol is null)
+            {
+                return null;
+            }
 
-                var position = GetOffset(text, line, column);
-                var symbol = await SymbolFinder.FindSymbolAtPositionAsync(model, position, _workspace, cancellationToken)
-                    .ConfigureAwait(false);
-                if (symbol is null)
-                {
-                    return null;
-                }
-
-                var sourceLoc = symbol.Locations.FirstOrDefault(loc =>
-                    loc.IsInSource && string.Equals(loc.SourceTree?.FilePath, ScriptFileName, StringComparison.Ordinal));
-                if (sourceLoc is not null)
-                {
-                    var span = sourceLoc.GetLineSpan();
-                    return new ScriptDefinitionDto(
-                        "source",
-                        span.StartLinePosition.Line + 1,
-                        span.StartLinePosition.Character + 1,
-                        span.EndLinePosition.Line + 1,
-                        span.EndLinePosition.Character + 1);
-                }
-
+            var sourceLoc = symbol.Locations.FirstOrDefault(loc =>
+                loc.IsInSource && string.Equals(loc.SourceTree?.FilePath, ScriptFileName, StringComparison.Ordinal));
+            if (sourceLoc is not null)
+            {
+                var span = sourceLoc.GetLineSpan();
                 return new ScriptDefinitionDto(
-                    "metadata",
-                    1,
-                    1,
-                    1,
-                    1,
-                    SymbolName: symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
-                    PreviewCode: BuildMetadataPreview(symbol));
+                    "source",
+                    span.StartLinePosition.Line + 1,
+                    span.StartLinePosition.Character + 1,
+                    span.EndLinePosition.Line + 1,
+                    span.EndLinePosition.Character + 1);
             }
-            finally
-            {
-                _gate.Release();
-            }
+
+            return new ScriptDefinitionDto(
+                "metadata",
+                1,
+                1,
+                1,
+                1,
+                SymbolName: symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
+                PreviewCode: BuildMetadataPreview(symbol));
         }
 
         public async Task<IReadOnlyList<ScriptCodeActionDto>> GetCodeActionsAsync(
@@ -500,97 +417,76 @@ namespace Mendako.Scripts
             int startColumn,
             int endLine,
             int endColumn,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            bool includeRefactorings = true)
         {
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
+            var doc = ApplyAndGetDocument(code);
+            var text = await doc.GetTextAsync(cancellationToken).ConfigureAwait(false);
+            var model = await doc.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+            if (model is null)
             {
-                if (code is not null)
-                {
-                    ApplyCodeCore(code);
-                }
+                return [];
+            }
 
-                var doc = GetScriptDocument();
-                var text = await doc.GetTextAsync(cancellationToken).ConfigureAwait(false);
-                var model = await doc.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-                if (model is null)
-                {
-                    return [];
-                }
+            var startOffset = GetOffset(text, startLine, startColumn);
+            var endOffset = Math.Max(startOffset, GetOffset(text, endLine, endColumn));
+            var selectionSpan = TextSpan.FromBounds(startOffset, endOffset);
+            var selectionLines = text.Lines.GetLinePositionSpan(selectionSpan);
 
-                var startOffset = GetOffset(text, startLine, startColumn);
-                var endOffset = Math.Max(startOffset, GetOffset(text, endLine, endColumn));
-                var selectionSpan = TextSpan.FromBounds(startOffset, endOffset);
-                var selectionLines = text.Lines.GetLinePositionSpan(selectionSpan);
+            var collected = new List<(CodeAction Action, string Kind, string? DiagnosticCode)>();
+            await CollectCodeFixesAsync(doc, model, selectionSpan, selectionLines, collected, cancellationToken)
+                .ConfigureAwait(false);
 
-                var collected = new List<(CodeAction Action, string Kind, string? DiagnosticCode)>();
-                await CollectCodeFixesAsync(doc, model, selectionSpan, selectionLines, collected, cancellationToken)
-                    .ConfigureAwait(false);
+            if (includeRefactorings)
+            {
                 await CollectRefactoringsAsync(doc, selectionSpan, collected, cancellationToken)
                     .ConfigureAwait(false);
+            }
 
-                var result = new List<ScriptCodeActionDto>();
-                var seenTitles = new HashSet<string>(StringComparer.Ordinal);
+            var result = new List<ScriptCodeActionDto>();
+            var seenTitles = new HashSet<string>(StringComparer.Ordinal);
 
-                foreach (var (action, kind, diagCode) in collected)
+            foreach (var (action, kind, diagCode) in collected)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!seenTitles.Add($"{kind}:{action.Title}"))
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (!seenTitles.Add($"{kind}:{action.Title}"))
-                    {
-                        continue;
-                    }
-
-                    var edits = await MaterializeCodeActionEditsAsync(doc, text, action, cancellationToken)
-                        .ConfigureAwait(false);
-                    if (edits.Count == 0)
-                    {
-                        continue;
-                    }
-
-                    result.Add(new ScriptCodeActionDto(
-                        Title: action.Title,
-                        Kind: kind,
-                        IsPreferred: string.Equals(kind, "quickfix", StringComparison.Ordinal) && result.Count == 0,
-                        DiagnosticCode: diagCode,
-                        Edits: edits));
-
-                    if (result.Count >= 20)
-                    {
-                        break;
-                    }
+                    continue;
                 }
 
-                return result;
+                var edits = await MaterializeCodeActionEditsAsync(doc, text, action, cancellationToken)
+                    .ConfigureAwait(false);
+                if (edits.Count == 0)
+                {
+                    continue;
+                }
+
+                result.Add(new ScriptCodeActionDto(
+                    Title: action.Title,
+                    Kind: kind,
+                    IsPreferred: string.Equals(kind, "quickfix", StringComparison.Ordinal) && result.Count == 0,
+                    DiagnosticCode: diagCode,
+                    Edits: edits));
+
+                if (result.Count >= 20)
+                {
+                    break;
+                }
             }
-            finally
-            {
-                _gate.Release();
-            }
+
+            return result;
         }
 
         public async Task<IReadOnlyList<ScriptTextEditDto>> FormatDocumentAsync(
             string? code,
             CancellationToken cancellationToken = default)
         {
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                if (code is not null)
-                {
-                    ApplyCodeCore(code);
-                }
+            var doc = ApplyAndGetDocument(code);
+            var text = await doc.GetTextAsync(cancellationToken).ConfigureAwait(false);
+            var formattedDoc = await Formatter.FormatAsync(doc, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
 
-                var doc = GetScriptDocument();
-                var text = await doc.GetTextAsync(cancellationToken).ConfigureAwait(false);
-                var formattedDoc = await Formatter.FormatAsync(doc, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
-
-                return await BuildTextEditsAsync(doc, text, formattedDoc, cancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                _gate.Release();
-            }
+            return await BuildTextEditsAsync(doc, text, formattedDoc, cancellationToken).ConfigureAwait(false);
         }
 
         public async Task<IReadOnlyList<ScriptTextEditDto>> GetRenameEditsAsync(
@@ -605,62 +501,61 @@ namespace Mendako.Scripts
                 throw new InvalidOperationException($"'{newName}' is not a valid C# identifier.");
             }
 
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
+            var doc = ApplyAndGetDocument(code);
+            var text = await doc.GetTextAsync(cancellationToken).ConfigureAwait(false);
+            var model = await doc.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+            if (model is null)
+            {
+                return [];
+            }
+
+            var position = GetOffset(text, line, column);
+            var symbol = await SymbolFinder.FindSymbolAtPositionAsync(model, position, doc.Project.Solution.Workspace, cancellationToken)
+                .ConfigureAwait(false);
+            if (symbol is null)
+            {
+                return [];
+            }
+
+            var isLocalSourceSymbol = symbol.Locations.Any(loc =>
+                loc.IsInSource && string.Equals(loc.SourceTree?.FilePath, ScriptFileName, StringComparison.Ordinal));
+            if (!isLocalSourceSymbol)
+            {
+                throw new InvalidOperationException($"Cannot rename metadata symbol '{symbol.Name}'.");
+            }
+
+            var renamedSolution = await Renamer.RenameSymbolAsync(
+                doc.Project.Solution,
+                symbol,
+                new SymbolRenameOptions(),
+                newName,
+                cancellationToken).ConfigureAwait(false);
+
+            var renamedDoc = renamedSolution.GetDocument(_scriptDocId);
+            if (renamedDoc is null)
+            {
+                return [];
+            }
+
+            return await BuildTextEditsAsync(doc, text, renamedDoc, cancellationToken).ConfigureAwait(false);
+        }
+
+        public void Dispose()
+        {
+            _workspace.Dispose();
+        }
+
+        private Document ApplyAndGetDocument(string? code)
+        {
+            lock (_workspaceLock)
             {
                 if (code is not null)
                 {
                     ApplyCodeCore(code);
                 }
 
-                var doc = GetScriptDocument();
-                var text = await doc.GetTextAsync(cancellationToken).ConfigureAwait(false);
-                var model = await doc.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-                if (model is null)
-                {
-                    return [];
-                }
-
-                var position = GetOffset(text, line, column);
-                var symbol = await SymbolFinder.FindSymbolAtPositionAsync(model, position, _workspace, cancellationToken)
-                    .ConfigureAwait(false);
-                if (symbol is null)
-                {
-                    return [];
-                }
-
-                var isLocalSourceSymbol = symbol.Locations.Any(loc =>
-                    loc.IsInSource && string.Equals(loc.SourceTree?.FilePath, ScriptFileName, StringComparison.Ordinal));
-                if (!isLocalSourceSymbol)
-                {
-                    throw new InvalidOperationException($"Cannot rename metadata symbol '{symbol.Name}'.");
-                }
-
-                var renamedSolution = await Renamer.RenameSymbolAsync(
-                    _workspace.CurrentSolution,
-                    symbol,
-                    new SymbolRenameOptions(),
-                    newName,
-                    cancellationToken).ConfigureAwait(false);
-
-                var renamedDoc = renamedSolution.GetDocument(_scriptDocId);
-                if (renamedDoc is null)
-                {
-                    return [];
-                }
-
-                return await BuildTextEditsAsync(doc, text, renamedDoc, cancellationToken).ConfigureAwait(false);
+                return GetScriptDocument();
             }
-            finally
-            {
-                _gate.Release();
-            }
-        }
-
-        public void Dispose()
-        {
-            _workspace.Dispose();
-            _gate.Dispose();
         }
 
         private void ApplyCodeCore(string code)
@@ -1187,15 +1082,68 @@ namespace Mendako.Scripts
             return string.Concat(item.DisplayTextPrefix, item.DisplayText, item.DisplayTextSuffix);
         }
 
-        private static ScriptCompletionItemDto MapCompletionItem(CompletionItem item, string itemId)
+        private static async Task<string?[]> ResolveInlineDetailsAsync(
+            CompletionService service,
+            Document doc,
+            IReadOnlyList<CompletionItem> items,
+            int maxInlineCount,
+            CancellationToken cancellationToken)
+        {
+            var details = new string?[items.Count];
+            var limit = Math.Min(maxInlineCount, items.Count);
+            for (var i = 0; i < limit; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var item = items[i];
+                if (!string.IsNullOrEmpty(item.InlineDescription))
+                {
+                    details[i] = item.InlineDescription;
+                    continue;
+                }
+
+                if (item.Tags.Contains(WellKnownTags.Keyword))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var desc = await service.GetDescriptionAsync(doc, item, cancellationToken).ConfigureAwait(false);
+                    if (desc is not null && !desc.TaggedParts.IsDefaultOrEmpty)
+                    {
+                        var full = string.Concat(desc.TaggedParts.Select(p => p.Text)).Trim();
+                        var firstLine = full.Split('\n')[0].Trim();
+                        details[i] = string.IsNullOrWhiteSpace(firstLine) ? null : firstLine;
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // Fall back to lazy resolveCompletionItem on failure
+                }
+            }
+
+            return details;
+        }
+
+        private static ScriptCompletionItemDto MapCompletionItem(
+            CompletionItem item,
+            string itemId,
+            string? resolvedDetail = null)
         {
             var kind = ResolveCompletionKind(item.Tags);
             var sortPrefix = GetTagPriority(item.Tags).ToString("D2", CultureInfo.InvariantCulture);
+            var detail = !string.IsNullOrWhiteSpace(resolvedDetail)
+                ? resolvedDetail
+                : string.IsNullOrEmpty(item.InlineDescription) ? null : item.InlineDescription;
             return new ScriptCompletionItemDto(
                 Label: FormatCompletionLabel(item),
                 Kind: kind,
                 InsertText: item.DisplayText,
-                Detail: string.IsNullOrEmpty(item.InlineDescription) ? null : item.InlineDescription,
+                Detail: detail,
                 SortText: $"{sortPrefix}_{item.SortText}",
                 FilterText: item.FilterText,
                 Documentation: null,

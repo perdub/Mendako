@@ -167,6 +167,8 @@ namespace Mendako.Scripts
                 var trigger = root.TryGetProperty("triggerChar", out var trigEl) ? trigEl.GetString() : null;
                 var itemId = root.TryGetProperty("itemId", out var itemEl) ? itemEl.GetString() : null;
                 var newName = root.TryGetProperty("newName", out var nameEl) ? nameEl.GetString() : null;
+                var includeRefactorings = !root.TryGetProperty("includeRefactorings", out var refEl)
+                    || refEl.ValueKind != JsonValueKind.False;
 
                 requestCts = CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
                 if (!string.IsNullOrEmpty(requestId))
@@ -232,7 +234,14 @@ namespace Mendako.Scripts
                     {
                         id = requestId,
                         type = "codeActions",
-                        actions = await session.GetCodeActionsAsync(code, startLine, startColumn, endLine, endColumn, ct)
+                        actions = await session.GetCodeActionsAsync(
+                                code,
+                                startLine,
+                                startColumn,
+                                endLine,
+                                endColumn,
+                                ct,
+                                includeRefactorings)
                             .ConfigureAwait(false),
                     },
                     "format" => new

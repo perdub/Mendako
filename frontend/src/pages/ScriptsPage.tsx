@@ -80,10 +80,40 @@ interface OutputLogEntry {
 type BottomTab = 'problems' | 'output' | 'types';
 type SeverityFilter = 'all' | 'error' | 'warning';
 
+const SCRIPT_EDITOR_OPTIONS = {
+  fontSize: 13,
+  fontFamily: '"JetBrains Mono", Consolas, "Courier New", monospace',
+  minimap: { enabled: false },
+  scrollBeyondLastLine: false,
+  automaticLayout: true,
+  tabSize: 4,
+  padding: { top: 12 },
+  'semanticHighlighting.enabled': true,
+  bracketPairColorization: { enabled: true },
+  formatOnPaste: true,
+  parameterHints: { enabled: true },
+  quickSuggestions: { other: true, comments: false, strings: false },
+  suggestOnTriggerCharacters: true,
+  wordBasedSuggestions: 'off',
+} as const;
+
+const PREVIEW_EDITOR_OPTIONS = {
+  readOnly: true,
+  fontSize: 12,
+  minimap: { enabled: false },
+  scrollBeyondLastLine: false,
+  automaticLayout: true,
+  'semanticHighlighting.enabled': true,
+} as const;
+
+function getScriptModelPath(sourceId?: string | null): string {
+  return sourceId ? `mendako://scripts/${sourceId}.cs` : 'mendako://scripts/scratch.cs';
+}
+
 export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
   const [sources, setSources] = useState<ScriptSourceSummary[]>([]);
   const [activeSource, setActiveSource] = useState<ScriptSourceDetails | null>(null);
-  const [code, setCode] = useState(DEFAULT_SCRIPT_TEMPLATE);
+  const [editorSeedCode, setEditorSeedCode] = useState(DEFAULT_SCRIPT_TEMPLATE);
   const [draftDirty, setDraftDirty] = useState(false);
 
   const [newScriptName, setNewScriptName] = useState('');
@@ -100,11 +130,9 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<ScriptDiagnosticDto[]>([]);
   const [wsStatus, setWsStatus] = useState<LanguageWsStatus>('connecting');
-  const [wsLatencyMs, setWsLatencyMs] = useState<number | null>(null);
   const [monacoReady, setMonacoReady] = useState<Monaco | null>(null);
   const [metadataPreview, setMetadataPreview] = useState<ScriptDefinitionDto | null>(null);
 
-  const [cursorPos, setCursorPos] = useState<{ line: number; column: number }>({ line: 1, column: 1 });
   const [bottomTab, setBottomTab] = useState<BottomTab>('problems');
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all');
   const [panelCollapsed, setPanelCollapsed] = useState(false);
@@ -114,6 +142,13 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
   const monacoRef = useRef<Monaco | null>(null);
   const wsClientRef = useRef<ScriptLanguageWsClient | null>(null);
   const semanticDecorationsRef = useRef<ReturnType<MonacoStandaloneEditor['createDecorationsCollection']> | null>(null);
+  const codeRef = useRef(DEFAULT_SCRIPT_TEMPLATE);
+  const draftDirtyRef = useRef(false);
+  const dirtyByPathRef = useRef<Map<string, boolean>>(new Map());
+  const suppressOnChangeRef = useRef(false);
+  const syncTimerRef = useRef<number | null>(null);
+  const cursorStatusRef = useRef<HTMLSpanElement | null>(null);
+  const wsLatencyRef = useRef<HTMLSpanElement | null>(null);
   const outputSeqRef = useRef(1);
   const saveHandlerRef = useRef<() => void>(() => {});
   const publishHandlerRef = useRef<() => void>(() => {});
@@ -173,22 +208,78 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
     }
   }, []);
 
-  const loadSources = useCallback(async (selectId?: string) => {
-    const list = await api.getScriptSources();
-    setSources(list);
+  const scheduleLanguageSync = useCallback(
+    (targetCode: string) => {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+      }
+      syncTimerRef.current = window.setTimeout(() => {
+        syncTimerRef.current = null;
+        const client = wsClientRef.current;
+        if (!client) return;
+        void client.syncDiagnostics(targetCode).catch(() => {
+          // Ignore transient or cancelled WS diagnostics errors while typing
+        });
+        void refreshSemanticTokens(client, targetCode);
+      }, 40);
+    },
+    [refreshSemanticTokens],
+  );
 
-    const targetId = selectId ?? (list[0]?.id || undefined);
-    if (targetId) {
-      const details = await api.getScriptSource(targetId);
-      setActiveSource(details);
-      setCode(details.draftCode || DEFAULT_SCRIPT_TEMPLATE);
-      setDraftDirty(false);
-    } else {
-      setActiveSource(null);
-      setCode(DEFAULT_SCRIPT_TEMPLATE);
-      setDraftDirty(false);
-    }
-  }, []);
+  const replaceActiveModelCode = useCallback(
+    (targetPath: string, nextCode: string, markDirty: boolean) => {
+      codeRef.current = nextCode;
+      draftDirtyRef.current = markDirty;
+      dirtyByPathRef.current.set(targetPath, markDirty);
+      setDraftDirty(markDirty);
+      setEditorSeedCode(nextCode);
+
+      const monaco = monacoRef.current;
+      const editor = editorRef.current;
+      const model = monaco?.editor.getModel(monaco.Uri.parse(targetPath));
+      if (model && model.getValue() !== nextCode) {
+        suppressOnChangeRef.current = true;
+        try {
+          if (editor && editor.getModel() === model) {
+            editor.executeEdits('mendako-load', [
+              {
+                range: model.getFullModelRange(),
+                text: nextCode,
+                forceMoveMarkers: true,
+              },
+            ]);
+            editor.pushUndoStop();
+          } else {
+            model.setValue(nextCode);
+          }
+        } finally {
+          suppressOnChangeRef.current = false;
+        }
+      }
+
+      scheduleLanguageSync(nextCode);
+    },
+    [scheduleLanguageSync],
+  );
+
+  const loadSources = useCallback(
+    async (selectId?: string) => {
+      const list = await api.getScriptSources();
+      setSources(list);
+
+      const targetId = selectId ?? (list[0]?.id || undefined);
+      if (targetId) {
+        const details = await api.getScriptSource(targetId);
+        const nextCode = details.draftCode || DEFAULT_SCRIPT_TEMPLATE;
+        setActiveSource(details);
+        replaceActiveModelCode(getScriptModelPath(details.id), nextCode, false);
+      } else {
+        setActiveSource(null);
+        replaceActiveModelCode(getScriptModelPath(null), DEFAULT_SCRIPT_TEMPLATE, false);
+      }
+    },
+    [replaceActiveModelCode],
+  );
 
   useEffect(() => {
     void loadSources();
@@ -198,9 +289,10 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
     const client = new ScriptLanguageWsClient(
       applyDiagnosticsToEditor,
       (status, latency) => {
-        setWsStatus(status);
-        if (typeof latency === 'number') {
-          setWsLatencyMs(latency);
+        setWsStatus((prev) => (prev === status ? prev : status));
+        if (wsLatencyRef.current) {
+          wsLatencyRef.current.textContent =
+            status === 'connected' && typeof latency === 'number' ? ` (${latency} ms)` : '';
         }
       },
     );
@@ -213,12 +305,17 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
         client,
         (def) => setMetadataPreview(def),
       );
-      const initialValue = editorRef.current?.getValue() ?? code;
+      const initialValue = editorRef.current?.getValue() ?? codeRef.current;
+      codeRef.current = initialValue;
       void client.syncDiagnostics(initialValue).catch(() => {});
       void refreshSemanticTokens(client, initialValue);
     }
 
     return () => {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
       for (const d of disposables) {
         d.dispose();
       }
@@ -228,20 +325,6 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
       wsClientRef.current = null;
     };
   }, [applyDiagnosticsToEditor, monacoReady, refreshSemanticTokens]);
-
-  useEffect(() => {
-    const client = wsClientRef.current;
-    if (!client) return;
-
-    const timer = window.setTimeout(() => {
-      void client.syncDiagnostics(code).catch(() => {
-        // Ignore transient or cancelled WS diagnostics errors while typing
-      });
-      void refreshSemanticTokens(client, code);
-    }, 40);
-
-    return () => window.clearTimeout(timer);
-  }, [code, activeSource?.id, monacoReady, refreshSemanticTokens]);
 
   const handleEditorMount = (
     editor: MonacoStandaloneEditor,
@@ -256,7 +339,15 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
     });
 
     editor.onDidChangeCursorPosition((e) => {
-      setCursorPos({ line: e.position.lineNumber, column: e.position.column });
+      if (cursorStatusRef.current) {
+        cursorStatusRef.current.textContent = `Ln ${e.position.lineNumber}, Col ${e.position.column}`;
+      }
+    });
+
+    editor.onDidChangeModel(() => {
+      const nextValue = editor.getValue();
+      codeRef.current = nextValue;
+      scheduleLanguageSync(nextValue);
     });
 
     editor.addAction({
@@ -281,11 +372,21 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
   const handleSelectSource = async (id: string) => {
     if (activeSource?.id === id) return;
     setPublishResult(null);
+    const currentPath = getScriptModelPath(activeSource?.id);
+    dirtyByPathRef.current.set(currentPath, draftDirtyRef.current);
     try {
       const details = await api.getScriptSource(id);
+      const nextPath = getScriptModelPath(details.id);
+      const existingModel = monacoRef.current?.editor.getModel(monacoRef.current.Uri.parse(nextPath));
+      const nextCode = existingModel ? existingModel.getValue() : details.draftCode;
+      const nextDirty = existingModel ? (dirtyByPathRef.current.get(nextPath) ?? false) : false;
+
       setActiveSource(details);
-      setCode(details.draftCode);
-      setDraftDirty(false);
+      codeRef.current = nextCode;
+      draftDirtyRef.current = nextDirty;
+      setDraftDirty(nextDirty);
+      setEditorSeedCode(nextCode);
+      scheduleLanguageSync(nextCode);
     } catch (err) {
       appendOutput(false, err instanceof Error ? err.message : 'Failed to load script.', true);
     }
@@ -314,10 +415,13 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
 
   const handleSaveDraft = useCallback(async () => {
     if (!activeSource) return;
+    const currentCode = editorRef.current?.getValue() ?? codeRef.current;
     setSavingDraft(true);
     try {
-      const updated = await api.updateScriptDraft(activeSource.id, { draftCode: code });
+      const updated = await api.updateScriptDraft(activeSource.id, { draftCode: currentCode });
       setActiveSource(updated);
+      draftDirtyRef.current = false;
+      dirtyByPathRef.current.set(getScriptModelPath(updated.id), false);
       setDraftDirty(false);
       await loadSources(updated.id);
       appendOutput(true, `Draft saved for '${updated.scriptName}'.`, true);
@@ -326,9 +430,10 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
     } finally {
       setSavingDraft(false);
     }
-  }, [activeSource, appendOutput, code, loadSources]);
+  }, [activeSource, appendOutput, loadSources]);
 
   const handlePublish = useCallback(async () => {
+    const currentCode = editorRef.current?.getValue() ?? codeRef.current;
     setPublishing(true);
     setPublishResult(null);
     try {
@@ -337,18 +442,20 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
         const fallbackName = `CustomScript_${Date.now()}.cs`;
         const created = await api.createScriptSource({
           scriptName: fallbackName,
-          sourceCode: code,
+          sourceCode: currentCode,
         });
         targetId = created.id;
       }
 
       const res = await api.publishScript(targetId, {
-        code,
+        code: currentCode,
         note: publishNote.trim() || undefined,
       });
       setPublishResult(res);
       if (res.success) {
         setPublishNote('');
+        draftDirtyRef.current = false;
+        dirtyByPathRef.current.set(getScriptModelPath(targetId), false);
         setDraftDirty(false);
         appendOutput(
           true,
@@ -366,7 +473,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
     } finally {
       setPublishing(false);
     }
-  }, [activeSource?.id, appendOutput, code, loadSources, onCompiled, publishNote]);
+  }, [activeSource?.id, appendOutput, loadSources, onCompiled, publishNote]);
 
   useEffect(() => {
     saveHandlerRef.current = () => {
@@ -384,8 +491,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
       const res = await api.rollbackScriptVersion(activeSource.id, version.id);
       setPublishResult(res);
       if (res.success) {
-        setCode(version.sourceCode);
-        setDraftDirty(false);
+        replaceActiveModelCode(getScriptModelPath(activeSource.id), version.sourceCode, false);
         appendOutput(
           true,
           `Rolled back '${activeSource.scriptName}' to v${version.versionNumber} (${res.fromCache ? 'cache' : 'compiled'}).`,
@@ -426,9 +532,14 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
 
   const handleDeleteSource = async () => {
     if (!activeSource) return;
+    const deletedId = activeSource.id;
     const deletedName = activeSource.scriptName;
     try {
-      await api.deleteScriptSource(activeSource.id);
+      await api.deleteScriptSource(deletedId);
+      const deletedPath = getScriptModelPath(deletedId);
+      dirtyByPathRef.current.delete(deletedPath);
+      const monaco = monacoRef.current;
+      monaco?.editor.getModel(monaco.Uri.parse(deletedPath))?.dispose();
       setPublishResult(null);
       await loadSources();
       await onCompiled();
@@ -717,7 +828,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
                 onClick={() => void handlePublish()}
                 disabled={publishing}
                 title="Compile & Publish (Ctrl+Shift+B)"
-                className="inline-flex items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
               >
                 <Play className="h-3 w-3" />
                 {publishing ? 'Building...' : 'Publish & Build'}
@@ -730,31 +841,25 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
             <div className="min-w-0 flex-1 bg-[#1e1e1e]">
               <Editor
                 height="100%"
+                path={getScriptModelPath(activeSource?.id)}
                 defaultLanguage="csharp"
+                defaultValue={editorSeedCode}
+                keepCurrentModel
                 beforeMount={defineMendakoCSharpTheme}
                 theme={MENDAKO_CSHARP_THEME}
-                value={code}
                 onMount={handleEditorMount}
                 onChange={(value) => {
-                  setCode(value ?? '');
-                  setDraftDirty(true);
+                  if (suppressOnChangeRef.current) return;
+                  const next = value ?? '';
+                  codeRef.current = next;
+                  if (!draftDirtyRef.current) {
+                    draftDirtyRef.current = true;
+                    dirtyByPathRef.current.set(getScriptModelPath(activeSource?.id), true);
+                    setDraftDirty(true);
+                  }
+                  scheduleLanguageSync(next);
                 }}
-                options={{
-                  fontSize: 13,
-                  fontFamily: '"JetBrains Mono", Consolas, "Courier New", monospace',
-                  minimap: { enabled: false },
-                  scrollBeyondLastLine: false,
-                  automaticLayout: true,
-                  tabSize: 4,
-                  padding: { top: 12 },
-                  'semanticHighlighting.enabled': true,
-                  bracketPairColorization: { enabled: true },
-                  formatOnPaste: true,
-                  parameterHints: { enabled: true },
-                  quickSuggestions: { other: true, comments: false, strings: false },
-                  suggestOnTriggerCharacters: true,
-                  wordBasedSuggestions: 'off',
-                }}
+                options={SCRIPT_EDITOR_OPTIONS}
               />
             </div>
 
@@ -807,8 +912,11 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
                             <button
                               type="button"
                               onClick={() => {
-                                setCode(ver.sourceCode);
-                                setDraftDirty(true);
+                                replaceActiveModelCode(
+                                  getScriptModelPath(activeSource.id),
+                                  ver.sourceCode,
+                                  true,
+                                );
                               }}
                               className="rounded border border-[#3c3c3c] px-2 py-0.5 text-[11px] text-zinc-300 hover:border-zinc-500"
                             >
@@ -1068,7 +1176,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
             />
             <span>
               Roslyn: {wsStatus}
-              {wsStatus === 'connected' && wsLatencyMs !== null ? ` (${wsLatencyMs} ms)` : ''}
+              <span ref={wsLatencyRef} />
             </span>
           </span>
 
@@ -1093,9 +1201,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
           <span className="hidden text-zinc-500 lg:inline">
             Ctrl+. Quick Fix · F2 Rename · Shift+Alt+F Format
           </span>
-          <span>
-            Ln {cursorPos.line}, Col {cursorPos.column}
-          </span>
+          <span ref={cursorStatusRef}>Ln 1, Col 1</span>
           <span className="hidden sm:inline">Spaces: 4</span>
           <span>C#</span>
         </div>
@@ -1124,14 +1230,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
                 beforeMount={defineMendakoCSharpTheme}
                 theme={MENDAKO_CSHARP_THEME}
                 value={metadataPreview.previewCode ?? ''}
-                options={{
-                  readOnly: true,
-                  fontSize: 12,
-                  minimap: { enabled: false },
-                  scrollBeyondLastLine: false,
-                  automaticLayout: true,
-                  'semanticHighlighting.enabled': true,
-                }}
+                options={PREVIEW_EDITOR_OPTIONS}
               />
             </div>
           </div>
