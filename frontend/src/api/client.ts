@@ -46,6 +46,42 @@ export interface DnsRecordDto {
   isSystemManaged: boolean;
 }
 
+export interface DomainListDto {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  matchSubdomains: boolean;
+  refreshIntervalHours: number;
+  autoRefreshEnabled: boolean;
+  urls: string[];
+  domains: string[];
+  excludeDomains: string[];
+  referencedListIds: string[];
+  compiledDomainCount: number;
+  lastRefreshedAtUtc?: string | null;
+  lastError?: string | null;
+  updatedAtUtc: string;
+}
+
+export interface UpsertDomainListRequest {
+  name: string;
+  description?: string | null;
+  enabled: boolean;
+  matchSubdomains: boolean;
+  refreshIntervalHours: number;
+  autoRefreshEnabled: boolean;
+  urls: string[];
+  domains: string[];
+  excludeDomains: string[];
+  referencedListIds: string[];
+}
+
+export interface DomainListTestResult {
+  domain: string;
+  matched: boolean;
+}
+
 export interface DnsZoneDto {
   id: string;
   name: string;
@@ -599,4 +635,37 @@ export const api = {
       throw new Error(`HTTP ${response.status} on DELETE /api/dns-zones/${zoneId}/records/${recordId}`);
     }
   },
+  getDomainLists: () => requestJson<DomainListDto[]>('/api/domain-lists'),
+  createDomainList: (payload: UpsertDomainListRequest) =>
+    requestJson<DomainListDto>('/api/domain-lists', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateDomainList: (listId: string, payload: UpsertDomainListRequest) =>
+    requestJson<DomainListDto>(`/api/domain-lists/${encodeURIComponent(listId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteDomainList: async (listId: string): Promise<void> => {
+    const response = await fetch(`/api/domain-lists/${encodeURIComponent(listId)}`, {
+      method: 'DELETE',
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on DELETE /api/domain-lists/${listId}`);
+    }
+  },
+  refreshDomainList: (listId: string) =>
+    requestJson<DomainListDto>(`/api/domain-lists/${encodeURIComponent(listId)}/refresh`, {
+      method: 'POST',
+    }),
+  refreshAllDomainLists: () =>
+    requestJson<DomainListDto[]>('/api/domain-lists/refresh-all', {
+      method: 'POST',
+    }),
+  testDomainList: (listId: string, domain: string) =>
+    requestJson<DomainListTestResult>(
+      `/api/domain-lists/${encodeURIComponent(listId)}/test?domain=${encodeURIComponent(domain)}`,
+    ),
 };

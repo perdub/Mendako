@@ -2,6 +2,7 @@ using System.Text.Json;
 using Mendako.DTOs;
 using Mendako.Scripts;
 using Mendako.Scripts.Interfaces;
+using Mendako.Services;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Mendako.Controllers
@@ -10,9 +11,15 @@ namespace Mendako.Controllers
     [Route("api/pipeline")]
     public class PipelineController(
         GraphManager<DnsScript> graphManager,
-        ScriptManager<DnsScript> scriptManager) : ControllerBase
+        ScriptManager<DnsScript> scriptManager,
+        DomainListStore? domainListStore = null) : ControllerBase
     {
         private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+        private IReadOnlyList<string>? ResolvePropertyOptions(string source) =>
+            string.Equals(source, "DomainLists", StringComparison.Ordinal)
+                ? domainListStore?.GetAllListNames()
+                : null;
 
         [HttpGet]
         public ActionResult<PipelineGraphDetailsDto> Get([FromQuery] string graph = "dns")
@@ -28,7 +35,7 @@ namespace Mendako.Controllers
                 currentGraph = graphManager.CurrentGraph;
             }
 
-            return Ok(PipelineGraphMapper.ToGraphDto(currentGraph));
+            return Ok(PipelineGraphMapper.ToGraphDto(currentGraph, ResolvePropertyOptions));
         }
 
         [HttpPut]
@@ -54,7 +61,7 @@ namespace Mendako.Controllers
                     scriptManager);
 
                 await graphManager.SaveGraphAsync(nextGraph, note, null, cancellationToken).ConfigureAwait(false);
-                return Ok(PipelineGraphMapper.ToGraphDto(nextGraph));
+                return Ok(PipelineGraphMapper.ToGraphDto(nextGraph, ResolvePropertyOptions));
             }
             catch (ArgumentException ex)
             {
@@ -94,7 +101,7 @@ namespace Mendako.Controllers
                 item.Version.GraphHash,
                 item.Version.Note,
                 item.Version.CreatedAtUtc,
-                PipelineGraphMapper.ToGraphDto(item.Snapshot))).ToList();
+                PipelineGraphMapper.ToGraphDto(item.Snapshot, ResolvePropertyOptions))).ToList();
 
             return Ok(new PipelineGraphVersionsResponseDto(activeVersionId, draft, versionDtos));
         }
@@ -151,7 +158,7 @@ namespace Mendako.Controllers
             {
                 var restored = await graphManager.RollbackToVersionAsync(graph, versionId, cancellationToken)
                     .ConfigureAwait(false);
-                return Ok(PipelineGraphMapper.ToGraphDto(restored));
+                return Ok(PipelineGraphMapper.ToGraphDto(restored, ResolvePropertyOptions));
             }
             catch (KeyNotFoundException ex)
             {

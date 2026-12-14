@@ -16,7 +16,7 @@ partial class AppContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261214102932_AddDnsZonesAndRecords";
+    public override string LastMigrationId => "20261214172856_AddDomainLists";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -122,6 +122,71 @@ partial class AppContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("DnsZones");
+            });
+
+        modelBuilder.Entity("Mendako.Models.DomainList", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("AutoRefreshEnabled")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Description")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("DomainsJson")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("Enabled")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("ExcludeDomainsJson")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<int>("LastDomainCount")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("LastError")
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime?>("LastRefreshedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("MatchSubdomains")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("ReferencedListIdsJson")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<int>("RefreshIntervalHours")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("UrlsJson")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Name")
+                    .IsUnique();
+
+                b.ToTable("DomainLists");
             });
 
         modelBuilder.Entity("Mendako.Models.KeyValue", b =>

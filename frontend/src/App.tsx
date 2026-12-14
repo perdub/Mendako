@@ -21,6 +21,7 @@ const DnsPipelinePage = lazy(() =>
 );
 import { MainPage } from './pages/MainPage';
 import { DnsZonesPage } from './pages/DnsZonesPage';
+import { DomainListsPage } from './pages/DomainListsPage';
 import { ScriptsPage } from './pages/ScriptsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import {
@@ -36,6 +37,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/main': 'Main',
   '/dnspipeline': 'DNS Pipeline',
   '/dnszones': 'DNS Zones',
+  '/domainlists': 'Domain Lists',
   '/scripts': 'Scripts',
   '/certificates': 'Certificates',
   '/logs': 'Logs',
@@ -311,6 +313,10 @@ export default function App() {
             element={<ScriptsPage scripts={scripts} onCompiled={fetchAll} />}
           />
           <Route path="/dnszones" element={<DnsZonesPage />} />
+          <Route
+            path="/domainlists"
+            element={<DomainListsPage onListsChanged={fetchAll} />}
+          />
           <Route
             path="/certificates"
             element={<CertificatesPage onCertificatesChanged={fetchAll} />}

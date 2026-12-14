@@ -462,7 +462,20 @@ export function PipelineInspector({
                 }
 
                 if (prop.kind === 'enum') {
-                  const selectOptions = prop.options ?? [];
+                  const descriptorProp = descriptor?.properties.find((p) => p.key === prop.key);
+                  const baseOptions =
+                    descriptorProp?.options && descriptorProp.options.length > 0
+                      ? descriptorProp.options
+                      : (prop.options ?? []);
+                  const currentValue =
+                    prop.value === null || prop.value === undefined
+                      ? ''
+                      : String(prop.value);
+                  const selectOptions =
+                    currentValue && !baseOptions.includes(currentValue)
+                      ? [currentValue, ...baseOptions]
+                      : baseOptions;
+
                   return (
                     <div key={prop.key}>
                       <label className="block text-xs font-medium text-zinc-300">
@@ -473,22 +486,31 @@ export function PipelineInspector({
                           {prop.description}
                         </div>
                       )}
-                      <select
-                        disabled={effectiveReadOnly}
-                        value={
-                          prop.value === null || prop.value === undefined
-                            ? (selectOptions[0] ?? '')
-                            : String(prop.value)
-                        }
-                        onChange={(e) => updatePropertyValue(prop.key, e.target.value)}
-                        className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white focus:border-white focus:outline-none disabled:opacity-50"
-                      >
-                        {selectOptions.map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
-                      </select>
+                      {selectOptions.length === 0 ? (
+                        <div className="mt-1 rounded border border-[#3c3c3c] bg-[#141414] px-2.5 py-1.5 text-[11px] text-zinc-500">
+                          No options configured yet.
+                        </div>
+                      ) : (
+                        <select
+                          disabled={effectiveReadOnly}
+                          value={
+                            prop.key === 'ListName'
+                              ? currentValue
+                              : (currentValue || selectOptions[0] || '')
+                          }
+                          onChange={(e) => updatePropertyValue(prop.key, e.target.value)}
+                          className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white focus:border-white focus:outline-none disabled:opacity-50"
+                        >
+                          {!currentValue && prop.key === 'ListName' && (
+                            <option value="">-- Select Domain List --</option>
+                          )}
+                          {selectOptions.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </div>
                   );
                 }

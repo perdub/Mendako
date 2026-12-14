@@ -6,7 +6,7 @@ namespace Mendako.Dns.Filtering
         Allow = 1,
     }
 
-    public readonly record struct DomainPattern(string Domain, bool MatchSubdomains);
+    public readonly record struct DomainPattern(string Domain, bool MatchSubdomains, bool IsException = false);
 
     public interface IDomainMatcher
     {

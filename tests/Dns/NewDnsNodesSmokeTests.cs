@@ -23,9 +23,9 @@ namespace tests.Dns
         [Fact]
         public async Task Routing_MultiRecordResponse_And_TtlManager_WorkTogether()
         {
-            var route = new DnsDomainListRoute
+            var route = new DnsRoute
             {
-                Domains = ["*.local.test"],
+                _Regex = "(?i)\\.local\\.test$",
             };
             var typeRoute = new DnsRecordTypeRoute
             {

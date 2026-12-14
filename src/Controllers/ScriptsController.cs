@@ -3,6 +3,7 @@ using Mendako.DTOs;
 using Mendako.Scripts;
 using Mendako.Scripts.Interfaces;
 using Mendako.Scripts.Source;
+using Mendako.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -14,7 +15,8 @@ namespace Mendako.Controllers
         AppContext db,
         ScriptCompiler compiler,
         ScriptManager<DnsScript> scriptManager,
-        GraphManager<DnsScript> graphManager) : ControllerBase
+        GraphManager<DnsScript> graphManager,
+        DomainListStore? domainListStore = null) : ControllerBase
     {
         private const string DefaultTemplate = """
             public class CustomDnsScript : DnsScript
@@ -49,7 +51,11 @@ namespace Mendako.Controllers
         [HttpGet("catalog")]
         public ActionResult<IReadOnlyList<ScriptDescriptorDto>> GetCatalog()
         {
-            return Ok(PipelineGraphMapper.GetCatalog(scriptManager));
+            return Ok(PipelineGraphMapper.GetCatalog(
+                scriptManager,
+                source => string.Equals(source, "DomainLists", StringComparison.Ordinal)
+                    ? domainListStore?.GetAllListNames()
+                    : null));
         }
 
         [HttpPost("compile")]

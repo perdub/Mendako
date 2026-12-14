@@ -37,6 +37,8 @@ namespace Mendako
 
         public DbSet<DnsRecord> DnsRecords { get; set; }
 
+        public DbSet<DomainList> DomainLists { get; set; }
+
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
@@ -100,6 +102,11 @@ namespace Mendako
             modelBuilder.Entity<DnsRecord>(entity =>
             {
                 entity.HasIndex(record => new { record.DnsZoneId, record.Name, record.Type });
+            });
+
+            modelBuilder.Entity<DomainList>(entity =>
+            {
+                entity.HasIndex(list => list.Name).IsUnique();
             });
         }
 

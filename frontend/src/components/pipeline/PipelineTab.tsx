@@ -2330,17 +2330,18 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
                 <div className="rounded border border-[#2b2b2b] bg-[#1e1e1e] p-2">
                   <div className="font-medium text-white">1. Базовый AdBlock + кэш</div>
                   <div className="mt-0.5 text-zinc-400">
-                    Entry → Public Blocklist Match (<span className="text-zinc-200">On Match</span> →
-                    Block / Static Response; <span className="text-zinc-200">Fallback</span> → DNS Cache →
-                    Multi Upstream)
+                    Entry → Domain List Match (список из <span className="text-zinc-200">Domain Lists</span>:{' '}
+                    <span className="text-zinc-200">On Match</span> → Block / Static Response;{' '}
+                    <span className="text-zinc-200">Fallback</span> → DNS Cache → Multi Upstream)
                   </div>
                 </div>
                 <div className="rounded border border-[#2b2b2b] bg-[#1e1e1e] p-2">
                   <div className="font-medium text-white">2. Allowlist перед блоклистом</div>
                   <div className="mt-0.5 text-zinc-400">
-                    Entry → Custom Domain Match (разрешённые домены:{' '}
+                    Либо добавь исключения прямо в сам список (<span className="text-zinc-200">Exceptions</span>),
+                    либо поставь отдельный Domain List Match (Allowlist:{' '}
                     <span className="text-zinc-200">On Match</span> → DNS Cache;{' '}
-                    <span className="text-zinc-200">Fallback</span> → Public Blocklist Match)
+                    <span className="text-zinc-200">Fallback</span> → Domain List Match Blocklist)
                   </div>
                 </div>
                 <div className="rounded border border-[#2b2b2b] bg-[#1e1e1e] p-2">

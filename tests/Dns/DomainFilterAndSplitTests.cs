@@ -2,9 +2,16 @@ using ARSoft.Tools.Net;
 using ARSoft.Tools.Net.Dns;
 using Mendako.Dns;
 using Mendako.Dns.Filtering;
+using Mendako.DTOs;
+using Mendako.Repositories;
 using Mendako.Scripts.Default.Dns;
 using Mendako.Scripts.Interfaces;
+using Mendako.Services;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using AppContext = Mendako.AppContext;
 
 namespace tests.Dns
 {
@@ -92,55 +99,94 @@ namespace tests.Dns
         }
 
         [Fact]
-        public async Task DnsPublicListFilter_LoadsFileListBuildsCacheAndBranchesOnMatch()
+        public void FlatDomainTrie_And_HashSetMatcher_RespectInTreeExceptions()
         {
-            var tempDir = Path.Combine(Path.GetTempPath(), $"mendako-list-test-{Guid.NewGuid():N}");
+            DomainPattern[] patterns =
+            [
+                new("add.example.com", true),
+                new("subadd.add.example.com", false, IsException: true),
+                new("safe.add.example.com", true, IsException: true),
+                new("reblocked.safe.add.example.com", true, IsException: false),
+            ];
+
+            var trie = FlatDomainTrie.Build(patterns);
+            var hash = HashSetDomainMatcher.Build(patterns);
+
+            foreach (IDomainMatcher matcher in new IDomainMatcher[] { trie, hash })
+            {
+                Assert.True(matcher.IsMatch("add.example.com"));
+                Assert.True(matcher.IsMatch("ads.add.example.com"));
+                Assert.False(matcher.IsMatch("subadd.add.example.com"));
+                Assert.True(matcher.IsMatch("child.subadd.add.example.com"));
+                Assert.False(matcher.IsMatch("safe.add.example.com"));
+                Assert.False(matcher.IsMatch("api.safe.add.example.com"));
+                Assert.True(matcher.IsMatch("reblocked.safe.add.example.com"));
+            }
+        }
+
+        [Fact]
+        public async Task VirtualDomainLists_SupportExternalUrlsExceptionsReferencesCyclesAndFiltering()
+        {
+            var tempDir = Path.Combine(Path.GetTempPath(), $"mendako-vlist-{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
             var listFile = Path.Combine(tempDir, "list.txt");
             var cacheDir = Path.Combine(tempDir, "cache");
+            var dbPath = Path.Combine(tempDir, "test.db");
 
             try
             {
-                await File.WriteAllTextAsync(listFile, "0.0.0.0 badsite.test\n||doubleclick.test^\n");
+                await File.WriteAllTextAsync(listFile, "0.0.0.0 badsite.test\n||doubleclick.test^\n@@||good.doubleclick.test^\n");
 
-                var filter = new DnsPublicListFilter(NullLogger<DnsPublicListFilter>.Instance, null, cacheDir)
+                var services = new ServiceCollection();
+                services.AddLogging();
+                services.AddDbContext<AppContext>(o => o.UseSqlite($"Data Source={dbPath}"));
+                services.AddSingleton(sp => new DomainListStore(sp, NullLogger<DomainListStore>.Instance, null, cacheDir));
+                services.AddScoped<DomainListRepository>();
+
+                using var sp = services.BuildServiceProvider();
+                await using var scope = sp.CreateAsyncScope();
+                var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                await db.Database.MigrateAsync();
+
+                var repo = scope.ServiceProvider.GetRequiredService<DomainListRepository>();
+                var store = scope.ServiceProvider.GetRequiredService<DomainListStore>();
+
+                var baseList = await repo.CreateAsync(new UpsertDomainListRequest(
+                    Name: "Base Ads",
+                    Urls: [new Uri(listFile).AbsoluteUri],
+                    Domains: ["add.example.com"],
+                    ExcludeDomains: ["subadd.add.example.com"]));
+
+                var compositeList = await repo.CreateAsync(new UpsertDomainListRequest(
+                    Name: "Master Block",
+                    Domains: ["local.bad.test"],
+                    ReferencedListIds: [baseList.Id]));
+
+                // Reject circular reference baseList -> compositeList -> baseList
+                await Assert.ThrowsAsync<ArgumentException>(() => repo.UpdateAsync(
+                    baseList.Id,
+                    new UpsertDomainListRequest(
+                        Name: "Base Ads",
+                        ReferencedListIds: [compositeList.Id])));
+
+                var filter = new DnsDomainListFilter(store)
                 {
-                    Urls = [new Uri(listFile).AbsoluteUri],
-                    AutoRefreshEnabled = false,
+                    ListName = compositeList.Name,
+                    OnMatch = new DnsSetVerdict { VerdictMode = SetVerdictMode.Block, Next = new RecordingBlockScript() },
+                    Fallback = new RecordingPassScript(),
                 };
-
-                var count = await filter.RefreshListsAsync();
-                Assert.Equal(2, count);
-
-                var blockedLeaf = new RecordingBlockScript();
-                var nextLeaf = new RecordingPassScript();
-                filter.OnMatch = new DnsSetVerdict { VerdictMode = SetVerdictMode.Block, Next = blockedLeaf };
-                filter.Fallback = nextLeaf;
 
                 var blockedCtx = CreateContext("ads.DoubleClick.TEST");
                 await filter.Process(blockedCtx);
-                Assert.True(blockedCtx.Verdict.IsBlocked);
-                Assert.NotNull(blockedCtx.Response);
-                Assert.Equal(1, blockedLeaf.Invocations);
-                Assert.Equal(0, nextLeaf.Invocations);
+                Assert.Equal(ReturnCode.NxDomain, blockedCtx.Response?.ReturnCode);
 
-                var allowedCtx = CreateContext("clean.example.com");
-                await filter.Process(allowedCtx);
-                Assert.False(allowedCtx.Verdict.IsBlocked);
-                Assert.Equal(1, nextLeaf.Invocations);
-
-                // Re-creating node from disk cache immediately loads cached trie without calling RefreshListsAsync
-                var offlineFilter = new DnsPublicListFilter(NullLogger<DnsPublicListFilter>.Instance, null, cacheDir)
-                {
-                    Urls = [new Uri(listFile).AbsoluteUri],
-                    AutoRefreshEnabled = false,
-                };
-                await offlineFilter.Init();
-                Assert.Equal(2, offlineFilter.LoadedDomainCount);
-                Assert.True(offlineFilter.IsMatch("badsite.test"));
+                var exceptionCtx = CreateContext("subadd.add.example.com");
+                await filter.Process(exceptionCtx);
+                Assert.Null(exceptionCtx.Response);
             }
             finally
             {
+                SqliteConnection.ClearAllPools();
                 if (Directory.Exists(tempDir))
                 {
                     Directory.Delete(tempDir, recursive: true);
@@ -151,25 +197,16 @@ namespace tests.Dns
         [Fact]
         public async Task DnsSplitMerge_SupportsBlockBranchAndAllowOverrideInParallelAndSequential()
         {
-            var blockBranch = new DnsCustomDomainFilter
+            var blockBranch = new StubMatcherBranch
             {
-                Domains = ["||ads.example.com^", "||bad.example.org^"],
-                OnMatch = new DnsSetVerdict
-                {
-                    VerdictMode = SetVerdictMode.Block,
-                    Next = new RecordingBlockScript(),
-                },
+                Patterns = [new DomainPattern("ads.example.com", true), new DomainPattern("bad.example.org", true)],
+                OnMatch = new DnsSetVerdict { VerdictMode = SetVerdictMode.Block, Next = new RecordingBlockScript() },
             };
-            var allowBranch = new DnsCustomDomainFilter
+            var allowBranch = new StubMatcherBranch
             {
-                Domains = ["||good.ads.example.com^"],
-                OnMatch = new DnsSetVerdict
-                {
-                    VerdictMode = SetVerdictMode.Allow,
-                },
+                Patterns = [new DomainPattern("good.ads.example.com", true)],
+                OnMatch = new DnsSetVerdict { VerdictMode = SetVerdictMode.Allow },
             };
-            await blockBranch.Init();
-            await allowBranch.Init();
 
             var passNext = new RecordingPassScript();
             var split = new DnsSplitMerge
@@ -195,6 +232,22 @@ namespace tests.Dns
             Assert.False(allowedCtx.Verdict.EffectiveBlocked);
             Assert.Null(allowedCtx.Response);
             Assert.Equal(1, passNext.Invocations);
+        }
+
+        private sealed class StubMatcherBranch : DnsScript
+        {
+            private FlatDomainTrie? _trie;
+
+            public DomainPattern[] Patterns { get; set; } = [];
+            public DnsScript? OnMatch { get; set; }
+
+            public override ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
+            {
+                _trie ??= FlatDomainTrie.Build(Patterns);
+                return _trie.IsMatch(dnsContext.Domain) && OnMatch is not null
+                    ? OnMatch.Process(dnsContext, cancellationToken)
+                    : ValueTask.CompletedTask;
+            }
         }
 
         private static DnsContext CreateContext(string domain)

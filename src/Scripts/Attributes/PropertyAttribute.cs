@@ -7,5 +7,6 @@
         public string? Description { get; set; }
         public bool ReadOnly { get; set; } = false;
         public bool Hidden { get; set; } = false;
+        public string? OptionSource { get; set; }
     }
 }

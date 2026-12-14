@@ -19,7 +19,9 @@ namespace Mendako.Scripts
             Converters = { new JsonStringEnumConverter() },
         };
 
-        public static PipelineGraphDetailsDto ToGraphDto(ScriptGraph<DnsScript> graph)
+        public static PipelineGraphDetailsDto ToGraphDto(
+            ScriptGraph<DnsScript> graph,
+            Func<string, IReadOnlyList<string>?>? optionResolver = null)
         {
             ArgumentNullException.ThrowIfNull(graph);
 
@@ -33,7 +35,7 @@ namespace Mendako.Scripts
                     continue;
                 }
 
-                nodes.Add(ToNodeDto(instance, node, ReferenceEquals(node, graph.Enter)));
+                nodes.Add(ToNodeDto(instance, node, ReferenceEquals(node, graph.Enter), optionResolver));
             }
 
             return new PipelineGraphDetailsDto(
@@ -45,7 +47,9 @@ namespace Mendako.Scripts
                 Nodes: nodes);
         }
 
-        public static IReadOnlyList<ScriptDescriptorDto> GetCatalog(ScriptManager<DnsScript> scriptManager)
+        public static IReadOnlyList<ScriptDescriptorDto> GetCatalog(
+            ScriptManager<DnsScript> scriptManager,
+            Func<string, IReadOnlyList<string>?>? optionResolver = null)
         {
             ArgumentNullException.ThrowIfNull(scriptManager);
 
@@ -57,7 +61,7 @@ namespace Mendako.Scripts
                 .OrderBy(s => s, StringComparer.Ordinal))
             {
                 using var instance = scriptManager.GetScriptInstance(fullName);
-                var (properties, links) = ExtractNodeMembers(instance);
+                var (properties, links) = ExtractNodeMembers(instance, optionResolver);
                 var shortName = fullName.Split('.').LastOrDefault() ?? fullName;
                 var nodeAttr = instance.GetType().GetCustomAttribute<ScriptNodeAttribute>(inherit: false);
 
@@ -168,12 +172,16 @@ namespace Mendako.Scripts
             return graph;
         }
 
-        private static PipelineNodeDto ToNodeDto(ScriptInstance instance, DnsScript node, bool isEnter)
+        private static PipelineNodeDto ToNodeDto(
+            ScriptInstance instance,
+            DnsScript node,
+            bool isEnter,
+            Func<string, IReadOnlyList<string>?>? optionResolver = null)
         {
             var isMissing = node is MissingScriptPlaceholder;
             var (properties, links) = node is MissingScriptPlaceholder missing
                 ? ExtractMissingMembers(missing)
-                : ExtractNodeMembers(node);
+                : ExtractNodeMembers(node, optionResolver);
 
             var graphObjectDto = new GraphObjectDto(
                 VisibleName: instance.graphObject.VisibleName,
@@ -273,7 +281,7 @@ namespace Mendako.Scripts
         }
 
         private static (IReadOnlyList<PipelineNodePropertyDto> Properties, IReadOnlyList<PipelineNodeLinkDto> Links)
-            ExtractNodeMembers(DnsScript node)
+            ExtractNodeMembers(DnsScript node, Func<string, IReadOnlyList<string>?>? optionResolver = null)
         {
             var properties = new List<PipelineNodePropertyDto>();
             var links = new List<PipelineNodeLinkDto>();
@@ -306,6 +314,16 @@ namespace Mendako.Scripts
                 }
 
                 var (kind, elementKind, options) = DescribePropertyType(prop.PropertyType);
+                if (!string.IsNullOrWhiteSpace(attr.OptionSource) && optionResolver is not null)
+                {
+                    var dynamicOptions = optionResolver(attr.OptionSource);
+                    if (dynamicOptions is not null)
+                    {
+                        kind = "enum";
+                        elementKind = null;
+                        options = dynamicOptions;
+                    }
+                }
                 var rawValue = prop.GetValue(node);
                 JsonElement? serializedValue = rawValue is null
                     ? null

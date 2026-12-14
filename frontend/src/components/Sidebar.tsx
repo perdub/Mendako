@@ -8,6 +8,7 @@ import {
   Globe,
   Home,
   Layers,
+  ListFilter,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
@@ -131,6 +132,15 @@ export function Sidebar({
                 >
                   <Globe className="h-4 w-4 shrink-0" />
                   {sidebarOpen && <span>DNS Zones</span>}
+                </NavLink>
+
+                <NavLink
+                  to="/domainlists"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
+                >
+                  <ListFilter className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>Domain Lists</span>}
                 </NavLink>
               </div>
             )}

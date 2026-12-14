@@ -6,23 +6,30 @@ namespace Mendako.Dns.Filtering
     public static class DomainListParser
     {
         private static readonly SearchValues<char> AdGuardTerminators = SearchValues.Create("^$/?");
-        public static List<DomainPattern> ParseLines(IEnumerable<string> lines, bool defaultMatchSubdomains = true)
+        public static List<DomainPattern> ParseLines(
+            IEnumerable<string> lines,
+            bool defaultMatchSubdomains = true,
+            bool includeExceptions = false,
+            bool forceAsException = false)
         {
             ArgumentNullException.ThrowIfNull(lines);
 
             var patterns = new List<DomainPattern>();
             foreach (var rawLine in lines)
             {
-                if (TryParseLine(rawLine, defaultMatchSubdomains, out var pattern))
+                if (TryParseLine(rawLine, defaultMatchSubdomains, out var pattern, includeExceptions))
                 {
-                    patterns.Add(pattern);
+                    patterns.Add(forceAsException ? pattern with { IsException = true } : pattern);
                 }
             }
 
             return patterns;
         }
 
-        public static List<DomainPattern> ParseReader(TextReader reader, bool defaultMatchSubdomains = true)
+        public static List<DomainPattern> ParseReader(
+            TextReader reader,
+            bool defaultMatchSubdomains = true,
+            bool includeExceptions = false)
         {
             ArgumentNullException.ThrowIfNull(reader);
 
@@ -30,7 +37,7 @@ namespace Mendako.Dns.Filtering
             string? rawLine;
             while ((rawLine = reader.ReadLine()) is not null)
             {
-                if (TryParseLine(rawLine, defaultMatchSubdomains, out var pattern))
+                if (TryParseLine(rawLine, defaultMatchSubdomains, out var pattern, includeExceptions))
                 {
                     patterns.Add(pattern);
                 }
@@ -39,7 +46,11 @@ namespace Mendako.Dns.Filtering
             return patterns;
         }
 
-        public static bool TryParseLine(ReadOnlySpan<char> rawLine, bool defaultMatchSubdomains, out DomainPattern pattern)
+        public static bool TryParseLine(
+            ReadOnlySpan<char> rawLine,
+            bool defaultMatchSubdomains,
+            out DomainPattern pattern,
+            bool includeExceptions = false)
         {
             pattern = default;
 
@@ -66,10 +77,21 @@ namespace Mendako.Dns.Filtering
                 }
             }
 
-            // Ignore AdGuard exception rules in standard blocklists (`@@||...`)
+            // Handle AdGuard exception prefix (`@@||...` or `@@domain`)
+            var isException = false;
             if (line.StartsWith("@@", StringComparison.Ordinal))
             {
-                return false;
+                if (!includeExceptions)
+                {
+                    return false;
+                }
+
+                isException = true;
+                line = line[2..].TrimStart();
+                if (line.IsEmpty)
+                {
+                    return false;
+                }
             }
 
             // Ignore cosmetic/element hiding rules
@@ -97,7 +119,7 @@ namespace Mendako.Dns.Filtering
                     line = line[..sepIdx];
                 }
 
-                return TryNormalizeDomain(line, matchSubdomains: true, out pattern);
+                return TryNormalizeDomain(line, matchSubdomains: true, isException, out pattern);
             }
 
             // Hosts-file entry: <IP> <domain> [aliases...]
@@ -120,7 +142,7 @@ namespace Mendako.Dns.Filtering
                         return false;
                     }
 
-                    return TryNormalizeDomain(hostSlice, defaultMatchSubdomains, out pattern);
+                    return TryNormalizeDomain(hostSlice, defaultMatchSubdomains, isException, out pattern);
                 }
 
                 return false;
@@ -129,15 +151,15 @@ namespace Mendako.Dns.Filtering
             // Wildcard syntax: *.domain.tld or .domain.tld
             if (line.StartsWith("*.", StringComparison.Ordinal))
             {
-                return TryNormalizeDomain(line[2..], matchSubdomains: true, out pattern);
+                return TryNormalizeDomain(line[2..], matchSubdomains: true, isException, out pattern);
             }
 
             if (line.StartsWith('.'))
             {
-                return TryNormalizeDomain(line[1..], matchSubdomains: true, out pattern);
+                return TryNormalizeDomain(line[1..], matchSubdomains: true, isException, out pattern);
             }
 
-            return TryNormalizeDomain(line, defaultMatchSubdomains, out pattern);
+            return TryNormalizeDomain(line, defaultMatchSubdomains, isException, out pattern);
         }
 
         private static bool IsLocalHostsNoise(ReadOnlySpan<char> host)
@@ -150,7 +172,7 @@ namespace Mendako.Dns.Filtering
                 || host.Equals("ip6-loopback", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static bool TryNormalizeDomain(ReadOnlySpan<char> raw, bool matchSubdomains, out DomainPattern pattern)
+        private static bool TryNormalizeDomain(ReadOnlySpan<char> raw, bool matchSubdomains, bool isException, out DomainPattern pattern)
         {
             pattern = default;
             var span = raw.Trim().Trim('.');
@@ -184,7 +206,7 @@ namespace Mendako.Dns.Filtering
                 return false;
             }
 
-            pattern = new DomainPattern(new string(buffer), matchSubdomains);
+            pattern = new DomainPattern(new string(buffer), matchSubdomains, isException);
             return true;
         }
     }

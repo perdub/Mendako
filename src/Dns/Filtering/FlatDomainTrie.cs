@@ -14,6 +14,8 @@ namespace Mendako.Dns.Filtering
             None = 0,
             Terminal = 1,
             MatchSubdomains = 2,
+            AllowTerminal = 4,
+            AllowSubdomains = 8,
         }
 
         private readonly record struct TrieNode(int EdgeStart, ushort EdgeCount, TrieNodeFlags Flags);
@@ -69,15 +71,27 @@ namespace Mendako.Dns.Filtering
                 }
 
                 var terminalNode = builders[nodeIdx];
-                if ((terminalNode.Flags & TrieNodeFlags.Terminal) == 0)
+                var isNewTerminal = (terminalNode.Flags & (TrieNodeFlags.Terminal | TrieNodeFlags.AllowTerminal)) == 0;
+                if (isNewTerminal)
                 {
                     domainCount++;
                 }
 
-                terminalNode.Flags |= TrieNodeFlags.Terminal;
-                if (pattern.MatchSubdomains)
+                if (pattern.IsException)
                 {
-                    terminalNode.Flags |= TrieNodeFlags.MatchSubdomains;
+                    terminalNode.Flags |= TrieNodeFlags.AllowTerminal;
+                    if (pattern.MatchSubdomains)
+                    {
+                        terminalNode.Flags |= TrieNodeFlags.AllowSubdomains;
+                    }
+                }
+                else
+                {
+                    terminalNode.Flags |= TrieNodeFlags.Terminal;
+                    if (pattern.MatchSubdomains)
+                    {
+                        terminalNode.Flags |= TrieNodeFlags.MatchSubdomains;
+                    }
                 }
 
                 builders[nodeIdx] = terminalNode;
@@ -122,6 +136,7 @@ namespace Mendako.Dns.Filtering
                 return false;
             }
 
+            var matched = false;
             var nodeIdx = 0;
             for (var i = span.Length - 1; i >= 0; i--)
             {
@@ -130,23 +145,40 @@ namespace Mendako.Dns.Filtering
                 var nextIdx = FindChild(_edges, node.EdgeStart, node.EdgeCount, ch);
                 if (nextIdx < 0)
                 {
-                    return false;
+                    return matched;
                 }
 
                 nodeIdx = nextIdx;
                 var flags = _nodes[nodeIdx].Flags;
                 if (i == 0)
                 {
-                    return (flags & TrieNodeFlags.Terminal) != 0;
+                    if ((flags & TrieNodeFlags.AllowTerminal) != 0)
+                    {
+                        return false;
+                    }
+
+                    if ((flags & TrieNodeFlags.Terminal) != 0)
+                    {
+                        return true;
+                    }
+
+                    return matched;
                 }
 
-                if (span[i - 1] == '.' && (flags & TrieNodeFlags.MatchSubdomains) != 0)
+                if (span[i - 1] == '.')
                 {
-                    return true;
+                    if ((flags & TrieNodeFlags.AllowSubdomains) != 0)
+                    {
+                        matched = false;
+                    }
+                    else if ((flags & TrieNodeFlags.MatchSubdomains) != 0)
+                    {
+                        matched = true;
+                    }
                 }
             }
 
-            return false;
+            return matched;
         }
 
         private static int FindChild(TrieEdge[] edges, int start, int count, char key)
