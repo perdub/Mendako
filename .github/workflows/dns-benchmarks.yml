@@ -1,0 +1,243 @@
+name: DNS Benchmarks (dnspyre)
+
+on:
+  workflow_dispatch:
+    inputs:
+      preset:
+        description: 'Benchmark preset (quick ~5m, balanced ~25m, thorough ~45m)'
+        required: true
+        type: choice
+        default: 'balanced'
+        options:
+          - quick
+          - balanced
+          - thorough
+      servers:
+        description: 'Comma-separated servers (mendako,adguard,technitium,pihole,coredns,unbound)'
+        required: true
+        default: 'mendako,adguard,technitium,pihole,coredns,unbound'
+      repeats:
+        description: 'Number of passes per server to average'
+        required: true
+        default: '3'
+      cooldown_secs:
+        description: 'Cooldown pause (seconds) between repeats (e.g. 120-420)'
+        required: true
+        default: '120'
+      upstream_delay_ms:
+        description: 'Artificial delay on local mock upstream (ms)'
+        required: true
+        default: '0'
+      shuffle_servers:
+        description: 'Randomize server execution order in each repeat pass'
+        required: true
+        type: boolean
+        default: true
+      seed:
+        description: 'RNG seed for reproducible shuffle order and Zipf/cold datasets'
+        required: true
+        default: '42'
+      bench_ref:
+        description: 'Git branch holding benchmarks/ harness & dataset generator'
+        required: true
+        default: 'benchmarks'
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout Mendako target branch
+        uses: actions/checkout@v4
+
+      - name: Checkout benchmark scripts & dataset generator from benchmarks branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.bench_ref }}
+          path: _benchmarks
+          sparse-checkout: |
+            benchmarks
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Set up .NET 11 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install OpenSSL for benchmark TLS certificates
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssl
+
+      - name: Install dnspyre & build mock-upstream
+        run: |
+          mkdir -p _bundle/bin _bundle/scripts
+          go install github.com/tantalor93/dnspyre/v3@latest
+          cp "$(go env GOPATH)/bin/dnspyre" _bundle/bin/dnspyre
+          cd _benchmarks/benchmarks/mock-upstream
+          go mod tidy
+          go build -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/_bundle/bin/mock-upstream" .
+
+      - name: Build Mendako (.NET Release + Rust ingress Release)
+        run: |
+          cd ingress
+          cargo build --release --jobs "$(nproc)"
+          cd ..
+          dotnet publish src/Mendako.csproj -c Release -p:TieredPGO=true -o _bundle/mendako
+          cp ingress/target/release/libmendako_ingress.so _bundle/mendako/
+
+      - name: Prepare Tranco 1M, blocklist datasets & TLS certs
+        run: |
+          python3 _benchmarks/benchmarks/prepare_datasets.py \
+            --out-dir _bundle \
+            --mode "${{ inputs.preset }}" \
+            --seed "${{ inputs.seed }}"
+          cp _benchmarks/benchmarks/*.py _benchmarks/benchmarks/requirements.txt _bundle/scripts/
+
+      - name: Upload prepared bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-bundle-${{ github.run_id }}
+          path: _bundle
+          retention-days: 1
+
+  benchmark:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Download prepared bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: bench-bundle-${{ github.run_id }}
+          path: bench-work
+
+      - name: Set up .NET 11 runtime & diagnostics
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install OS runtime deps & dotnet-counters
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libmsquic openssl util-linux
+          dotnet tool install --global dotnet-counters || true
+          echo "${HOME}/.dotnet/tools" >> "$GITHUB_PATH"
+          chmod +x bench-work/bin/dnspyre bench-work/bin/mock-upstream
+
+      - name: Pre-pull selected competitor Docker images
+        run: |
+          SERVERS=",${{ inputs.servers }},"
+          if [[ "$SERVERS" == *",adguard,"* ]]; then docker pull adguard/adguardhome:latest; fi
+          if [[ "$SERVERS" == *",technitium,"* ]]; then docker pull technitium/dns-server:latest; fi
+          if [[ "$SERVERS" == *",pihole,"* ]]; then docker pull pihole/pihole:latest; fi
+          if [[ "$SERVERS" == *",coredns,"* ]]; then docker pull coredns/coredns:latest; fi
+          if [[ "$SERVERS" == *",unbound,"* ]]; then docker pull mvance/unbound:latest; fi
+
+      - name: Detect CPU topology & run benchmark passes on single VM
+        run: |
+          TOTAL_CPUS=$(nproc)
+          if [ "$TOTAL_CPUS" -ge 4 ]; then
+            SERVER_CPUS="0-1"
+            LOAD_CPUS="2-$((TOTAL_CPUS - 1))"
+          elif [ "$TOTAL_CPUS" -ge 2 ]; then
+            SERVER_CPUS="0"
+            LOAD_CPUS="1"
+          else
+            SERVER_CPUS="0"
+            LOAD_CPUS="0"
+          fi
+          echo "Using SERVER_CPUS=${SERVER_CPUS}, LOAD_CPUS=${LOAD_CPUS}"
+
+          SHUFFLE_FLAG="--shuffle-servers"
+          if [ "${{ inputs.shuffle_servers }}" != "true" ]; then
+            SHUFFLE_FLAG="--no-shuffle-servers"
+          fi
+
+          mkdir -p bench-results
+          python3 bench-work/scripts/run_benchmarks.py \
+            --work-dir bench-work \
+            --out-dir bench-results \
+            --preset "${{ inputs.preset }}" \
+            --servers "${{ inputs.servers }}" \
+            --repeats "${{ inputs.repeats }}" \
+            --cooldown-secs "${{ inputs.cooldown_secs }}" \
+            --upstream-delay-ms "${{ inputs.upstream_delay_ms }}" \
+            --seed "${{ inputs.seed }}" \
+            "$SHUFFLE_FLAG" \
+            --server-cpus "${SERVER_CPUS}" \
+            --load-cpus "${LOAD_CPUS}" \
+            --dnspyre-bin "${PWD}/bench-work/bin/dnspyre" \
+            --mock-upstream-bin "${PWD}/bench-work/bin/mock-upstream" \
+            --mendako-dll "${PWD}/bench-work/mendako/Mendako.dll"
+
+      - name: Upload raw benchmark JSON
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: raw-results-${{ github.run_id }}
+          path: bench-results
+          retention-days: 3
+
+  report:
+    needs: benchmark
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download bundle scripts
+        uses: actions/download-artifact@v4
+        with:
+          name: bench-bundle-${{ github.run_id }}
+          path: bench-work
+          pattern: scripts/**
+
+      - name: Download raw benchmark results
+        uses: actions/download-artifact@v4
+        with:
+          name: raw-results-${{ github.run_id }}
+          path: bench-results
+
+      - name: Set up Python & plotting libraries
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Generate Python charts & Markdown report
+        run: |
+          python3 -m pip install -r bench-work/scripts/requirements.txt
+          if [ -f bench-results/summary.json ]; then
+            python3 bench-work/scripts/plot_results.py --results-dir bench-results
+            if [ -f bench-results/REPORT.md ]; then
+              cat bench-results/REPORT.md >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            echo "summary.json missing; benchmark job did not finish cleanly." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload charts & benchmark report artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dns-benchmark-results-${{ inputs.preset }}-${{ github.run_id }}
+          path: |
+            bench-results/*.png
+            bench-results/*.json
+            bench-results/REPORT.md
