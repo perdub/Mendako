@@ -1,0 +1,125 @@
+name: DNS Benchmarks (dnspyre)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Benchmark depth (quick = ~4m check, full = 30-50m complete suite)'
+        required: true
+        type: choice
+        default: 'quick'
+        options:
+          - quick
+          - full
+      servers:
+        description: 'Comma-separated servers (mendako,adguard,technitium,pihole,coredns,unbound)'
+        required: true
+        default: 'mendako,adguard,technitium,pihole,coredns,unbound'
+      repeats:
+        description: 'Number of passes per server to average'
+        required: true
+        default: '3'
+      cooldown_secs:
+        description: 'Cooldown pause (seconds) between repeats (e.g. 120-420)'
+        required: true
+        default: '120'
+      upstream_delay_ms:
+        description: 'Artificial delay on local mock upstream (ms)'
+        required: true
+        default: '0'
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Set up .NET 11 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install runtime & Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libmsquic openssl util-linux
+          python3 -m pip install -r benchmarks/requirements.txt
+
+      - name: Install dnspyre & build mock-upstream
+        run: |
+          go install github.com/tantalor93/dnspyre/v3@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          mkdir -p benchmarks/work
+          cd benchmarks/mock-upstream
+          go mod tidy
+          go build -o ../work/mock-upstream .
+
+      - name: Build Mendako (.NET + Rust ingress)
+        run: |
+          cd ingress
+          cargo build --release --jobs "$(nproc)"
+          cd ..
+          dotnet publish src/Mendako.csproj -c Release -o benchmarks/work/mendako
+          cp ingress/target/release/libmendako_ingress.so benchmarks/work/mendako/
+
+      - name: Prepare Tranco 1M & blocklist datasets
+        run: |
+          python3 benchmarks/prepare_datasets.py --out-dir benchmarks/work --mode "${{ inputs.mode }}"
+
+      - name: Detect CPU topology & run benchmarks
+        run: |
+          TOTAL_CPUS=$(nproc)
+          if [ "$TOTAL_CPUS" -ge 4 ]; then
+            SERVER_CPUS="0-1"
+            LOAD_CPUS="2-$((TOTAL_CPUS - 1))"
+          elif [ "$TOTAL_CPUS" -ge 2 ]; then
+            SERVER_CPUS="0"
+            LOAD_CPUS="1"
+          else
+            SERVER_CPUS="0"
+            LOAD_CPUS="0"
+          fi
+          echo "Using SERVER_CPUS=${SERVER_CPUS}, LOAD_CPUS=${LOAD_CPUS}"
+
+          python3 benchmarks/run_benchmarks.py \
+            --work-dir benchmarks/work \
+            --out-dir benchmarks/results \
+            --mode "${{ inputs.mode }}" \
+            --servers "${{ inputs.servers }}" \
+            --repeats "${{ inputs.repeats }}" \
+            --cooldown-secs "${{ inputs.cooldown_secs }}" \
+            --upstream-delay-ms "${{ inputs.upstream_delay_ms }}" \
+            --server-cpus "${SERVER_CPUS}" \
+            --load-cpus "${LOAD_CPUS}"
+
+      - name: Generate Python charts & Markdown report
+        run: |
+          python3 benchmarks/plot_results.py --results-dir benchmarks/results
+          if [ -f benchmarks/results/REPORT.md ]; then
+            cat benchmarks/results/REPORT.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload charts & benchmark JSON artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dns-benchmark-results-${{ inputs.mode }}
+          path: |
+            benchmarks/results/*.png
+            benchmarks/results/*.json
+            benchmarks/results/REPORT.md
