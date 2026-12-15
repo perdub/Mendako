@@ -44,7 +44,7 @@ on:
 
 jobs:
   prepare:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - name: Checkout Mendako target branch
@@ -115,9 +115,40 @@ jobs:
 
   benchmark:
     needs: prepare
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
+      - name: Clean noisy runner daemons, prune Docker & check headroom
+        run: |
+          echo "=== Running services before cleanup ==="
+          systemctl list-units --type=service --state=running --no-pager || true
+          echo "=== Pre-existing Docker containers / images ==="
+          docker ps -a || true
+          docker images || true
+
+          NOISY_SERVICES=(
+            snapd.service snapd.socket
+            unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
+            apport.service packagekit.service fwupd.service multipathd.service
+            postgresql.service mysql.service mongod.service redis-server.service
+            man-db.timer fstrim.timer motd-news.timer
+          )
+          for svc in "${NOISY_SERVICES[@]}"; do
+            if systemctl is-active --quiet "$svc" 2>/dev/null; then
+              echo "Stopping noisy unit: $svc"
+              sudo systemctl stop "$svc" || true
+            fi
+          done
+
+          # Remove any pre-existing containers/images before pulling target DNS servers
+          CONTAINERS=$(docker ps -aq || true)
+          if [ -n "$CONTAINERS" ]; then
+            docker rm -f $CONTAINERS || true
+          fi
+          docker system prune -af --volumes || true
+          sudo swapoff -a || true
+          df -h /
+
       - name: Download prepared bundle
         uses: actions/download-artifact@v4
         with:
@@ -150,6 +181,7 @@ jobs:
           if [[ "$SERVERS" == *",pihole,"* ]]; then docker pull pihole/pihole:latest; fi
           if [[ "$SERVERS" == *",coredns,"* ]]; then docker pull coredns/coredns:latest; fi
           if [[ "$SERVERS" == *",unbound,"* ]]; then docker pull mvance/unbound:latest; fi
+          sync
 
       - name: Detect CPU topology & run benchmark passes on single VM
         run: |
@@ -199,7 +231,7 @@ jobs:
   report:
     needs: benchmark
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Download bundle scripts
