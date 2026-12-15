@@ -511,19 +511,18 @@ def start_single_server(
     server_name: str,
     work_dir: Path,
     server_cpus: str,
-    mendako_dll: Path | None,
+    mendako_target: Path | str | None,
     sample_blocked: str | None = None,
 ) -> ServerInstance:
     starter = SERVER_STARTERS[server_name]
     if server_name == "mendako":
-        if mendako_dll is None or not mendako_dll.exists():
-            raise FileNotFoundError(f"Mendako.dll not found at {mendako_dll}")
+        target = mendako_target or "mendako:bench"
         return starter(
             work_dir,
             server_cpus,
             "127.0.0.1",
             20053,
-            mendako_dll,
+            target,
             sample_blocked=sample_blocked,
         )
     return starter(work_dir, server_cpus, "127.0.0.1", 20053, sample_blocked=sample_blocked)
@@ -566,7 +565,7 @@ def run_one_pass_for_server(
     mock_upstream_bin: Path,
     server_cpus: str,
     load_cpus: str,
-    mendako_dll: Path | None,
+    mendako_target: Path | str | None,
     preset: str,
     transports: list[str],
     sample_blocked: str | None = None,
@@ -577,7 +576,7 @@ def run_one_pass_for_server(
         server_name,
         work_dir,
         server_cpus,
-        mendako_dll,
+        mendako_target,
         sample_blocked=sample_blocked,
     )
     ep = inst.endpoint
@@ -760,8 +759,11 @@ def main() -> None:
     parser.add_argument("--upstream-delay-ms", type=int, default=0)
     parser.add_argument("--dnspyre-bin", default="dnspyre")
     parser.add_argument("--mock-upstream-bin", type=Path, default=Path("benchmarks/work/mock-upstream"))
-    parser.add_argument("--mendako-dll", type=Path, default=Path("benchmarks/work/mendako/Mendako.dll"))
+    parser.add_argument("--mendako-image", default="mendako:bench")
+    parser.add_argument("--mendako-dll", type=Path, default=None)
     args = parser.parse_args()
+
+    mendako_target: Path | str = args.mendako_dll.resolve() if args.mendako_dll else args.mendako_image
 
     preset = "thorough" if args.preset == "full" else args.preset
     work_dir = args.work_dir.resolve()
@@ -825,7 +827,7 @@ def main() -> None:
                         mock_upstream_bin=args.mock_upstream_bin,
                         server_cpus=args.server_cpus,
                         load_cpus=args.load_cpus,
-                        mendako_dll=args.mendako_dll.resolve() if args.mendako_dll else None,
+                        mendako_target=mendako_target,
                         preset=preset,
                         transports=transports,
                         sample_blocked=sample_blocked,
@@ -847,7 +849,7 @@ def main() -> None:
                 "load_cpus": args.load_cpus,
                 "upstream_delay_ms": args.upstream_delay_ms,
                 "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "host": collect_host_info(),
+                "host": collect_host_info(args.mendako_image if not args.mendako_dll else None),
             },
             "servers": {
                 s: aggregate_server_passes(passes)
@@ -870,7 +872,7 @@ def main() -> None:
         mock_log.close()
 
 
-def collect_host_info() -> dict[str, Any]:
+def collect_host_info(mendako_image: str | None = None) -> dict[str, Any]:
     """Collect concise hardware/OS specifications of the benchmark host."""
     info: dict[str, Any] = {
         "hostname": platform.node(),
@@ -916,6 +918,16 @@ def collect_host_info() -> dict[str, Any]:
             info["dotnet_version"] = res.stdout.strip()
     except Exception:
         pass
+    if not info["dotnet_version"] and mendako_image:
+        try:
+            res = subprocess.run(
+                ["docker", "run", "--rm", "--entrypoint", "dotnet", mendako_image, "--version"],
+                capture_output=True, text=True, timeout=10,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                info["dotnet_version"] = f"{res.stdout.strip()} (container)"
+        except Exception:
+            pass
     return info
 
 

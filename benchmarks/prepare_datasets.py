@@ -19,7 +19,9 @@ TRANCO_URLS = [
 ]
 
 BLOCKLIST_URLS = [
-    "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/pro.mini.txt",
+    "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.mini-onlydomains.txt",
+    "https://gitlab.com/hagezi/mirror/-/raw/main/wildcard/pro.mini-onlydomains.txt",
+    "https://codeberg.org/hagezi/mirror2/raw/branch/main/wildcard/pro.mini-onlydomains.txt",
     "https://small.oisd.nl/domainswild2",
 ]
 

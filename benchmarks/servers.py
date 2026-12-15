@@ -626,7 +626,7 @@ def start_mendako(
     server_cpus: str,
     upstream_host: str,
     upstream_port: int,
-    mendako_dll: Path,
+    mendako_target: Path | str = "mendako:bench",
     sample_blocked: str | None = None,
 ) -> ServerInstance:
     run_dir = work_dir / f"run_mendako_{uuid.uuid4().hex[:8]}"
@@ -634,53 +634,107 @@ def start_mendako(
     data_dir.mkdir(parents=True, exist_ok=True)
     log_path = run_dir / "mendako.log"
 
-    env = os.environ.copy()
-    env["MENDAKO_DATA_DIR"] = str(data_dir)
-    env["WebServer__HttpPort"] = "21080"
-    env["WebServer__HttpsPort"] = "21443"
-    env["ASPNETCORE_URLS"] = "http://127.0.0.1:21080;https://127.0.0.1:21443"
-    env["ASPNETCORE_ENVIRONMENT"] = "Production"
-    env["Logging__LogLevel__Default"] = "Warning"
-    env["Logging__LogLevel__Microsoft.AspNetCore"] = "Warning"
-    env["WebServer__DisableHttpsRedirection"] = "true"
-    env["Ingress__Disable"] = "true"
-    env["Dns__ListenAddress"] = "127.0.0.1"
-    env["Dns__Port"] = "21053"
-    env["Dns__DotPort"] = "21853"
-    env["Dns__DoqPort"] = "21853"
-    env["Dns__QueryLogging"] = "false"
-    env["DOTNET_gcServer"] = "1"
-    env["DOTNET_TieredPGO"] = "1"
-    env["DOTNET_ReadyToRun"] = "1"
-    env["DOTNET_GCHeapHardLimit"] = "0x80000000"  # 2 GB fair cap
+    use_process = isinstance(mendako_target, Path) or (
+        isinstance(mendako_target, str) and mendako_target.endswith(".dll") and Path(mendako_target).exists()
+    )
 
-    cmd = ["taskset", "-c", server_cpus, "dotnet", str(mendako_dll)]
-    log_fp = log_path.open("w", encoding="utf-8")
     t0 = time.perf_counter()
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(mendako_dll.parent),
-        env=env,
-        stdout=log_fp,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
+    if use_process:
+        dll_path = Path(mendako_target)
+        env = os.environ.copy()
+        env["MENDAKO_DATA_DIR"] = str(data_dir)
+        env["WebServer__HttpPort"] = "21080"
+        env["WebServer__HttpsPort"] = "21443"
+        env["ASPNETCORE_URLS"] = "http://127.0.0.1:21080;https://127.0.0.1:21443"
+        env["ASPNETCORE_ENVIRONMENT"] = "Production"
+        env["Logging__LogLevel__Default"] = "Warning"
+        env["Logging__LogLevel__Microsoft.AspNetCore"] = "Warning"
+        env["WebServer__DisableHttpsRedirection"] = "true"
+        env["Ingress__Disable"] = "true"
+        env["Dns__ListenAddress"] = "127.0.0.1"
+        env["Dns__Port"] = "21053"
+        env["Dns__DotPort"] = "21853"
+        env["Dns__DoqPort"] = "21853"
+        env["Dns__QueryLogging"] = "false"
+        env["DOTNET_gcServer"] = "1"
+        env["DOTNET_TieredPGO"] = "1"
+        env["DOTNET_ReadyToRun"] = "1"
+        env["DOTNET_GCHeapHardLimit"] = "0x80000000"
 
-    inst = ServerInstance(
-        endpoint=ServerEndpoint(
-            name="mendako",
-            display_name="Mendako",
-            udp_port=21053,
-            tcp_port=21053,
-            dot_port=21853,
-            doh_url="https://127.0.0.1:21443/dns-query",
-            doq_port=21853,
-        ),
-        mode="process",
-        server_cpus=server_cpus,
-        process=proc,
-        data_dir=run_dir,
-    )
+        cmd = ["taskset", "-c", server_cpus, "dotnet", str(dll_path)]
+        log_fp = log_path.open("w", encoding="utf-8")
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(dll_path.parent),
+            env=env,
+            stdout=log_fp,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        inst = ServerInstance(
+            endpoint=ServerEndpoint(
+                name="mendako",
+                display_name="Mendako",
+                udp_port=21053,
+                tcp_port=21053,
+                dot_port=21853,
+                doh_url="https://127.0.0.1:21443/dns-query",
+                doq_port=21853,
+            ),
+            mode="process",
+            server_cpus=server_cpus,
+            process=proc,
+            data_dir=run_dir,
+        )
+    else:
+        image_name = str(mendako_target)
+        cid = subprocess.check_output(
+            [
+                "docker",
+                "run",
+                "-d",
+                "--rm",
+                "--network=host",
+                f"--cpuset-cpus={server_cpus}",
+                "--memory=2g",
+                "-e", "MENDAKO_DATA_DIR=/data",
+                "-e", "WebServer__HttpPort=21080",
+                "-e", "WebServer__HttpsPort=21443",
+                "-e", "ASPNETCORE_URLS=http://127.0.0.1:21080;https://127.0.0.1:21443",
+                "-e", "ASPNETCORE_ENVIRONMENT=Production",
+                "-e", "Logging__LogLevel__Default=Warning",
+                "-e", "Logging__LogLevel__Microsoft.AspNetCore=Warning",
+                "-e", "WebServer__DisableHttpsRedirection=true",
+                "-e", "Ingress__Disable=true",
+                "-e", "Dns__ListenAddress=127.0.0.1",
+                "-e", "Dns__Port=21053",
+                "-e", "Dns__DotPort=21853",
+                "-e", "Dns__DoqPort=21853",
+                "-e", "Dns__QueryLogging=false",
+                "-e", "DOTNET_gcServer=1",
+                "-e", "DOTNET_TieredPGO=1",
+                "-e", "DOTNET_ReadyToRun=1",
+                "-e", "DOTNET_GCHeapHardLimit=0x80000000",
+                "-v", f"{data_dir}:/data",
+                image_name,
+            ],
+            text=True,
+        ).strip()
+        inst = ServerInstance(
+            endpoint=ServerEndpoint(
+                name="mendako",
+                display_name="Mendako",
+                udp_port=21053,
+                tcp_port=21053,
+                dot_port=21853,
+                doh_url="https://127.0.0.1:21443/dns-query",
+                doq_port=21853,
+            ),
+            mode="docker",
+            server_cpus=server_cpus,
+            container_id=cid,
+            data_dir=run_dir,
+        )
 
     try:
         wait_for_http("http://127.0.0.1:21080/api/auth/status", timeout_s=60)
@@ -791,9 +845,18 @@ def start_mendako(
         inst.idle_rss_mb = get_idle_rss_mb(inst)
         return inst
     except Exception as exc:
-        inst.stop()
         log_tail = ""
-        if log_path.exists():
+        if inst.container_id:
+            try:
+                logs_res = subprocess.run(
+                    ["docker", "logs", "--tail", "50", inst.container_id],
+                    capture_output=True, text=True, timeout=5,
+                )
+                log_tail = (logs_res.stdout + logs_res.stderr)[-1500:]
+            except Exception:
+                pass
+        inst.stop()
+        if not log_tail and log_path.exists():
             log_tail = log_path.read_text(encoding="utf-8", errors="ignore")[-1500:]
         raise RuntimeError(f"{exc}\n--- mendako.log tail ---\n{log_tail}") from exc
 
