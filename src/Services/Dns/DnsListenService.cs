@@ -356,7 +356,10 @@ namespace Mendako.Services
                     Interlocked.Increment(ref _blockedQueries);
                 }
 
-                DnsRecordHelper.RestoreQuestionCasing(dnsContext.Request, dnsContext.Response);
+                if (!dnsContext.SkipCasingRestore)
+                {
+                    DnsRecordHelper.RestoreQuestionCasing(dnsContext.Request, dnsContext.Response);
+                }
                 eventArgs.Response = dnsContext.Response;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

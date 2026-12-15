@@ -16,12 +16,16 @@ namespace Mendako.Scripts.Default.Dns
     [ScriptNode(Name = "DNS Cache (FusionCache)", Category = "Resolvers", Description = "Caches DNS responses by TTL with AdGuard-style optimistic fail-safe, eager refresh, and hot-domain background updates.")]
     public sealed class DnsCacheNode(ILogger<DnsCacheNode> logger) : DnsScript
     {
-        private readonly ConcurrentDictionary<string, HotEntryMeta> _hotTracker = new(StringComparer.Ordinal);
+        private const int MaxL1Entries = 65_536;
+
+        private readonly ConcurrentDictionary<DnsCacheStructKey, L1CacheEntry> _l1Cache = new();
+        private readonly ConcurrentDictionary<DnsCacheStructKey, HotEntryMeta> _hotTracker = new();
         private readonly Lock _lifecycleLock = new();
 
         private FusionCache? _cache;
         private FusionCacheEntryOptions? _cachedEntryOptions;
         private CancellationTokenSource? _hotRefreshCts;
+        private int _evictingL1;
 
         [Property(Name = "Min TTL (Seconds)", Description = "Minimum TTL cached for positive answers.")]
         public int MinTtlSeconds { get; set; } = 5;
@@ -84,17 +88,42 @@ namespace Mendako.Scripts.Default.Dns
             return ValueTask.CompletedTask;
         }
 
-        public override async ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
+        public override ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
         {
-            var question = dnsContext.Request?.Questions.FirstOrDefault();
-            if (question is null || Next is null)
+            var request = dnsContext.Request;
+            var questions = request?.Questions;
+            if (questions is null || questions.Count == 0 || Next is null)
             {
-                if (Next is not null)
-                {
-                    await Next.Process(dnsContext, cancellationToken).ConfigureAwait(false);
-                }
-                return;
+                return Next is not null
+                    ? Next.Process(dnsContext, cancellationToken)
+                    : ValueTask.CompletedTask;
             }
+
+            var cache = Volatile.Read(ref _cache);
+            if (cache is not null)
+            {
+                var question = questions[0];
+                var l1Key = new DnsCacheStructKey(question.Name, question.RecordType, question.RecordClass, request!.IsDnsSecOk);
+                if (_l1Cache.TryGetValue(l1Key, out var l1))
+                {
+                    var now = DateTime.UtcNow;
+                    if (now < l1.EagerRefreshAtUtc)
+                    {
+                        TrackHit(in l1Key, l1.Payload);
+                        dnsContext.Response = MaterializeResponse(dnsContext, question.Name, l1.Payload, now);
+                        dnsContext.SkipCasingRestore = true;
+                        return ValueTask.CompletedTask;
+                    }
+                }
+            }
+
+            return ProcessSlowAsync(dnsContext, cancellationToken);
+        }
+
+        private async ValueTask ProcessSlowAsync(DnsContext dnsContext, CancellationToken cancellationToken)
+        {
+            var request = dnsContext.Request!;
+            var question = request.Questions[0];
 
             var cache = Volatile.Read(ref _cache);
             if (cache is null)
@@ -103,8 +132,9 @@ namespace Mendako.Scripts.Default.Dns
                 cache = Volatile.Read(ref _cache)!;
             }
 
+            var l1Key = new DnsCacheStructKey(question.Name, question.RecordType, question.RecordClass, request.IsDnsSecOk);
             var normalizedDomain = dnsContext.NormalizedDomain;
-            var cacheKey = BuildCacheKey(normalizedDomain, question.RecordType, question.RecordClass, dnsContext.Request.IsDnsSecOk);
+            var cacheKey = BuildCacheKey(normalizedDomain, question.RecordType, question.RecordClass, request.IsDnsSecOk);
             var entryOptions = Volatile.Read(ref _cachedEntryOptions) ?? BuildEntryOptions();
 
             try
@@ -113,20 +143,23 @@ namespace Mendako.Scripts.Default.Dns
                     cacheKey,
                     (ctx, ct) => FetchDownstreamAsync(
                         ctx,
+                        l1Key,
                         cacheKey,
                         normalizedDomain,
                         question.RecordType,
                         question.RecordClass,
-                        dnsContext.Request.IsDnsSecOk,
+                        request.IsDnsSecOk,
                         dnsContext.TransportProtocol,
                         dnsContext.RemoteEndpoint,
                         ct),
                     entryOptions,
                     cancellationToken).ConfigureAwait(false);
 
-                TrackHit(cacheKey, normalizedDomain, question.RecordType, question.RecordClass, dnsContext.Request.IsDnsSecOk, cached);
+                TrackHit(in l1Key, cached);
+                StoreL1IfFresh(in l1Key, cached);
 
-                dnsContext.Response = MaterializeResponse(dnsContext, normalizedDomain, question.Name, cached);
+                dnsContext.Response = MaterializeResponse(dnsContext, question.Name, cached, DateTime.UtcNow);
+                dnsContext.SkipCasingRestore = true;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -135,7 +168,7 @@ namespace Mendako.Scripts.Default.Dns
             catch (Exception ex)
             {
                 logger.LogDebug(ex, "DNS cache lookup/refresh failed for {Domain}; passing directly downstream.", normalizedDomain);
-                await Next.Process(dnsContext, cancellationToken).ConfigureAwait(false);
+                await Next!.Process(dnsContext, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -175,6 +208,7 @@ namespace Mendako.Scripts.Default.Dns
 
         private async Task<CachedDnsPayload> FetchDownstreamAsync(
             FusionCacheFactoryExecutionContext<CachedDnsPayload> ctx,
+            DnsCacheStructKey l1Key,
             string cacheKey,
             string normalizedDomain,
             RecordType recordType,
@@ -211,6 +245,8 @@ namespace Mendako.Scripts.Default.Dns
             if (isNegative && !CacheNegativeResponses)
             {
                 ctx.Options.Duration = TimeSpan.Zero;
+                ctx.Options.IsFailSafeEnabled = false;
+                _l1Cache.TryRemove(l1Key, out _);
                 return ToCachedPayload(response, TimeSpan.Zero);
             }
 
@@ -222,7 +258,8 @@ namespace Mendako.Scripts.Default.Dns
             ctx.Options.Duration = duration;
 
             var payload = ToCachedPayload(response, duration);
-            UpdateHotMetaOnStore(cacheKey, normalizedDomain, recordType, recordClass, dnsSecOk, payload);
+            UpdateHotMetaOnStore(in l1Key, cacheKey, normalizedDomain, payload);
+            StoreL1Entry(in l1Key, payload);
             return payload;
         }
 
@@ -248,26 +285,14 @@ namespace Mendako.Scripts.Default.Dns
             return Math.Clamp(minObserved, minBound, maxBound);
         }
 
-        private static CachedDnsPayload ToCachedPayload(DnsMessage response, TimeSpan duration)
-        {
-            return new CachedDnsPayload(
-                response.ReturnCode,
-                response.IsAuthoritiveAnswer,
-                DateTime.UtcNow,
-                duration,
-                CloneWithNormalizedNames(response.AnswerRecords),
-                CloneWithNormalizedNames(response.AuthorityRecords),
-                CloneWithNormalizedNames(response.AdditionalRecords));
-        }
-
-        private static CachedRecord[] CloneWithNormalizedNames(List<DnsRecordBase> records)
+        private static DnsRecordBase[] CloneWithoutOpt(List<DnsRecordBase> records)
         {
             if (records.Count == 0)
             {
                 return [];
             }
 
-            var list = new List<CachedRecord>(records.Count);
+            var list = new List<DnsRecordBase>(records.Count);
             foreach (var r in records)
             {
                 if (r is OptRecord)
@@ -275,55 +300,72 @@ namespace Mendako.Scripts.Default.Dns
                     continue;
                 }
 
-                list.Add(new CachedRecord(
-                    DnsRecordHelper.CloneRecord(r, r.TimeToLive),
-                    r.Name.ToString().TrimEnd('.').ToLowerInvariant()));
+                list.Add(DnsRecordHelper.CloneRecord(r, r.TimeToLive));
             }
 
             return [.. list];
         }
 
-        private DnsMessage MaterializeResponse(DnsContext callerContext, string normalizedQuestion, DomainName originalQuestionName, CachedDnsPayload cached)
+        private static CachedDnsPayload ToCachedPayload(DnsMessage response, TimeSpan duration)
+        {
+            return new CachedDnsPayload(
+                response.ReturnCode,
+                response.IsAuthoritiveAnswer,
+                DateTime.UtcNow,
+                duration,
+                CloneWithoutOpt(response.AnswerRecords),
+                CloneWithoutOpt(response.AuthorityRecords),
+                CloneWithoutOpt(response.AdditionalRecords));
+        }
+
+        private DnsMessage MaterializeResponse(
+            DnsContext callerContext,
+            DomainName originalQuestionName,
+            CachedDnsPayload cached,
+            DateTime utcNow)
         {
             var response = callerContext.CreateResponse(cached.ReturnCode);
             response.IsAuthoritiveAnswer = cached.IsAuthoritative;
 
-            var elapsedSeconds = Math.Max(0, (int)(DateTime.UtcNow - cached.StoredAtUtc).TotalSeconds);
+            var elapsedSeconds = Math.Max(0, (int)(utcNow - cached.StoredAtUtc).TotalSeconds);
             var remainingSeconds = (int)cached.EffectiveDuration.TotalSeconds - elapsedSeconds;
             var isStale = remainingSeconds <= 0;
             var fallbackStaleTtl = Math.Max(1, StaleServedTtlSeconds);
 
-            foreach (var entry in cached.AnswerRecords)
+            var answers = cached.AnswerRecords;
+            for (var i = 0; i < answers.Length; i++)
             {
-                var nextTtl = isStale ? fallbackStaleTtl : Math.Max(1, entry.Record.TimeToLive - elapsedSeconds);
-                var overrideName = string.Equals(entry.NormalizedName, normalizedQuestion, StringComparison.Ordinal)
+                var record = answers[i];
+                var nextTtl = isStale ? fallbackStaleTtl : Math.Max(1, record.TimeToLive - elapsedSeconds);
+                var overrideName = AreDomainNamesEqualIgnoreCase(record.Name, originalQuestionName)
                     ? originalQuestionName
                     : null;
-                response.AnswerRecords.Add(DnsRecordHelper.CloneRecord(entry.Record, nextTtl, overrideName));
+                response.AnswerRecords.Add(DnsRecordHelper.CloneRecord(record, nextTtl, overrideName));
             }
 
-            foreach (var entry in cached.AuthorityRecords)
+            var authorities = cached.AuthorityRecords;
+            for (var i = 0; i < authorities.Length; i++)
             {
-                var nextTtl = isStale ? fallbackStaleTtl : Math.Max(1, entry.Record.TimeToLive - elapsedSeconds);
-                response.AuthorityRecords.Add(DnsRecordHelper.CloneRecord(entry.Record, nextTtl));
+                var record = authorities[i];
+                var nextTtl = isStale ? fallbackStaleTtl : Math.Max(1, record.TimeToLive - elapsedSeconds);
+                var overrideName = AreDomainNamesEqualIgnoreCase(record.Name, originalQuestionName)
+                    ? originalQuestionName
+                    : null;
+                response.AuthorityRecords.Add(DnsRecordHelper.CloneRecord(record, nextTtl, overrideName));
             }
 
-            foreach (var entry in cached.AdditionalRecords)
+            var additionals = cached.AdditionalRecords;
+            for (var i = 0; i < additionals.Length; i++)
             {
-                var nextTtl = isStale ? fallbackStaleTtl : Math.Max(1, entry.Record.TimeToLive - elapsedSeconds);
-                response.AdditionalRecords.Add(DnsRecordHelper.CloneRecord(entry.Record, nextTtl));
+                var record = additionals[i];
+                var nextTtl = isStale ? fallbackStaleTtl : Math.Max(1, record.TimeToLive - elapsedSeconds);
+                response.AdditionalRecords.Add(DnsRecordHelper.CloneRecord(record, nextTtl));
             }
 
             return response;
         }
 
-        private void TrackHit(
-            string key,
-            string normalizedDomain,
-            RecordType recordType,
-            RecordClass recordClass,
-            bool dnsSecOk,
-            CachedDnsPayload payload)
+        private void TrackHit(in DnsCacheStructKey key, CachedDnsPayload payload)
         {
             if (!AutoRefreshHotEnabled || payload.EffectiveDuration <= TimeSpan.Zero)
             {
@@ -341,16 +383,16 @@ namespace Mendako.Scripts.Default.Dns
                 return;
             }
 
+            var normalizedDomain = NormalizeDomainName(key.Name);
+            var cacheKey = BuildCacheKey(normalizedDomain, key.RecordType, key.RecordClass, key.DnsSecOk);
             var refreshDelay = payload.EffectiveDuration * (Math.Clamp(EagerRefreshPercent, 50, 95) / 100.0);
-            _hotTracker.TryAdd(key, new HotEntryMeta(normalizedDomain, recordType, recordClass, dnsSecOk, payload.StoredAtUtc + refreshDelay));
+            _hotTracker.TryAdd(key, new HotEntryMeta(cacheKey, normalizedDomain, payload.StoredAtUtc + refreshDelay));
         }
 
         private void UpdateHotMetaOnStore(
-            string key,
+            in DnsCacheStructKey key,
+            string cacheKey,
             string normalizedDomain,
-            RecordType recordType,
-            RecordClass recordClass,
-            bool dnsSecOk,
             CachedDnsPayload payload)
         {
             if (!AutoRefreshHotEnabled || payload.EffectiveDuration <= TimeSpan.Zero)
@@ -367,7 +409,97 @@ namespace Mendako.Scripts.Default.Dns
             }
             else if (_hotTracker.Count < Math.Max(16, HotRefreshMaxKeys))
             {
-                _hotTracker.TryAdd(key, new HotEntryMeta(normalizedDomain, recordType, recordClass, dnsSecOk, refreshAt));
+                _hotTracker.TryAdd(key, new HotEntryMeta(cacheKey, normalizedDomain, refreshAt));
+            }
+        }
+
+        private void StoreL1Entry(in DnsCacheStructKey key, CachedDnsPayload payload)
+        {
+            if (payload.EffectiveDuration <= TimeSpan.Zero)
+            {
+                _l1Cache.TryRemove(key, out _);
+                return;
+            }
+
+            var expiresAt = payload.StoredAtUtc + payload.EffectiveDuration;
+            if (DateTime.UtcNow >= expiresAt)
+            {
+                _l1Cache.TryRemove(key, out _);
+                return;
+            }
+
+            var eagerRefreshAt = EagerRefreshPercent is > 0 and < 100
+                ? payload.StoredAtUtc + payload.EffectiveDuration * (EagerRefreshPercent / 100.0)
+                : expiresAt;
+
+            if (_l1Cache.Count >= MaxL1Entries && !_l1Cache.ContainsKey(key))
+            {
+                EvictL1IfNeeded();
+            }
+
+            _l1Cache[key] = new L1CacheEntry(payload, expiresAt, eagerRefreshAt);
+        }
+
+        private void StoreL1IfFresh(in DnsCacheStructKey key, CachedDnsPayload payload)
+        {
+            if (payload.EffectiveDuration <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            var eagerRefreshAt = EagerRefreshPercent is > 0 and < 100
+                ? payload.StoredAtUtc + payload.EffectiveDuration * (EagerRefreshPercent / 100.0)
+                : payload.StoredAtUtc + payload.EffectiveDuration;
+
+            if (DateTime.UtcNow < eagerRefreshAt)
+            {
+                StoreL1Entry(in key, payload);
+            }
+        }
+
+        private void EvictL1IfNeeded()
+        {
+            if (Interlocked.CompareExchange(ref _evictingL1, 1, 0) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                var now = DateTime.UtcNow;
+                var removed = 0;
+                const int targetRemovals = MaxL1Entries / 8;
+
+                foreach (var kvp in _l1Cache)
+                {
+                    if (now >= kvp.Value.ExpiresAtUtc && _l1Cache.TryRemove(kvp.Key, out _))
+                    {
+                        removed++;
+                        if (removed >= targetRemovals)
+                        {
+                            return;
+                        }
+                    }
+                }
+
+                if (_l1Cache.Count >= MaxL1Entries)
+                {
+                    foreach (var kvp in _l1Cache)
+                    {
+                        if (_l1Cache.TryRemove(kvp.Key, out _))
+                        {
+                            removed++;
+                            if (removed >= targetRemovals)
+                            {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref _evictingL1, 0);
             }
         }
 
@@ -388,6 +520,7 @@ namespace Mendako.Scripts.Default.Dns
                             break;
                         }
 
+                        var l1Key = kvp.Key;
                         var meta = kvp.Value;
                         if (meta.Hits < threshold || now < meta.RefreshAtUtc)
                         {
@@ -397,14 +530,15 @@ namespace Mendako.Scripts.Default.Dns
                         try
                         {
                             var refreshed = await cache.GetOrSetAsync<CachedDnsPayload>(
-                                kvp.Key,
+                                meta.CacheKey,
                                 (ctx, ct) => FetchDownstreamAsync(
                                     ctx,
-                                    kvp.Key,
+                                    l1Key,
+                                    meta.CacheKey,
                                     meta.NormalizedDomain,
-                                    meta.RecordType,
-                                    meta.RecordClass,
-                                    meta.DnsSecOk,
+                                    l1Key.RecordType,
+                                    l1Key.RecordClass,
+                                    l1Key.DnsSecOk,
                                     TransportProtocol.Udp,
                                     null,
                                     ct),
@@ -413,6 +547,7 @@ namespace Mendako.Scripts.Default.Dns
                                     .SetFailSafe(OptimisticEnabled),
                                 cancellationToken).ConfigureAwait(false);
 
+                            StoreL1Entry(in l1Key, refreshed);
                             if (refreshed.EffectiveDuration > TimeSpan.Zero)
                             {
                                 var delay = refreshed.EffectiveDuration * (Math.Clamp(EagerRefreshPercent, 50, 95) / 100.0);
@@ -425,7 +560,7 @@ namespace Mendako.Scripts.Default.Dns
                         }
                         catch (Exception ex)
                         {
-                            logger.LogDebug(ex, "Proactive hot cache refresh failed for {Key}.", kvp.Key);
+                            logger.LogDebug(ex, "Proactive hot cache refresh failed for {Key}.", meta.CacheKey);
                         }
                     }
                 }
@@ -463,7 +598,40 @@ namespace Mendako.Scripts.Default.Dns
             }
 
             cache?.Dispose();
+            _l1Cache.Clear();
             _hotTracker.Clear();
+        }
+
+        private static bool AreDomainNamesEqualIgnoreCase(DomainName left, DomainName right)
+        {
+            if (ReferenceEquals(left, right))
+            {
+                return true;
+            }
+
+            var leftLabels = left.Labels;
+            var rightLabels = right.Labels;
+            if (leftLabels.Length != rightLabels.Length)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < leftLabels.Length; i++)
+            {
+                if (!string.Equals(leftLabels[i], rightLabels[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static string NormalizeDomainName(DomainName name)
+        {
+            return name.Labels.Length == 0
+                ? string.Empty
+                : string.Join('.', name.Labels).ToLowerInvariant();
         }
 
         private static string BuildCacheKey(string normalizedDomain, RecordType type, RecordClass recordClass, bool dnsSecOk)
@@ -471,30 +639,72 @@ namespace Mendako.Scripts.Default.Dns
             return $"{normalizedDomain}|{(int)type}|{(int)recordClass}|{(dnsSecOk ? 1 : 0)}";
         }
 
-        private sealed record CachedRecord(DnsRecordBase Record, string NormalizedName);
+        private readonly struct DnsCacheStructKey : IEquatable<DnsCacheStructKey>
+        {
+            public readonly DomainName Name;
+            public readonly RecordType RecordType;
+            public readonly RecordClass RecordClass;
+            public readonly bool DnsSecOk;
+            private readonly int _hashCode;
+
+            public DnsCacheStructKey(DomainName name, RecordType recordType, RecordClass recordClass, bool dnsSecOk)
+            {
+                Name = name;
+                RecordType = recordType;
+                RecordClass = recordClass;
+                DnsSecOk = dnsSecOk;
+
+                var hc = new HashCode();
+                hc.Add((int)recordType);
+                hc.Add((int)recordClass);
+                hc.Add(dnsSecOk);
+
+                var labels = name.Labels;
+                for (var i = 0; i < labels.Length; i++)
+                {
+                    hc.Add(StringComparer.OrdinalIgnoreCase.GetHashCode(labels[i]));
+                }
+
+                _hashCode = hc.ToHashCode();
+            }
+
+            public bool Equals(DnsCacheStructKey other) =>
+                _hashCode == other._hashCode
+                && RecordType == other.RecordType
+                && RecordClass == other.RecordClass
+                && DnsSecOk == other.DnsSecOk
+                && AreDomainNamesEqualIgnoreCase(Name, other.Name);
+
+            public override bool Equals(object? obj) => obj is DnsCacheStructKey other && Equals(other);
+
+            public override int GetHashCode() => _hashCode;
+        }
+
+        private sealed class L1CacheEntry(CachedDnsPayload payload, DateTime expiresAtUtc, DateTime eagerRefreshAtUtc)
+        {
+            public CachedDnsPayload Payload { get; } = payload;
+            public DateTime ExpiresAtUtc { get; } = expiresAtUtc;
+            public DateTime EagerRefreshAtUtc { get; } = eagerRefreshAtUtc;
+        }
 
         private sealed record CachedDnsPayload(
             ReturnCode ReturnCode,
             bool IsAuthoritative,
             DateTime StoredAtUtc,
             TimeSpan EffectiveDuration,
-            CachedRecord[] AnswerRecords,
-            CachedRecord[] AuthorityRecords,
-            CachedRecord[] AdditionalRecords);
+            DnsRecordBase[] AnswerRecords,
+            DnsRecordBase[] AuthorityRecords,
+            DnsRecordBase[] AdditionalRecords);
 
         private sealed class HotEntryMeta(
+            string cacheKey,
             string normalizedDomain,
-            RecordType recordType,
-            RecordClass recordClass,
-            bool dnsSecOk,
             DateTime refreshAtUtc)
         {
             private int _hits = 1;
 
+            public string CacheKey { get; } = cacheKey;
             public string NormalizedDomain { get; } = normalizedDomain;
-            public RecordType RecordType { get; } = recordType;
-            public RecordClass RecordClass { get; } = recordClass;
-            public bool DnsSecOk { get; } = dnsSecOk;
             public DateTime RefreshAtUtc { get; set; } = refreshAtUtc;
 
             public int Hits => Volatile.Read(ref _hits);

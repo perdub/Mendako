@@ -253,7 +253,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Generate Python charts & Markdown report
+      - name: Generate Python charts, Markdown & PDF report
         run: |
           python3 -m pip install -r bench-work/scripts/requirements.txt
           if [ -f bench-results/summary.json ]; then
@@ -274,3 +274,4 @@ jobs:
             bench-results/*.png
             bench-results/*.json
             bench-results/REPORT.md
+            bench-results/REPORT.pdf
