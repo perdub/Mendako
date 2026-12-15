@@ -779,9 +779,27 @@ def plot_radar_and_pareto(servers: dict[str, Any], out_dir: Path) -> Path:
     return out
 
 
+def _format_host_lines(meta: dict[str, Any]) -> list[str]:
+    host = meta.get("host") or {}
+    if not host:
+        return []
+    cpu_model = str(host.get("cpu_model") or "—")
+    cores = host.get("cpu_cores_total") or "?"
+    ram = host.get("ram_total_gb")
+    ram_str = f"{ram:.1f} ГБ RAM" if ram else "RAM —"
+    os_name = str(host.get("os") or "—")
+    kernel = str(host.get("kernel") or "—")
+    arch = str(host.get("arch") or "—")
+    dotnet = str(host.get("dotnet_version") or "").strip()
+    line1 = f"Хост ({arch}): CPU {cpu_model} ({cores} vCPU), {ram_str}"
+    line2 = f"ОС: {os_name} (ядро {kernel})" + (f"   |   .NET SDK/Runtime: {dotnet}" if dotnet else "")
+    return [line1, line2]
+
+
 def write_markdown_report(summary: dict[str, Any], out_dir: Path) -> None:
     meta = summary.get("meta", {})
     servers = summary.get("servers", {})
+    host_lines = _format_host_lines(meta)
     lines = [
         "# Результаты бенчмарков DNS-серверов",
         "",
@@ -794,12 +812,16 @@ def write_markdown_report(summary: dict[str, Any], out_dir: Path) -> None:
             f"- **Привязка ядер**: сервер `{meta.get('server_cpus', '?')}`, генератор нагрузки `{meta.get('load_cpus', '?')}` "
             f"| **Дата (UTC)**: `{meta.get('timestamp_utc', '?')}`"
         ),
+    ]
+    for hl in host_lines:
+        lines.append(f"- **{hl.split(':', 1)[0]}**: {hl.split(':', 1)[1].strip()}")
+    lines.extend([
         "",
         "## 1. Пропускная способность и надёжность (UDP, среднее ± σ)",
         "",
         "| Сервер | Cold RPS (mean ± σ) | Cold Valid % | Hot RPS (mean ± σ) | Hot Valid % | Hit % | Ускорение кэша |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ]
+    ])
     for srv in servers.values():
         c = srv.get("cold", {})
         h = srv.get("hot", {})
@@ -988,11 +1010,11 @@ def write_pdf_report(summary: dict[str, Any], chart_entries: list[tuple[Path, st
     meta_lines = [
         f"Пресет: {meta.get('preset', '?')}   |   Повторов: {meta.get('repeats', '?')}   |   Пауза охлаждения: {meta.get('cooldown_secs', '?')} с   |   Задержка апстрима: {meta.get('upstream_delay_ms', '?')} мс",
         f"CPU сервера: {meta.get('server_cpus', '?')}   |   CPU генератора нагрузки (dnspyre): {meta.get('load_cpus', '?')}   |   Дата (UTC): {meta.get('timestamp_utc', '?')}",
-    ]
-    pdf.set_font("DejaVu", "", 8.2)
+    ] + _format_host_lines(meta)
+    pdf.set_font("DejaVu", "", 8.0)
     pdf.set_text_color(30, 41, 59)
     for ml in meta_lines:
-        pdf.cell(0, 5.8, ml, border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
+        pdf.multi_cell(0, 5.2, ml, border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
     pdf.ln(2)
 
     # Table 1: Throughput

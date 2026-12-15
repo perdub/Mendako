@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import random
 import statistics
 import subprocess
@@ -846,6 +847,7 @@ def main() -> None:
                 "load_cpus": args.load_cpus,
                 "upstream_delay_ms": args.upstream_delay_ms,
                 "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "host": collect_host_info(),
             },
             "servers": {
                 s: aggregate_server_passes(passes)
@@ -866,6 +868,55 @@ def main() -> None:
         except Exception:
             mock_proc.kill()
         mock_log.close()
+
+
+def collect_host_info() -> dict[str, Any]:
+    """Collect concise hardware/OS specifications of the benchmark host."""
+    info: dict[str, Any] = {
+        "hostname": platform.node(),
+        "arch": platform.machine(),
+        "kernel": platform.release(),
+        "os": platform.platform(),
+        "cpu_model": platform.processor() or platform.machine(),
+        "cpu_cores_total": os.cpu_count() or 0,
+        "ram_total_gb": 0.0,
+        "dotnet_version": "",
+    }
+    os_release = Path("/etc/os-release")
+    if os_release.exists():
+        try:
+            for line in os_release.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("PRETTY_NAME="):
+                    info["os"] = line.split("=", 1)[1].strip().strip('"')
+                    break
+        except Exception:
+            pass
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.exists():
+        try:
+            for line in cpuinfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.lower().startswith("model name"):
+                    info["cpu_model"] = line.split(":", 1)[1].strip()
+                    break
+        except Exception:
+            pass
+    meminfo = Path("/proc/meminfo")
+    if meminfo.exists():
+        try:
+            for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("MemTotal:"):
+                    kb = float(line.split()[1])
+                    info["ram_total_gb"] = round(kb / (1024.0 * 1024.0), 2)
+                    break
+        except Exception:
+            pass
+    try:
+        res = subprocess.run(["dotnet", "--version"], capture_output=True, text=True, timeout=3)
+        if res.returncode == 0:
+            info["dotnet_version"] = res.stdout.strip()
+    except Exception:
+        pass
+    return info
 
 
 if __name__ == "__main__":
