@@ -447,6 +447,62 @@ def aggregate_metrics(samples: list[dict[str, Any]]) -> dict[str, Any]:
                 if cvals:
                     agg_cores[ck] = round(statistics.mean(cvals), 2)
             out[core_field] = agg_cores
+
+    # Aggregate time-series timelines onto a common 0.5s grid: [[t, mean, std], ...]
+    for tl_field in ("rss_timeline", "cpu_timeline"):
+        tl = _aggregate_timeline(samples, tl_field)
+        if tl:
+            out[tl_field] = tl
+    load_durs = [float(s["load_duration_s"]) for s in samples if s.get("load_duration_s")]
+    if load_durs:
+        out["load_duration_s"] = round(statistics.mean(load_durs), 2)
+    return out
+
+
+def _interp_series(pts: list[list[float]], grid_t: list[float]) -> list[float]:
+    if not pts:
+        return []
+    pts_sorted = sorted(pts, key=lambda p: p[0])
+    xs = [float(p[0]) for p in pts_sorted]
+    ys = [float(p[1]) for p in pts_sorted]
+    out: list[float] = []
+    idx = 0
+    for t in grid_t:
+        if t <= xs[0]:
+            out.append(ys[0])
+            continue
+        if t >= xs[-1]:
+            out.append(ys[-1])
+            continue
+        while idx + 1 < len(xs) and xs[idx + 1] < t:
+            idx += 1
+        x0, x1 = xs[idx], xs[idx + 1]
+        y0, y1 = ys[idx], ys[idx + 1]
+        frac = (t - x0) / max(1e-9, x1 - x0)
+        out.append(y0 + frac * (y1 - y0))
+    return out
+
+
+def _aggregate_timeline(samples: list[dict[str, Any]], field: str) -> list[list[float]]:
+    series = [s.get(field) for s in samples if isinstance(s.get(field), list) and len(s.get(field)) >= 2]
+    if not series:
+        return []
+    max_t = min(max(float(p[0]) for p in pts) for pts in series)
+    if max_t <= 0:
+        return []
+    step = 0.5
+    grid: list[float] = []
+    cur = 0.0
+    while cur <= max_t + 1e-6:
+        grid.append(round(cur, 2))
+        cur += step
+    resampled = [_interp_series(pts, grid) for pts in series]
+    out: list[list[float]] = []
+    for i, t in enumerate(grid):
+        vals = [r[i] for r in resampled]
+        mean = statistics.mean(vals)
+        std = statistics.stdev(vals) if len(vals) > 1 else 0.0
+        out.append([t, round(mean, 2), round(std, 2)])
     return out
 
 

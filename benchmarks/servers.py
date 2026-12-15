@@ -440,6 +440,7 @@ class ResourceSampler:
         self.cpu_sys_samples: list[float] = []
         self.rss_samples: list[float] = []
         self.rss_timeline: list[tuple[float, float]] = []
+        self.cpu_timeline: list[tuple[float, float]] = []
         self.per_core_samples: dict[int, list[float]] = {c: [] for c in self.core_ids}
         self.per_core_softirq: dict[int, list[float]] = {c: [] for c in self.core_ids}
         self.max_threads = 0
@@ -548,6 +549,9 @@ class ResourceSampler:
             "vol_ctx_per_s": round(vol_ctx_per_s, 1),
             "nonvol_ctx_per_s": round(nonvol_ctx_per_s, 1),
             "max_threads": self.max_threads,
+            "load_duration_s": round(active_dur, 2),
+            "rss_timeline": [[t, v] for t, v in self.rss_timeline],
+            "cpu_timeline": [[t, v] for t, v in self.cpu_timeline],
         }
         out.update(dotnet_stats)
         return out
@@ -587,15 +591,20 @@ class ResourceSampler:
                     s_pct = max(0.0, snap["stime"] - prev_stime) / self._clk_tck / dt * 100.0
                     self.cpu_user_samples.append(u_pct)
                     self.cpu_sys_samples.append(s_pct)
-                    self.cpu_samples.append(u_pct + s_pct)
+                    total_cpu = u_pct + s_pct
+                    self.cpu_samples.append(total_cpu)
+                    self.cpu_timeline.append((round(now - self._start_ts, 2), round(total_cpu, 2)))
                 prev_utime = snap["utime"]
                 prev_stime = snap["stime"]
                 prev_ts = now
             elif self.instance.mode == "docker" and self.instance.container_id:
                 res = sample_docker_stats(self.instance.container_id)
                 if res is not None:
+                    t_rel = round(now - self._start_ts, 2)
                     self.cpu_samples.append(res[0])
                     self.rss_samples.append(res[1])
+                    self.cpu_timeline.append((t_rel, round(res[0], 2)))
+                    self.rss_timeline.append((t_rel, round(res[1], 2)))
 
             self.stop_event.wait(self.interval)
 
