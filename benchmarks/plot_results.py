@@ -429,8 +429,8 @@ def write_markdown_report(summary: dict[str, Any], out_dir: Path) -> None:
         "",
         "## 1. Cold vs Hot Cache Throughput & Hit Ratio (UDP)",
         "",
-        "| Server | Cold RPS (mean ± σ) | Cold p95 (ms) | Hot RPS (mean ± σ) | Cache Hit % | Error % | Startup (ms) |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Server | Cold RPS (mean ± σ) | Cold p95 (ms) | Cold Hit % | Hot RPS (mean ± σ) | Hot Hit % | Error % | Startup (ms) |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ])
 
     for key, srv in servers.items():
@@ -439,7 +439,8 @@ def write_markdown_report(summary: dict[str, Any], out_dir: Path) -> None:
         lines.append(
             f"| {srv['display_name']} "
             f"| {cold.get('qps', 0):,.0f} ± {cold.get('qps_std', 0):,.0f} "
-            f"| {cold.get('p95_ms', 0):.2f} "
+            f"| {cold.get('p95_ms', 0):.3f} "
+            f"| {cold.get('cache_hit_ratio_pct', 0):.1f}% "
             f"| {hot.get('qps', 0):,.0f} ± {hot.get('qps_std', 0):,.0f} "
             f"| {hot.get('cache_hit_ratio_pct', 0):.1f}% "
             f"| {hot.get('error_rate_pct', 0):.2f}% "
@@ -457,9 +458,9 @@ def write_markdown_report(summary: dict[str, Any], out_dir: Path) -> None:
         h = srv.get("hot", {})
         lines.append(
             f"| {srv['display_name']} "
-            f"| {h.get('min_ms', 0):.2f} | {h.get('mean_ms', 0):.2f} | {h.get('std_ms', 0):.2f} "
-            f"| {h.get('p50_ms', 0):.2f} | {h.get('p75_ms', 0):.2f} | {h.get('p90_ms', 0):.2f} "
-            f"| {h.get('p95_ms', 0):.2f} | {h.get('p99_ms', 0):.2f} | {h.get('p999_ms', 0):.2f} | {h.get('max_ms', 0):.2f} |"
+            f"| {h.get('min_ms', 0):.3f} | {h.get('mean_ms', 0):.3f} | {h.get('std_ms', 0):.3f} "
+            f"| {h.get('p50_ms', 0):.3f} | {h.get('p75_ms', 0):.3f} | {h.get('p90_ms', 0):.3f} "
+            f"| {h.get('p95_ms', 0):.3f} | {h.get('p99_ms', 0):.3f} | {h.get('p999_ms', 0):.3f} | {h.get('max_ms', 0):.3f} |"
         )
 
     lines.extend([

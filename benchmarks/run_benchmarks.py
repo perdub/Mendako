@@ -192,6 +192,154 @@ def run_dnspyre(
     return metrics
 
 
+def run_micro_probe(
+    mock_upstream_bin: Path,
+    load_cpus: str,
+    ep: ServerEndpoint,
+    queries_file: Path,
+    count: int = 5000,
+    concurrency: int = 16,
+) -> dict[str, Any]:
+    """Measure exact sub-millisecond UDP latency percentiles (dnspyre truncates <1ms to 0ms)."""
+    cmd = [
+        "taskset",
+        "-c",
+        load_cpus,
+        str(mock_upstream_bin.resolve()),
+        "--probe",
+        "--target",
+        f"{ep.host}:{ep.udp_port}",
+        "--queries",
+        str(queries_file),
+        "--count",
+        str(count),
+        "--concurrency",
+        str(concurrency),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    if proc.returncode != 0:
+        return {}
+    try:
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+    except Exception:
+        return {}
+
+
+def run_cold_sharded(
+    dnspyre_bin: str,
+    mock_upstream_bin: Path,
+    load_cpus: str,
+    ep: ServerEndpoint,
+    cold_file: Path,
+    work_dir: Path,
+    cold_budget: int,
+    instance: ServerInstance,
+    num_shards: int = 8,
+) -> dict[str, Any]:
+    """Run disjoint sharded cold queries across parallel dnspyre workers so zero domains repeat."""
+    all_lines = [ln.strip() for ln in cold_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    probe_reserve = min(2000, max(500, len(all_lines) // 6))
+    main_pool = all_lines[: min(cold_budget, max(1, len(all_lines) - probe_reserve))]
+    probe_pool = all_lines[len(main_pool) : len(main_pool) + probe_reserve] or main_pool[:1000]
+
+    shards_dir = work_dir / "cold_shards"
+    shards_dir.mkdir(parents=True, exist_ok=True)
+    chunk_size = max(1, (len(main_pool) + num_shards - 1) // num_shards)
+    shard_paths: list[Path] = []
+    for i in range(num_shards):
+        chunk = main_pool[i * chunk_size : (i + 1) * chunk_size]
+        if not chunk:
+            continue
+        sp = shards_dir / f"shard_{i}.txt"
+        sp.write_text("\n".join(chunk) + "\n", encoding="utf-8")
+        shard_paths.append(sp)
+
+    probe_file = shards_dir / "cold_probe.txt"
+    probe_file.write_text("\n".join(probe_pool) + "\n", encoding="utf-8")
+
+    reset_upstream_counter()
+    sampler = ResourceSampler(instance, interval=0.25, collect_dotnet=True, work_dir=work_dir)
+    sampler.start()
+    t0 = time.perf_counter()
+    procs: list[subprocess.Popen[str]] = []
+    try:
+        for sp in shard_paths:
+            cmd = [
+                "taskset",
+                "-c",
+                load_cpus,
+                dnspyre_bin,
+                "--server",
+                f"{ep.host}:{ep.udp_port}",
+                "--concurrency",
+                "1",
+                "--number",
+                "1",
+                "--json",
+                f"@{sp}",
+            ]
+            procs.append(subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+
+        shard_results: list[dict[str, Any]] = []
+        for p in procs:
+            out, err = p.communicate(timeout=180)
+            if p.returncode != 0 and "{" not in out:
+                raise RuntimeError(f"dnspyre cold shard failed ({p.returncode}): {err[:300]}")
+            shard_results.append(parse_dnspyre_json(out))
+    finally:
+        wall_s = max(0.01, time.perf_counter() - t0)
+        res_stats = sampler.stop(settle_secs=1.5)
+
+    total_requests = sum(r["total_requests"] for r in shard_results)
+    total_errors = sum(r["total_errors"] for r in shard_results)
+    misses = get_upstream_counter()
+    total_ok = max(1, total_requests - total_errors)
+
+    merged_rcodes: dict[str, int] = {}
+    for r in shard_results:
+        for k, v in (r.get("rcodes") or {}).items():
+            merged_rcodes[k] = merged_rcodes.get(k, 0) + int(v)
+
+    metrics: dict[str, Any] = {
+        "total_requests": total_requests,
+        "total_errors": total_errors,
+        "error_rate_pct": (total_errors / total_requests * 100.0) if total_requests > 0 else 0.0,
+        "qps": round(total_requests / wall_s, 2),
+        "duration_s": round(wall_s, 3),
+        "min_ms": min(r["min_ms"] for r in shard_results),
+        "mean_ms": round(sum(r["mean_ms"] for r in shard_results) / len(shard_results), 3),
+        "std_ms": round(sum(r["std_ms"] for r in shard_results) / len(shard_results), 3),
+        "p10_ms": round(sum(r["p10_ms"] for r in shard_results) / len(shard_results), 3),
+        "p25_ms": round(sum(r["p25_ms"] for r in shard_results) / len(shard_results), 3),
+        "p50_ms": round(sum(r["p50_ms"] for r in shard_results) / len(shard_results), 3),
+        "p75_ms": round(sum(r["p75_ms"] for r in shard_results) / len(shard_results), 3),
+        "p90_ms": round(sum(r["p90_ms"] for r in shard_results) / len(shard_results), 3),
+        "p95_ms": round(sum(r["p95_ms"] for r in shard_results) / len(shard_results), 3),
+        "p99_ms": round(sum(r["p99_ms"] for r in shard_results) / len(shard_results), 3),
+        "p999_ms": round(max(r["p999_ms"] for r in shard_results), 3),
+        "max_ms": max(r["max_ms"] for r in shard_results),
+        "rcodes": merged_rcodes,
+        "upstream_misses": misses,
+        "cache_hit_ratio_pct": round(max(0.0, min(100.0, (1.0 - misses / total_ok) * 100.0)), 2),
+    }
+    metrics.update(res_stats)
+
+    # Sub-ms latency probe on reserved fresh cold domains
+    probe = run_micro_probe(
+        mock_upstream_bin,
+        load_cpus,
+        ep,
+        probe_file,
+        count=len(probe_pool),
+        concurrency=8,
+    )
+    for lk in ("min_ms", "mean_ms", "std_ms", "p10_ms", "p25_ms", "p50_ms", "p75_ms", "p90_ms", "p95_ms", "p99_ms", "p999_ms", "max_ms"):
+        if lk in probe:
+            metrics[lk] = probe[lk]
+
+    return metrics
+
+
 def transport_target_args(ep: ServerEndpoint, proto: str) -> list[str] | None:
     if proto == "udp":
         return ["--server", f"{ep.host}:{ep.udp_port}"]
@@ -309,22 +457,25 @@ def start_single_server(
 
 PRESET_PROFILES = {
     "quick": {
-        "cold_dur": "8s",
+        "cold_budget": 10_000,
         "hot_dur": "8s",
+        "probe_count": 4_000,
         "ramp_steps": [1000, 5000, 15000],
         "ramp_dur": "6s",
         "tr_dur": "6s",
     },
     "balanced": {
-        "cold_dur": "12s",
+        "cold_budget": 32_000,
         "hot_dur": "15s",
+        "probe_count": 8_000,
         "ramp_steps": [1000, 2500, 5000, 10000, 20000, 35000],
         "ramp_dur": "10s",
         "tr_dur": "12s",
     },
     "thorough": {
-        "cold_dur": "18s",
+        "cold_budget": 56_000,
         "hot_dur": "25s",
+        "probe_count": 12_000,
         "ramp_steps": [1000, 2500, 5000, 10000, 20000, 35000, 50000],
         "ramp_dur": "15s",
         "tr_dur": "15s",
@@ -338,6 +489,7 @@ def run_one_pass_for_server(
     work_dir: Path,
     datasets_dir: Path,
     dnspyre_bin: str,
+    mock_upstream_bin: Path,
     server_cpus: str,
     load_cpus: str,
     mendako_dll: Path | None,
@@ -371,29 +523,25 @@ def run_one_pass_for_server(
         udp_args = transport_target_args(ep, "udp")
         assert udp_args is not None
 
-        # Profile A1: Cold path (fresh server, uncached unique domains)
-        cold_dur = str(prof["cold_dur"])
-        print(f"  -> Profile A1: Cold UDP ({cold_dur}, random uncached subset)")
-        result["cold"] = run_dnspyre(
-            dnspyre_bin,
-            load_cpus,
-            udp_args,
-            cold_file,
-            concurrency=24,
-            duration=cold_dur,
-            number=None,
-            probability=0.35,
-            instance=inst,
-            settle_secs=1.5,
-            collect_dotnet=True,
+        # Profile A1: Cold path (disjoint unique domains across 8 workers)
+        cold_budget = int(prof["cold_budget"])
+        print(f"  -> Profile A1: Cold UDP ({cold_budget} unique queries across 8 shards)")
+        result["cold"] = run_cold_sharded(
+            dnspyre_bin=dnspyre_bin,
+            mock_upstream_bin=mock_upstream_bin,
+            load_cpus=load_cpus,
+            ep=ep,
+            cold_file=cold_file,
             work_dir=work_dir,
+            cold_budget=cold_budget,
+            instance=inst,
         )
 
-        # Profile A2: Hot path warmup + saturated UDP QPS
+        # Profile A2: Hot path warmup + saturated UDP QPS + sub-ms latency probe
         hot_dur = str(prof["hot_dur"])
         run_dnspyre(dnspyre_bin, load_cpus, udp_args, hot_file, concurrency=16, duration="4s")
-        print(f"  -> Profile A2: Hot UDP ({hot_dur})")
-        result["hot"] = run_dnspyre(
+        print(f"  -> Profile A2: Hot UDP ({hot_dur} + sub-ms probe)")
+        hot_res = run_dnspyre(
             dnspyre_bin,
             load_cpus,
             udp_args,
@@ -405,6 +553,18 @@ def run_one_pass_for_server(
             collect_dotnet=True,
             work_dir=work_dir,
         )
+        hot_probe = run_micro_probe(
+            mock_upstream_bin,
+            load_cpus,
+            ep,
+            hot_file,
+            count=int(prof["probe_count"]),
+            concurrency=16,
+        )
+        for lk in ("min_ms", "mean_ms", "std_ms", "p10_ms", "p25_ms", "p50_ms", "p75_ms", "p90_ms", "p95_ms", "p99_ms", "p999_ms", "max_ms"):
+            if lk in hot_probe:
+                hot_res[lk] = hot_probe[lk]
+        result["hot"] = hot_res
 
         # Profile B: RPS Ramp-up (saturation curve)
         ramp_steps: list[int] = list(prof["ramp_steps"])
@@ -587,6 +747,7 @@ def main() -> None:
                         work_dir=work_dir,
                         datasets_dir=datasets_dir,
                         dnspyre_bin=args.dnspyre_bin,
+                        mock_upstream_bin=args.mock_upstream_bin,
                         server_cpus=args.server_cpus,
                         load_cpus=args.load_cpus,
                         mendako_dll=args.mendako_dll.resolve() if args.mendako_dll else None,

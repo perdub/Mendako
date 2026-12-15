@@ -611,7 +611,7 @@ class ResourceSampler:
             "peak_cpu_pct": round(peak_cpu, 2),
             "cpu_user_pct": round(avg_user, 2),
             "cpu_sys_pct": round(avg_sys, 2),
-            "per_core_cpu_pct": per_core_thread_pct or per_core_sys_pct,
+            "per_core_cpu_pct": per_core_sys_pct or per_core_thread_pct,
             "per_core_sys_pct": per_core_sys_pct,
             "per_core_softirq_pct": per_core_softirq_pct,
             "avg_rss_mb": round(avg_rss, 2),
@@ -712,6 +712,11 @@ def start_mendako(
     env["Logging__LogLevel__Microsoft.AspNetCore"] = "Warning"
     env["WebServer__DisableHttpsRedirection"] = "true"
     env["Ingress__Disable"] = "true"
+    env["Dns__ListenAddress"] = "127.0.0.1"
+    env["Dns__Port"] = "21053"
+    env["Dns__DotPort"] = "21853"
+    env["Dns__DoqPort"] = "21853"
+    env["Dns__QueryLogging"] = "false"
     env["DOTNET_gcServer"] = "1"
     env["DOTNET_TieredPGO"] = "1"
     env["DOTNET_ReadyToRun"] = "1"
@@ -1144,7 +1149,9 @@ def start_pihole(
                 "-c",
                 "for i in $(seq 1 20); do [ -f /etc/pihole/gravity.db ] && break; sleep 0.5; done && "
                 "pihole-FTL sqlite3 /etc/pihole/gravity.db "
-                "\"PRAGMA busy_timeout=5000; DELETE FROM adlist; INSERT INTO adlist (address, enabled, comment) VALUES ('http://127.0.0.1:20080/blocklist.txt', 1, 'bench');\" "
+                "\"PRAGMA busy_timeout=5000; PRAGMA foreign_keys=OFF; DELETE FROM gravity; DELETE FROM adlist_by_group; DELETE FROM adlist; "
+                "INSERT INTO adlist (address, enabled, comment) VALUES ('http://127.0.0.1:20080/blocklist.txt', 1, 'bench'); "
+                "INSERT INTO adlist_by_group (adlist_id, group_id) SELECT id, 0 FROM adlist;\" "
                 "&& pihole -g",
             ],
             capture_output=True,
