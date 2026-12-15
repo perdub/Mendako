@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import os
 import random
 import subprocess
@@ -180,10 +181,16 @@ def zipf_weights(n: int, s: float = 1.05) -> list[float]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Prepare DNS benchmark datasets & certs")
     parser.add_argument("--out-dir", type=Path, default=Path("benchmarks/work"))
-    parser.add_argument("--mode", choices=["quick", "full"], default="full")
+    parser.add_argument(
+        "--mode",
+        choices=["quick", "balanced", "thorough", "full"],
+        default="balanced",
+        help="Dataset size preset ('full' is an alias for 'thorough')",
+    )
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
+    preset = "thorough" if args.mode == "full" else args.mode
     rng = random.Random(args.seed)
     work_dir = args.out_dir.resolve()
     datasets_dir = work_dir / "datasets"
@@ -194,8 +201,12 @@ def main() -> None:
 
     generate_certs(certs_dir)
 
-    tranco_limit = 150_000 if args.mode == "full" else 30_000
-    block_limit = 120_000 if args.mode == "full" else 25_000
+    sizes = {
+        "quick": (30_000, 25_000, 12_000, 1_500, 20_000, 5_000),
+        "balanced": (100_000, 80_000, 50_000, 4_000, 80_000, 15_000),
+        "thorough": (150_000, 120_000, 80_000, 5_000, 120_000, 25_000),
+    }[preset]
+    tranco_limit, block_limit, cold_count, pool_size, hot_total, stress_half = sizes
 
     tranco = load_tranco_domains(cache_dir, tranco_limit)
     blocked = load_blocklist_domains(cache_dir, block_limit)
@@ -216,7 +227,6 @@ def main() -> None:
     )
 
     # 1. Cold dataset: unique domains (85% clean Tranco + 15% blocked) shuffled
-    cold_count = 80_000 if args.mode == "full" else 12_000
     cold_clean_n = min(len(clean_domains), int(cold_count * 0.85))
     cold_block_n = min(len(blocked), cold_count - cold_clean_n)
     cold_sample = clean_domains[:cold_clean_n] + blocked[:cold_block_n]
@@ -225,29 +235,43 @@ def main() -> None:
         "\n".join(f"{d} A" for d in cold_sample) + "\n", encoding="utf-8"
     )
 
-    # 2. Hot Zipf dataset: 5k pool (85% clean + 15% blocked) sampled with Zipf skew
-    pool_size = 5_000 if args.mode == "full" else 1_500
+    # 2. Hot Zipf dataset: pool (85% clean + 15% blocked) sampled with Zipf skew
     pool_clean_n = min(len(clean_domains), int(pool_size * 0.85))
     pool_block_n = min(len(blocked), pool_size - pool_clean_n)
     hot_pool = clean_domains[:pool_clean_n] + blocked[:pool_block_n]
     rng.shuffle(hot_pool)
     weights = zipf_weights(len(hot_pool))
-    hot_total = 100_000 if args.mode == "full" else 20_000
     hot_stream = rng.choices(hot_pool, weights=weights, k=hot_total)
     (datasets_dir / "hot_zipf_queries.txt").write_text(
         "\n".join(f"{d} A" for d in hot_stream) + "\n", encoding="utf-8"
     )
 
     # 3. Filter stress dataset: 50% blocked / 50% clean
-    stress_half = 25_000 if args.mode == "full" else 5_000
-    stress_sample = clean_domains[:stress_half] + blocked[:stress_half]
+    stress_clean = min(len(clean_domains), stress_half)
+    stress_block = min(len(blocked), stress_half)
+    stress_sample = clean_domains[:stress_clean] + blocked[:stress_block]
     rng.shuffle(stress_sample)
     (datasets_dir / "filter_stress_queries.txt").write_text(
         "\n".join(f"{d} A" for d in stress_sample) + "\n", encoding="utf-8"
     )
 
+    meta = {
+        "preset": preset,
+        "seed": args.seed,
+        "blocklist_count": len(blocked),
+        "cold_count": len(cold_sample),
+        "hot_pool_size": len(hot_pool),
+        "hot_stream_count": len(hot_stream),
+        "filter_stress_count": len(stress_sample),
+        "sample_blocked_domain": blocked[0] if blocked else "",
+        "sample_allowed_domain": clean_domains[0] if clean_domains else "example.com",
+    }
+    (datasets_dir / "datasets_meta.json").write_text(
+        json.dumps(meta, indent=2), encoding="utf-8"
+    )
+
     print(
-        f"Prepared datasets in {datasets_dir}: "
+        f"Prepared datasets ({preset}) in {datasets_dir}: "
         f"blocklist={len(blocked)}, cold={len(cold_sample)}, hot_pool={len(hot_pool)}, hot_stream={len(hot_stream)}"
     )
 

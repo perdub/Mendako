@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import base64
+import csv
 import http.cookiejar
 import json
 import os
 import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -20,6 +22,21 @@ import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+
+
+def parse_cpu_list(cpu_spec: str) -> list[int]:
+    cpus: list[int] = []
+    for part in cpu_spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            cpus.extend(range(int(a), int(b) + 1))
+        else:
+            cpus.append(int(part))
+    return sorted(set(cpus)) or [0]
 
 
 @dataclass
@@ -38,8 +55,10 @@ class ServerEndpoint:
 class ServerInstance:
     endpoint: ServerEndpoint
     mode: str  # "process" or "docker"
+    server_cpus: str = "0"
     process: subprocess.Popen[str] | None = None
     container_id: str | None = None
+    container_pid: int | None = None
     data_dir: Path | None = None
     startup_ms: float = 0.0
     idle_rss_mb: float = 0.0
@@ -129,6 +148,38 @@ def wait_for_dns(host: str, port: int, timeout_s: float = 60.0) -> float:
     raise RuntimeError(f"DNS server on {host}:{port} did not become ready within {timeout_s}s")
 
 
+def wait_for_blocklist_active(
+    host: str,
+    port: int,
+    blocked_domain: str | None,
+    timeout_s: float = 20.0,
+) -> None:
+    """Wait until a sample blocked domain stops returning the mock upstream IP or confirms block."""
+    if not blocked_domain:
+        return
+    deadline = time.perf_counter() + timeout_s
+    while time.perf_counter() < deadline:
+        ok, rcode = probe_udp_dns(host, port, blocked_domain, timeout=1.0)
+        if ok and rcode in (3, 5):  # NXDOMAIN / REFUSED
+            return
+        if ok and rcode == 0:
+            # Could be 0.0.0.0 null-IP blocking (CoreDNS hosts / AdGuard null)
+            pkt = build_dns_query(blocked_domain)
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(1.0)
+            try:
+                sock.sendto(pkt, (host, port))
+                resp, _ = sock.recvfrom(4096)
+                # mock upstream always returns 93.184.216.34 (0x5db8d822); blocked null-IP does not
+                if b"\x5d\xb8\xd8\x22" not in resp:
+                    return
+            except Exception:
+                pass
+            finally:
+                sock.close()
+        time.sleep(0.35)
+
+
 def wait_for_http(url: str, timeout_s: float = 60.0) -> None:
     deadline = time.perf_counter() + timeout_s
     while time.perf_counter() < deadline:
@@ -162,16 +213,62 @@ def parse_size_to_mb(token: str) -> float:
     return val
 
 
-def read_pid_tree_stats(root_pid: int) -> tuple[float, float]:
-    """Return (rss_mb, total_cpu_jiffies) across process and children via /proc."""
+def resolve_instance_root_pid(instance: ServerInstance) -> int | None:
+    if instance.process is not None:
+        return instance.process.pid
+    if instance.container_pid and Path(f"/proc/{instance.container_pid}").exists():
+        return instance.container_pid
+    if instance.container_id:
+        try:
+            out = subprocess.check_output(
+                ["docker", "inspect", "-f", "{{.State.Pid}}", instance.container_id],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            ).strip()
+            pid = int(out)
+            if pid > 0:
+                instance.container_pid = pid
+                return pid
+        except Exception:
+            pass
+    return None
+
+
+def read_proc_stat_cores(core_ids: list[int]) -> dict[int, tuple[int, int, int, int]]:
+    """Return per-core (user_nice, sys_irq, softirq, total) jiffies from /proc/stat."""
+    wanted = {f"cpu{c}": c for c in core_ids}
+    out: dict[int, tuple[int, int, int, int]] = {}
+    try:
+        for line in Path("/proc/stat").read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = line.split()
+            if not parts or parts[0] not in wanted:
+                continue
+            cid = wanted[parts[0]]
+            vals = [int(x) for x in parts[1:9]]
+            while len(vals) < 8:
+                vals.append(0)
+            user_nice = vals[0] + vals[1]
+            sys_irq = vals[2] + vals[5]
+            softirq = vals[6]
+            total = sum(vals[:8])
+            out[cid] = (user_nice, sys_irq, softirq, total)
+    except Exception:
+        pass
+    return out
+
+
+def read_pid_tree_detailed(root_pid: int) -> dict[str, Any] | None:
+    """Read detailed RSS/HWM/CPU/faults/context-switches/threads for a PID tree from /proc."""
+    if not Path(f"/proc/{root_pid}/stat").exists():
+        return None
     pids = {root_pid}
     try:
         for entry in os.listdir("/proc"):
             if not entry.isdigit():
                 continue
-            stat_path = Path(f"/proc/{entry}/stat")
             try:
-                content = stat_path.read_text(encoding="utf-8", errors="ignore")
+                content = Path(f"/proc/{entry}/stat").read_text(encoding="utf-8", errors="ignore")
                 rparen = content.rfind(")")
                 fields = content[rparen + 2 :].split()
                 ppid = int(fields[1])
@@ -183,21 +280,66 @@ def read_pid_tree_stats(root_pid: int) -> tuple[float, float]:
         pass
 
     rss_kb = 0
-    jiffies = 0.0
+    hwm_kb = 0
+    threads = 0
+    vol_ctx = 0
+    nonvol_ctx = 0
+    utime = 0.0
+    stime = 0.0
+    minflt = 0
+    majflt = 0
+    core_jiffies: dict[int, float] = {}
+
     for pid in pids:
         try:
             status_txt = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="ignore")
             for line in status_txt.splitlines():
                 if line.startswith("VmRSS:"):
                     rss_kb += int(line.split()[1])
-                    break
+                elif line.startswith("VmHWM:"):
+                    hwm_kb += int(line.split()[1])
+                elif line.startswith("Threads:"):
+                    threads += int(line.split()[1])
+                elif line.startswith("voluntary_ctxt_switches:"):
+                    vol_ctx += int(line.split()[1])
+                elif line.startswith("nonvoluntary_ctxt_switches:"):
+                    nonvol_ctx += int(line.split()[1])
+
             stat_txt = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="ignore")
             rparen = stat_txt.rfind(")")
             fields = stat_txt[rparen + 2 :].split()
-            jiffies += float(fields[11]) + float(fields[12])
+            minflt += int(fields[7])
+            majflt += int(fields[9])
+            utime += float(fields[11])
+            stime += float(fields[12])
+
+            task_dir = Path(f"/proc/{pid}/task")
+            if task_dir.exists():
+                for tid_entry in task_dir.iterdir():
+                    try:
+                        t_txt = (tid_entry / "stat").read_text(encoding="utf-8", errors="ignore")
+                        t_rp = t_txt.rfind(")")
+                        tf = t_txt[t_rp + 2 :].split()
+                        t_cpu = float(tf[11]) + float(tf[12])
+                        t_proc = int(tf[36])
+                        core_jiffies[t_proc] = core_jiffies.get(t_proc, 0.0) + t_cpu
+                    except Exception:
+                        continue
         except Exception:
             continue
-    return rss_kb / 1024.0, jiffies
+
+    return {
+        "rss_mb": rss_kb / 1024.0,
+        "hwm_mb": hwm_kb / 1024.0,
+        "threads": threads,
+        "vol_ctx": vol_ctx,
+        "nonvol_ctx": nonvol_ctx,
+        "utime": utime,
+        "stime": stime,
+        "minflt": minflt,
+        "majflt": majflt,
+        "core_jiffies": core_jiffies,
+    }
 
 
 def sample_docker_stats(container_id: str) -> tuple[float, float] | None:
@@ -226,55 +368,324 @@ def sample_docker_stats(container_id: str) -> tuple[float, float] | None:
         return None
 
 
-class ResourceSampler:
-    def __init__(self, instance: ServerInstance, interval: float = 0.5) -> None:
-        self.instance = instance
-        self.interval = interval
-        self.stop_event = threading.Event()
-        self.cpu_samples: list[float] = []
-        self.rss_samples: list[float] = []
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self._clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"]) if hasattr(os, "sysconf") else 100
+class DotnetCountersMonitor:
+    """Optional streaming CSV dotnet-counters collector for .NET managed GC/alloc telemetry."""
+
+    COUNTERS = (
+        "System.Runtime[alloc-rate,gc-heap-size,gen-0-gc-count,gen-1-gc-count,"
+        "gen-2-gc-count,gen-0-size,gen-1-size,gen-2-size,loh-size,time-in-gc,"
+        "threadpool-thread-count,threadpool-queue-length]"
+    )
+
+    def __init__(self, pid: int, work_dir: Path) -> None:
+        self.pid = pid
+        self.csv_path = work_dir / f"dotnet_counters_{pid}_{uuid.uuid4().hex[:6]}.csv"
+        self.proc: subprocess.Popen[str] | None = None
 
     def start(self) -> None:
+        exe = shutil.which("dotnet-counters")
+        if not exe:
+            return
+        try:
+            self.proc = subprocess.Popen(
+                [
+                    exe,
+                    "collect",
+                    "--process-id",
+                    str(self.pid),
+                    "--format",
+                    "csv",
+                    "--refresh-interval",
+                    "1",
+                    "--output",
+                    str(self.csv_path),
+                    self.COUNTERS,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+        except Exception:
+            self.proc = None
+
+    def stop_and_parse(self, active_duration_s: float) -> dict[str, float]:
+        if self.proc is not None:
+            try:
+                self.proc.send_signal(signal.SIGINT)
+                self.proc.wait(timeout=4)
+            except Exception:
+                try:
+                    self.proc.terminate()
+                    self.proc.wait(timeout=2)
+                except Exception:
+                    try:
+                        self.proc.kill()
+                    except Exception:
+                        pass
+            self.proc = None
+
+        metrics: dict[str, float] = {}
+        try:
+            # dotnet-counters may append .csv automatically if omitted; check both
+            target = self.csv_path if self.csv_path.exists() else self.csv_path.with_suffix(".csv.csv")
+            if not target.exists():
+                return metrics
+            buckets: dict[str, list[float]] = {}
+            with target.open("r", encoding="utf-8", errors="ignore", newline="") as fp:
+                reader = csv.reader(fp)
+                header = next(reader, None)
+                if not header:
+                    return metrics
+                lower_h = [h.strip().lower() for h in header]
+                name_idx = next((i for i, h in enumerate(lower_h) if "counter name" in h), 2)
+                val_idx = next((i for i, h in enumerate(lower_h) if "mean" in h or "value" in h), len(header) - 1)
+                for row in reader:
+                    if len(row) <= max(name_idx, val_idx):
+                        continue
+                    cname = row[name_idx].strip().lower()
+                    try:
+                        val = float(row[val_idx].strip())
+                    except ValueError:
+                        continue
+                    buckets.setdefault(cname, []).append(val)
+
+            def pick_avg(needle: str) -> float:
+                for k, vals in buckets.items():
+                    if needle in k and vals:
+                        return sum(vals) / len(vals)
+                return 0.0
+
+            def pick_sum(needle: str) -> float:
+                for k, vals in buckets.items():
+                    if needle in k and vals:
+                        return sum(vals)
+                return 0.0
+
+            def pick_series(needle: str) -> list[float]:
+                for k, vals in buckets.items():
+                    if needle in k:
+                        return vals
+                return []
+
+            alloc_b_per_s = pick_avg("allocation rate")
+            alloc_mb_s = alloc_b_per_s / (1024.0 * 1024.0)
+            heap_series = pick_series("gc heap size")
+            avg_heap_mb = (sum(heap_series) / len(heap_series)) if heap_series else 0.0
+            heap_delta_mb = (heap_series[-1] - heap_series[0]) if len(heap_series) >= 2 else 0.0
+            dur = max(0.5, active_duration_s)
+            cleanup_mb_s = max(0.0, alloc_mb_s - (heap_delta_mb / dur))
+
+            gen0_count = pick_sum("gen 0 gc count")
+            gen1_count = pick_sum("gen 1 gc count")
+            gen2_count = pick_sum("gen 2 gc count")
+
+            if buckets:
+                metrics = {
+                    "dotnet_alloc_rate_mb_s": round(alloc_mb_s, 3),
+                    "dotnet_gc_cleanup_rate_mb_s": round(cleanup_mb_s, 3),
+                    "dotnet_gc_heap_mb": round(avg_heap_mb, 2),
+                    "dotnet_loh_mb": round(pick_avg("loh size") / (1024.0 * 1024.0), 2),
+                    "dotnet_gen0_gc_per_s": round(gen0_count / dur, 3),
+                    "dotnet_gen1_gc_per_s": round(gen1_count / dur, 3),
+                    "dotnet_gen2_gc_per_s": round(gen2_count / dur, 3),
+                    "dotnet_time_in_gc_pct": round(pick_avg("% time in gc"), 3),
+                    "dotnet_tp_threads": round(pick_avg("threadpool thread count"), 1),
+                    "dotnet_tp_queue_len": round(pick_avg("threadpool queue length"), 2),
+                }
+        finally:
+            try:
+                self.csv_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+        return metrics
+
+
+class ResourceSampler:
+    def __init__(
+        self,
+        instance: ServerInstance,
+        interval: float = 0.25,
+        collect_dotnet: bool = False,
+        work_dir: Path | None = None,
+    ) -> None:
+        self.instance = instance
+        self.interval = interval
+        self.core_ids = parse_cpu_list(instance.server_cpus)
+        self.stop_event = threading.Event()
+        self.cpu_samples: list[float] = []
+        self.cpu_user_samples: list[float] = []
+        self.cpu_sys_samples: list[float] = []
+        self.rss_samples: list[float] = []
+        self.rss_timeline: list[tuple[float, float]] = []
+        self.per_core_samples: dict[int, list[float]] = {c: [] for c in self.core_ids}
+        self.per_core_softirq: dict[int, list[float]] = {c: [] for c in self.core_ids}
+        self.max_threads = 0
+        self.peak_hwm_mb = 0.0
+        self.start_snap: dict[str, Any] | None = None
+        self.end_snap: dict[str, Any] | None = None
+        self.settle_rss_samples: list[float] = []
+        self._start_ts = 0.0
+        self._load_end_ts = 0.0
+        self._clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"]) if hasattr(os, "sysconf") else 100
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+        self.dotnet_monitor: DotnetCountersMonitor | None = None
+        if collect_dotnet and instance.endpoint.name == "mendako" and instance.process is not None and work_dir is not None:
+            self.dotnet_monitor = DotnetCountersMonitor(instance.process.pid, work_dir)
+
+    def start(self) -> None:
+        self._start_ts = time.perf_counter()
+        if self.dotnet_monitor is not None:
+            self.dotnet_monitor.start()
         self.thread.start()
 
-    def stop(self) -> tuple[float, float]:
+    def stop(self, settle_secs: float = 0.0) -> dict[str, Any]:
+        self._load_end_ts = time.perf_counter()
+        if settle_secs > 0:
+            root_pid = resolve_instance_root_pid(self.instance)
+            deadline = time.perf_counter() + settle_secs
+            while time.perf_counter() < deadline:
+                if root_pid:
+                    snap = read_pid_tree_detailed(root_pid)
+                    if snap:
+                        self.settle_rss_samples.append(snap["rss_mb"])
+                time.sleep(self.interval)
+
         self.stop_event.set()
         self.thread.join(timeout=6)
+
+        active_dur = max(0.25, self._load_end_ts - self._start_ts)
+        dotnet_stats = self.dotnet_monitor.stop_and_parse(active_dur) if self.dotnet_monitor else {}
+
         avg_cpu = sum(self.cpu_samples) / len(self.cpu_samples) if self.cpu_samples else 0.0
-        peak_rss = max(self.rss_samples) if self.rss_samples else self.instance.idle_rss_mb
-        return avg_cpu, peak_rss
+        peak_cpu = max(self.cpu_samples) if self.cpu_samples else 0.0
+        avg_user = sum(self.cpu_user_samples) / len(self.cpu_user_samples) if self.cpu_user_samples else 0.0
+        avg_sys = sum(self.cpu_sys_samples) / len(self.cpu_sys_samples) if self.cpu_sys_samples else 0.0
+
+        all_rss = self.rss_samples + self.settle_rss_samples
+        avg_rss = sum(self.rss_samples) / len(self.rss_samples) if self.rss_samples else self.instance.idle_rss_mb
+        peak_rss = max(all_rss) if all_rss else self.instance.idle_rss_mb
+        settled_rss = self.settle_rss_samples[-1] if self.settle_rss_samples else (self.rss_samples[-1] if self.rss_samples else avg_rss)
+        post_burst_reclaimed_mb = max(0.0, peak_rss - settled_rss) if self.settle_rss_samples else 0.0
+
+        # Calculate OS RSS growth & reclamation rates from RSS trajectory
+        pos_deltas = 0.0
+        neg_deltas = 0.0
+        traj = self.rss_samples + self.settle_rss_samples
+        for i in range(1, len(traj)):
+            d = traj[i] - traj[i - 1]
+            if d > 0:
+                pos_deltas += d
+            elif d < 0:
+                neg_deltas += -d
+        total_span = active_dur + (settle_secs if settle_secs > 0 else 0.0)
+        rss_alloc_rate_mb_s = pos_deltas / active_dur
+        rss_cleanup_rate_mb_s = neg_deltas / max(0.25, total_span)
+
+        # Page faults & context switches rates
+        minflt_per_s = 0.0
+        majflt_per_s = 0.0
+        vol_ctx_per_s = 0.0
+        nonvol_ctx_per_s = 0.0
+        per_core_thread_pct: dict[str, float] = {}
+        if self.start_snap and self.end_snap:
+            minflt_per_s = max(0, self.end_snap["minflt"] - self.start_snap["minflt"]) / active_dur
+            majflt_per_s = max(0, self.end_snap["majflt"] - self.start_snap["majflt"]) / active_dur
+            vol_ctx_per_s = max(0, self.end_snap["vol_ctx"] - self.start_snap["vol_ctx"]) / active_dur
+            nonvol_ctx_per_s = max(0, self.end_snap["nonvol_ctx"] - self.start_snap["nonvol_ctx"]) / active_dur
+            for c in self.core_ids:
+                dj = max(0.0, self.end_snap["core_jiffies"].get(c, 0.0) - self.start_snap["core_jiffies"].get(c, 0.0))
+                per_core_thread_pct[str(c)] = round((dj / self._clk_tck) / active_dur * 100.0, 2)
+
+        per_core_sys_pct = {
+            str(c): round(sum(vals) / len(vals), 2) if vals else 0.0
+            for c, vals in self.per_core_samples.items()
+        }
+        per_core_softirq_pct = {
+            str(c): round(sum(vals) / len(vals), 2) if vals else 0.0
+            for c, vals in self.per_core_softirq.items()
+        }
+
+        out: dict[str, Any] = {
+            "avg_cpu_pct": round(avg_cpu, 2),
+            "peak_cpu_pct": round(peak_cpu, 2),
+            "cpu_user_pct": round(avg_user, 2),
+            "cpu_sys_pct": round(avg_sys, 2),
+            "per_core_cpu_pct": per_core_thread_pct or per_core_sys_pct,
+            "per_core_sys_pct": per_core_sys_pct,
+            "per_core_softirq_pct": per_core_softirq_pct,
+            "avg_rss_mb": round(avg_rss, 2),
+            "peak_rss_mb": round(peak_rss, 2),
+            "settled_rss_mb": round(settled_rss, 2),
+            "post_burst_reclaimed_mb": round(post_burst_reclaimed_mb, 2),
+            "rss_alloc_rate_mb_s": round(rss_alloc_rate_mb_s, 3),
+            "rss_cleanup_rate_mb_s": round(rss_cleanup_rate_mb_s, 3),
+            "minflt_per_s": round(minflt_per_s, 1),
+            "majflt_per_s": round(majflt_per_s, 2),
+            "vol_ctx_per_s": round(vol_ctx_per_s, 1),
+            "nonvol_ctx_per_s": round(nonvol_ctx_per_s, 1),
+            "max_threads": self.max_threads,
+        }
+        out.update(dotnet_stats)
+        return out
 
     def _run(self) -> None:
-        prev_jiffies = None
-        prev_ts = None
+        root_pid = resolve_instance_root_pid(self.instance)
+        prev_utime: float | None = None
+        prev_stime: float | None = None
+        prev_ts: float | None = None
+        prev_cores = read_proc_stat_cores(self.core_ids)
+
         while not self.stop_event.is_set():
-            if self.instance.mode == "docker" and self.instance.container_id:
+            now = time.perf_counter()
+            cur_cores = read_proc_stat_cores(self.core_ids)
+            for c, cur in cur_cores.items():
+                prev = prev_cores.get(c)
+                if prev is not None:
+                    d_tot = max(1, cur[3] - prev[3])
+                    d_busy = max(0, (cur[0] + cur[1] + cur[2]) - (prev[0] + prev[1] + prev[2]))
+                    d_sirq = max(0, cur[2] - prev[2])
+                    self.per_core_samples[c].append(min(100.0, d_busy / d_tot * 100.0))
+                    self.per_core_softirq[c].append(min(100.0, d_sirq / d_tot * 100.0))
+            prev_cores = cur_cores
+
+            snap = read_pid_tree_detailed(root_pid) if root_pid else None
+            if snap is not None:
+                if self.start_snap is None:
+                    self.start_snap = snap
+                self.end_snap = snap
+                self.rss_samples.append(snap["rss_mb"])
+                self.rss_timeline.append((round(now - self._start_ts, 2), round(snap["rss_mb"], 2)))
+                self.max_threads = max(self.max_threads, snap["threads"])
+                self.peak_hwm_mb = max(self.peak_hwm_mb, snap["hwm_mb"])
+                if prev_utime is not None and prev_stime is not None and prev_ts is not None and now > prev_ts:
+                    dt = now - prev_ts
+                    u_pct = max(0.0, snap["utime"] - prev_utime) / self._clk_tck / dt * 100.0
+                    s_pct = max(0.0, snap["stime"] - prev_stime) / self._clk_tck / dt * 100.0
+                    self.cpu_user_samples.append(u_pct)
+                    self.cpu_sys_samples.append(s_pct)
+                    self.cpu_samples.append(u_pct + s_pct)
+                prev_utime = snap["utime"]
+                prev_stime = snap["stime"]
+                prev_ts = now
+            elif self.instance.mode == "docker" and self.instance.container_id:
                 res = sample_docker_stats(self.instance.container_id)
                 if res is not None:
                     self.cpu_samples.append(res[0])
                     self.rss_samples.append(res[1])
-            elif self.instance.process is not None:
-                now = time.perf_counter()
-                rss_mb, jiffies = read_pid_tree_stats(self.instance.process.pid)
-                self.rss_samples.append(rss_mb)
-                if prev_jiffies is not None and prev_ts is not None and now > prev_ts:
-                    delta_j = max(0.0, jiffies - prev_jiffies)
-                    cpu_pct = (delta_j / self._clk_tck) / (now - prev_ts) * 100.0
-                    self.cpu_samples.append(cpu_pct)
-                prev_jiffies = jiffies
-                prev_ts = now
+
             self.stop_event.wait(self.interval)
 
 
 def get_idle_rss_mb(instance: ServerInstance) -> float:
+    pid = resolve_instance_root_pid(instance)
+    if pid:
+        snap = read_pid_tree_detailed(pid)
+        if snap:
+            return snap["rss_mb"]
     if instance.mode == "docker" and instance.container_id:
         res = sample_docker_stats(instance.container_id)
         return res[1] if res else 0.0
-    if instance.process is not None:
-        rss_mb, _ = read_pid_tree_stats(instance.process.pid)
-        return rss_mb
     return 0.0
 
 
@@ -284,6 +695,7 @@ def start_mendako(
     upstream_host: str,
     upstream_port: int,
     mendako_dll: Path,
+    sample_blocked: str | None = None,
 ) -> ServerInstance:
     run_dir = work_dir / f"run_mendako_{uuid.uuid4().hex[:8]}"
     data_dir = run_dir / "data"
@@ -294,8 +706,13 @@ def start_mendako(
     env["MENDAKO_DATA_DIR"] = str(data_dir)
     env["ASPNETCORE_URLS"] = "http://127.0.0.1:21080;https://127.0.0.1:21443"
     env["ASPNETCORE_ENVIRONMENT"] = "Production"
+    env["Logging__LogLevel__Default"] = "Warning"
+    env["Logging__LogLevel__Microsoft.AspNetCore"] = "Warning"
     env["WebServer__DisableHttpsRedirection"] = "true"
     env["Ingress__Disable"] = "true"
+    env["DOTNET_gcServer"] = "1"
+    env["DOTNET_TieredPGO"] = "1"
+    env["DOTNET_ReadyToRun"] = "1"
     env["DOTNET_GCHeapHardLimit"] = "0x80000000"  # 2 GB fair cap
 
     cmd = ["taskset", "-c", server_cpus, "dotnet", str(mendako_dll)]
@@ -321,6 +738,7 @@ def start_mendako(
             doq_port=21853,
         ),
         mode="process",
+        server_cpus=server_cpus,
         process=proc,
         data_dir=run_dir,
     )
@@ -343,7 +761,7 @@ def start_mendako(
             },
         )
 
-        # Configure settings cleanly (disable query logging for fair benchmark)
+        # Configure settings cleanly (disable query logging for fair Release preset)
         for key, val in [
             ("dns_listen_address", "127.0.0.1"),
             ("dns_port", "21053"),
@@ -355,7 +773,7 @@ def start_mendako(
             ("doh_enabled", "true"),
             ("dns_query_logging", "false"),
         ]:
-            sess.request_json("PUT", f"/api/settings/{key}", {"value": val})
+            sess.request_json("PUT", f"/api/settings/{key}/set", {"value": val})
 
         # Create virtual domain list backed by local blocklist URL
         sess.request_json(
@@ -385,7 +803,6 @@ def start_mendako(
                 {
                     "id": enter_id,
                     "scriptFullName": "Mendako.Scripts.Default.Dns.DnsEnter",
-                    "isEnter": True,
                     "graphObject": {"position": {"x": 80, "y": 140}},
                     "properties": {},
                     "links": {"Next": filter_id},
@@ -393,7 +810,6 @@ def start_mendako(
                 {
                     "id": filter_id,
                     "scriptFullName": "Mendako.Scripts.Default.Dns.DnsDomainListFilter",
-                    "isEnter": False,
                     "graphObject": {"position": {"x": 320, "y": 140}},
                     "properties": {"ListName": "BenchBlocklist"},
                     "links": {"OnMatch": block_id, "Fallback": cache_id},
@@ -401,7 +817,6 @@ def start_mendako(
                 {
                     "id": block_id,
                     "scriptFullName": "Mendako.Scripts.Default.Dns.DnsResponseGenerator",
-                    "isEnter": False,
                     "graphObject": {"position": {"x": 580, "y": 40}},
                     "properties": {"Mode": "NxDomain", "ContinueToNext": False},
                     "links": {},
@@ -409,7 +824,6 @@ def start_mendako(
                 {
                     "id": cache_id,
                     "scriptFullName": "Mendako.Scripts.Default.Dns.DnsCacheNode",
-                    "isEnter": False,
                     "graphObject": {"position": {"x": 580, "y": 240}},
                     "properties": {"MinTtlSeconds": 5, "MaxTtlSeconds": 3600, "AutoRefreshHotEnabled": False},
                     "links": {"Next": upstream_id},
@@ -417,7 +831,6 @@ def start_mendako(
                 {
                     "id": upstream_id,
                     "scriptFullName": "Mendako.Scripts.Default.Dns.DnsMultiUpstream",
-                    "isEnter": False,
                     "graphObject": {"position": {"x": 860, "y": 240}},
                     "properties": {
                         "Upstreams": [f"udp://{upstream_host}:{upstream_port}"],
@@ -429,9 +842,10 @@ def start_mendako(
             ],
         }
         sess.request_json("PUT", "/api/pipeline?graph=dns", pipeline_payload)
-        sess.request_json("POST", "/api/settings/dns-reload", {})
+        sess.request_json("POST", "/api/settings/dns/reload", {})
 
         wait_for_dns("127.0.0.1", 21053, timeout_s=30)
+        wait_for_blocklist_active("127.0.0.1", 21053, sample_blocked, timeout_s=20)
         inst.startup_ms = (time.perf_counter() - t0) * 1000.0
         time.sleep(0.5)
         inst.idle_rss_mb = get_idle_rss_mb(inst)
@@ -446,12 +860,14 @@ def start_adguard(
     server_cpus: str,
     upstream_host: str,
     upstream_port: int,
+    sample_blocked: str | None = None,
 ) -> ServerInstance:
     run_dir = work_dir / f"run_adguard_{uuid.uuid4().hex[:8]}"
     conf_dir = run_dir / "conf"
     data_dir = run_dir / "work"
     conf_dir.mkdir(parents=True, exist_ok=True)
     data_dir.mkdir(parents=True, exist_ok=True)
+    cpu_count = len(parse_cpu_list(server_cpus))
 
     cfg = conf_dir / "AdGuardHome.yaml"
     cfg.write_text(
@@ -467,9 +883,10 @@ dns:
     - {upstream_host}:{upstream_port}
   bootstrap_dns:
     - {upstream_host}:{upstream_port}
-  cache_size: 4194304
+  cache_size: 67108864
   cache_ttl_min: 5
   cache_ttl_max: 3600
+  cache_optimistic: true
   blocking_mode: nxdomain
 tls:
   enabled: true
@@ -503,6 +920,8 @@ schema_version: 28
             "--network=host",
             f"--cpuset-cpus={server_cpus}",
             "--memory=2g",
+            "-e",
+            f"GOMAXPROCS={cpu_count}",
             "-v",
             f"{conf_dir}:/opt/adguardhome/conf",
             "-v",
@@ -525,13 +944,15 @@ schema_version: 28
             doq_port=22853,
         ),
         mode="docker",
+        server_cpus=server_cpus,
         container_id=cid,
         data_dir=run_dir,
     )
     try:
         wait_for_dns("127.0.0.1", 22053, timeout_s=45)
+        wait_for_blocklist_active("127.0.0.1", 22053, sample_blocked, timeout_s=25)
         inst.startup_ms = (time.perf_counter() - t0) * 1000.0
-        time.sleep(1.0)
+        time.sleep(0.5)
         inst.idle_rss_mb = get_idle_rss_mb(inst)
         return inst
     except Exception:
@@ -544,6 +965,7 @@ def start_technitium(
     server_cpus: str,
     upstream_host: str,
     upstream_port: int,
+    sample_blocked: str | None = None,
 ) -> ServerInstance:
     run_dir = work_dir / f"run_technitium_{uuid.uuid4().hex[:8]}"
     data_dir = run_dir / "config"
@@ -565,6 +987,8 @@ def start_technitium(
             "DNS_SERVER_WEB_SERVICE_HTTP_PORT=23080",
             "-e",
             "DNS_SERVER_PREFER_IPV6=false",
+            "-e",
+            "DOTNET_gcServer=1",
             "-v",
             f"{data_dir}:/etc/dns",
             "-v",
@@ -585,6 +1009,7 @@ def start_technitium(
             doq_port=23853,
         ),
         mode="docker",
+        server_cpus=server_cpus,
         container_id=cid,
         data_dir=run_dir,
     )
@@ -615,6 +1040,7 @@ def start_technitium(
             "forwarderProtocol": "Udp",
             "blockListUrls": "http://127.0.0.1:20080/blocklist.txt",
             "qpmLimitRequests": "0",
+            "cacheMaximumEntries": "200000",
             "enableLogging": "false",
             "serveStale": "true",
         }
@@ -625,8 +1051,9 @@ def start_technitium(
             raise RuntimeError(f"Technitium settings error: {set_res}")
 
         wait_for_dns("127.0.0.1", 23053, timeout_s=45)
+        wait_for_blocklist_active("127.0.0.1", 23053, sample_blocked, timeout_s=30)
         inst.startup_ms = (time.perf_counter() - t0) * 1000.0
-        time.sleep(2.0)  # let blocklist import settle
+        time.sleep(0.5)
         inst.idle_rss_mb = get_idle_rss_mb(inst)
         return inst
     except Exception:
@@ -639,6 +1066,7 @@ def start_pihole(
     server_cpus: str,
     upstream_host: str,
     upstream_port: int,
+    sample_blocked: str | None = None,
 ) -> ServerInstance:
     run_dir = work_dir / f"run_pihole_{uuid.uuid4().hex[:8]}"
     etc_dir = run_dir / "etc-pihole"
@@ -667,6 +1095,8 @@ def start_pihole(
             "-e",
             "FTLCONF_dns_listeningMode=LOCAL",
             "-e",
+            "FTLCONF_dns_cache_size=100000",
+            "-e",
             "FTLCONF_dns_rateLimit_count=0",
             "-e",
             "FTLCONF_dns_queryLogging=false",
@@ -690,6 +1120,7 @@ def start_pihole(
             doq_port=None,
         ),
         mode="docker",
+        server_cpus=server_cpus,
         container_id=cid,
         data_dir=run_dir,
     )
@@ -711,8 +1142,9 @@ def start_pihole(
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        wait_for_blocklist_active("127.0.0.1", 24053, sample_blocked, timeout_s=20)
         inst.startup_ms = (time.perf_counter() - t0) * 1000.0
-        time.sleep(1.0)
+        time.sleep(0.5)
         inst.idle_rss_mb = get_idle_rss_mb(inst)
         return inst
     except Exception:
@@ -725,9 +1157,11 @@ def start_coredns(
     server_cpus: str,
     upstream_host: str,
     upstream_port: int,
+    sample_blocked: str | None = None,
 ) -> ServerInstance:
     run_dir = work_dir / f"run_coredns_{uuid.uuid4().hex[:8]}"
     run_dir.mkdir(parents=True, exist_ok=True)
+    cpu_count = len(parse_cpu_list(server_cpus))
     corefile = run_dir / "Corefile"
     corefile.write_text(
         f""".:25053 {{
@@ -782,6 +1216,8 @@ quic://.:25853 {{
             "--network=host",
             f"--cpuset-cpus={server_cpus}",
             "--memory=2g",
+            "-e",
+            f"GOMAXPROCS={cpu_count}",
             "-v",
             f"{corefile}:/Corefile:ro",
             "-v",
@@ -804,11 +1240,13 @@ quic://.:25853 {{
             doq_port=25853,
         ),
         mode="docker",
+        server_cpus=server_cpus,
         container_id=cid,
         data_dir=run_dir,
     )
     try:
         wait_for_dns("127.0.0.1", 25053, timeout_s=30)
+        wait_for_blocklist_active("127.0.0.1", 25053, sample_blocked, timeout_s=15)
         inst.startup_ms = (time.perf_counter() - t0) * 1000.0
         time.sleep(0.5)
         inst.idle_rss_mb = get_idle_rss_mb(inst)
@@ -823,14 +1261,16 @@ def start_unbound(
     server_cpus: str,
     upstream_host: str,
     upstream_port: int,
+    sample_blocked: str | None = None,
 ) -> ServerInstance:
     run_dir = work_dir / f"run_unbound_{uuid.uuid4().hex[:8]}"
     run_dir.mkdir(parents=True, exist_ok=True)
+    cpu_count = len(parse_cpu_list(server_cpus))
     conf = run_dir / "unbound.conf"
     conf.write_text(
         f"""server:
     verbosity: 0
-    num-threads: 2
+    num-threads: {cpu_count}
     interface: 127.0.0.1@26053
     interface: 127.0.0.1@26853
     interface: 127.0.0.1@26443
@@ -845,8 +1285,10 @@ def start_unbound(
     do-tcp: yes
     do-daemonize: no
     access-control: 127.0.0.0/8 allow
-    msg-cache-size: 128m
-    rrset-cache-size: 256m
+    msg-cache-size: 64m
+    rrset-cache-size: 128m
+    outgoing-range: 4096
+    num-queries-per-thread: 2048
     so-reuseport: yes
     include: "/bench/datasets/blocklist_unbound.conf"
 
@@ -887,11 +1329,13 @@ forward-zone:
             doq_port=None,
         ),
         mode="docker",
+        server_cpus=server_cpus,
         container_id=cid,
         data_dir=run_dir,
     )
     try:
         wait_for_dns("127.0.0.1", 26053, timeout_s=45)
+        wait_for_blocklist_active("127.0.0.1", 26053, sample_blocked, timeout_s=20)
         inst.startup_ms = (time.perf_counter() - t0) * 1000.0
         time.sleep(0.5)
         inst.idle_rss_mb = get_idle_rss_mb(inst)

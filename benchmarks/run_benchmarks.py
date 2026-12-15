@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import statistics
 import subprocess
 import time
@@ -19,8 +20,37 @@ from servers import (
     ServerEndpoint,
     ServerInstance,
     cleanup_run_dir,
+    parse_cpu_list,
     wait_for_http,
 )
+
+
+def histogram_percentile(dist: list[dict[str, Any]], q: float) -> float | None:
+    """Estimate quantile q in [0, 1] from dnspyre's latencyDistribution buckets."""
+    buckets: list[tuple[float, int]] = []
+    total = 0
+    for item in dist:
+        try:
+            ms = float(item.get("latencyMs", 0.0))
+            cnt = int(item.get("count", 0))
+            if cnt > 0:
+                buckets.append((ms, cnt))
+                total += cnt
+        except Exception:
+            continue
+    if total <= 0 or not buckets:
+        return None
+    buckets.sort(key=lambda x: x[0])
+    target = total * q
+    cum = 0
+    prev_ms = 0.0
+    for ms, cnt in buckets:
+        if cum + cnt >= target:
+            frac = (target - cum) / max(1, cnt)
+            return prev_ms + frac * max(0.0, ms - prev_ms)
+        cum += cnt
+        prev_ms = ms
+    return buckets[-1][0]
 
 
 def parse_dnspyre_json(raw_stdout: str) -> dict[str, Any]:
@@ -31,6 +61,7 @@ def parse_dnspyre_json(raw_stdout: str) -> dict[str, Any]:
     data = json.loads(raw_stdout[start:])
 
     lat = data.get("latencyStats") or {}
+    dist = data.get("latencyDistribution") or []
 
     def pick_ms(*keys: str) -> float:
         for k in keys:
@@ -43,17 +74,39 @@ def parse_dnspyre_json(raw_stdout: str) -> dict[str, Any]:
     qps = float(data.get("queriesPerSecond", 0.0))
     duration_s = float(data.get("benchmarkDurationSeconds", 0.0))
 
+    p50 = pick_ms("p50Ms", "p50", "meanMs", "mean")
+    p75 = pick_ms("p75Ms", "p75")
+    p90 = pick_ms("p90Ms", "p90")
+    p95 = pick_ms("p95Ms", "p95")
+    p99 = pick_ms("p99Ms", "p99")
+    max_ms = pick_ms("maxMs", "max")
+
+    p10 = histogram_percentile(dist, 0.10)
+    p25 = histogram_percentile(dist, 0.25)
+    p999 = histogram_percentile(dist, 0.999)
+    if p75 <= 0:
+        p75 = histogram_percentile(dist, 0.75) or p90
+    if p999 is None:
+        p999 = p99 + 0.5 * max(0.0, max_ms - p99)
+
     return {
         "total_requests": total,
         "total_errors": errors,
         "error_rate_pct": (errors / total * 100.0) if total > 0 else 0.0,
         "qps": qps,
         "duration_s": duration_s,
-        "p50_ms": pick_ms("p50Ms", "p50", "meanMs", "mean"),
-        "p90_ms": pick_ms("p90Ms", "p90"),
-        "p95_ms": pick_ms("p95Ms", "p95"),
-        "p99_ms": pick_ms("p99Ms", "p99"),
-        "max_ms": pick_ms("maxMs", "max"),
+        "min_ms": pick_ms("minMs", "min"),
+        "mean_ms": pick_ms("meanMs", "mean"),
+        "std_ms": pick_ms("stdMs", "std"),
+        "p10_ms": round(p10 if p10 is not None else pick_ms("minMs", "min"), 3),
+        "p25_ms": round(p25 if p25 is not None else p50 * 0.6, 3),
+        "p50_ms": p50,
+        "p75_ms": p75,
+        "p90_ms": p90,
+        "p95_ms": p95,
+        "p99_ms": p99,
+        "p999_ms": round(p999, 3),
+        "max_ms": max_ms,
         "rcodes": data.get("responseRcodes") or {},
     }
 
@@ -83,6 +136,9 @@ def run_dnspyre(
     number: int | None = None,
     rate_limit: int | None = None,
     instance: ServerInstance | None = None,
+    settle_secs: float = 0.0,
+    collect_dotnet: bool = False,
+    work_dir: Path | None = None,
 ) -> dict[str, Any]:
     cmd = [
         "taskset",
@@ -103,22 +159,33 @@ def run_dnspyre(
     cmd.append(f"@{queries_file}")
 
     reset_upstream_counter()
-    sampler = ResourceSampler(instance) if instance else None
+    sampler = (
+        ResourceSampler(
+            instance,
+            interval=0.25,
+            collect_dotnet=collect_dotnet,
+            work_dir=work_dir,
+        )
+        if instance
+        else None
+    )
     if sampler:
         sampler.start()
 
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     finally:
-        avg_cpu, peak_rss = sampler.stop() if sampler else (0.0, 0.0)
+        res_stats = sampler.stop(settle_secs=settle_secs) if sampler else {}
 
     if proc.returncode != 0 and "{" not in proc.stdout:
         raise RuntimeError(f"dnspyre failed ({proc.returncode}): {proc.stderr[:400]}")
 
     metrics = parse_dnspyre_json(proc.stdout)
-    metrics["avg_cpu_pct"] = round(avg_cpu, 2)
-    metrics["peak_rss_mb"] = round(peak_rss, 2)
-    metrics["upstream_misses"] = get_upstream_counter()
+    misses = get_upstream_counter()
+    metrics["upstream_misses"] = misses
+    total_ok = max(1, metrics["total_requests"] - metrics["total_errors"])
+    metrics["cache_hit_ratio_pct"] = round(max(0.0, min(100.0, (1.0 - misses / total_ok) * 100.0)), 2)
+    metrics.update(res_stats)
     return metrics
 
 
@@ -147,25 +214,71 @@ def aggregate_metrics(samples: list[dict[str, Any]]) -> dict[str, Any]:
         return {}
     numeric_keys = [
         "qps",
+        "min_ms",
+        "mean_ms",
+        "std_ms",
+        "p10_ms",
+        "p25_ms",
         "p50_ms",
+        "p75_ms",
         "p90_ms",
         "p95_ms",
         "p99_ms",
+        "p999_ms",
         "max_ms",
         "error_rate_pct",
+        "cache_hit_ratio_pct",
         "avg_cpu_pct",
+        "peak_cpu_pct",
+        "cpu_user_pct",
+        "cpu_sys_pct",
+        "avg_rss_mb",
         "peak_rss_mb",
+        "settled_rss_mb",
+        "post_burst_reclaimed_mb",
+        "rss_alloc_rate_mb_s",
+        "rss_cleanup_rate_mb_s",
+        "minflt_per_s",
+        "majflt_per_s",
+        "vol_ctx_per_s",
+        "nonvol_ctx_per_s",
+        "max_threads",
         "upstream_misses",
+        "dotnet_alloc_rate_mb_s",
+        "dotnet_gc_cleanup_rate_mb_s",
+        "dotnet_gc_heap_mb",
+        "dotnet_loh_mb",
+        "dotnet_gen0_gc_per_s",
+        "dotnet_gen1_gc_per_s",
+        "dotnet_gen2_gc_per_s",
+        "dotnet_time_in_gc_pct",
+        "dotnet_tp_threads",
+        "dotnet_tp_queue_len",
     ]
     out: dict[str, Any] = {"repeats": len(samples), "raw": samples}
     for k in numeric_keys:
-        vals = [float(s.get(k, 0.0)) for s in samples]
+        vals = [float(s[k]) for s in samples if k in s and s[k] is not None]
+        if not vals:
+            continue
         mean = statistics.mean(vals)
         std = statistics.stdev(vals) if len(vals) > 1 else 0.0
         out[k] = round(mean, 3)
         out[f"{k}_std"] = round(std, 3)
         out[f"{k}_min"] = round(min(vals), 3)
         out[f"{k}_max"] = round(max(vals), 3)
+
+    # Aggregate per-core CPU dicts
+    for core_field in ("per_core_cpu_pct", "per_core_sys_pct", "per_core_softirq_pct"):
+        core_keys: set[str] = set()
+        for s in samples:
+            core_keys.update((s.get(core_field) or {}).keys())
+        if core_keys:
+            agg_cores: dict[str, float] = {}
+            for ck in sorted(core_keys, key=lambda x: int(x)):
+                cvals = [float(s[core_field][ck]) for s in samples if ck in (s.get(core_field) or {})]
+                if cvals:
+                    agg_cores[ck] = round(statistics.mean(cvals), 2)
+            out[core_field] = agg_cores
     return out
 
 
@@ -174,13 +287,46 @@ def start_single_server(
     work_dir: Path,
     server_cpus: str,
     mendako_dll: Path | None,
+    sample_blocked: str | None = None,
 ) -> ServerInstance:
     starter = SERVER_STARTERS[server_name]
     if server_name == "mendako":
         if mendako_dll is None or not mendako_dll.exists():
             raise FileNotFoundError(f"Mendako.dll not found at {mendako_dll}")
-        return starter(work_dir, server_cpus, "127.0.0.1", 20053, mendako_dll)
-    return starter(work_dir, server_cpus, "127.0.0.1", 20053)
+        return starter(
+            work_dir,
+            server_cpus,
+            "127.0.0.1",
+            20053,
+            mendako_dll,
+            sample_blocked=sample_blocked,
+        )
+    return starter(work_dir, server_cpus, "127.0.0.1", 20053, sample_blocked=sample_blocked)
+
+
+PRESET_PROFILES = {
+    "quick": {
+        "cold_budget": 8_000,
+        "hot_dur": "8s",
+        "ramp_steps": [1000, 5000, 15000],
+        "ramp_dur": "6s",
+        "tr_dur": "6s",
+    },
+    "balanced": {
+        "cold_budget": 25_000,
+        "hot_dur": "15s",
+        "ramp_steps": [1000, 2500, 5000, 10000, 20000, 35000],
+        "ramp_dur": "10s",
+        "tr_dur": "12s",
+    },
+    "thorough": {
+        "cold_budget": 40_000,
+        "hot_dur": "25s",
+        "ramp_steps": [1000, 2500, 5000, 10000, 20000, 35000, 50000],
+        "ramp_dur": "15s",
+        "tr_dur": "15s",
+    },
+}
 
 
 def run_one_pass_for_server(
@@ -192,11 +338,19 @@ def run_one_pass_for_server(
     server_cpus: str,
     load_cpus: str,
     mendako_dll: Path | None,
-    mode: str,
+    preset: str,
     transports: list[str],
+    sample_blocked: str | None = None,
 ) -> dict[str, Any]:
-    print(f"\n=== [{server_name}] pass #{repeat_idx + 1} (cold + hot + ramp + transports) ===")
-    inst = start_single_server(server_name, work_dir, server_cpus, mendako_dll)
+    prof = PRESET_PROFILES[preset]
+    print(f"\n=== [{server_name}] pass #{repeat_idx + 1} (preset={preset}: cold + hot + ramp + transports) ===")
+    inst = start_single_server(
+        server_name,
+        work_dir,
+        server_cpus,
+        mendako_dll,
+        sample_blocked=sample_blocked,
+    )
     ep = inst.endpoint
     result: dict[str, Any] = {
         "display_name": ep.display_name,
@@ -215,7 +369,7 @@ def run_one_pass_for_server(
         assert udp_args is not None
 
         # Profile A1: Cold path (fresh server, uncached unique domains)
-        cold_budget = 40_000 if mode == "full" else 8_000
+        cold_budget = int(prof["cold_budget"])
         print(f"  -> Profile A1: Cold UDP ({cold_budget} unique queries)")
         result["cold"] = run_dnspyre(
             dnspyre_bin,
@@ -226,10 +380,13 @@ def run_one_pass_for_server(
             duration=None,
             number=cold_budget,
             instance=inst,
+            settle_secs=1.5,
+            collect_dotnet=True,
+            work_dir=work_dir,
         )
 
         # Profile A2: Hot path warmup + saturated UDP QPS
-        hot_dur = "20s" if mode == "full" else "8s"
+        hot_dur = str(prof["hot_dur"])
         run_dnspyre(dnspyre_bin, load_cpus, udp_args, hot_file, concurrency=16, duration="4s")
         print(f"  -> Profile A2: Hot UDP ({hot_dur})")
         result["hot"] = run_dnspyre(
@@ -240,15 +397,14 @@ def run_one_pass_for_server(
             concurrency=32,
             duration=hot_dur,
             instance=inst,
+            settle_secs=2.0,
+            collect_dotnet=True,
+            work_dir=work_dir,
         )
 
         # Profile B: RPS Ramp-up (saturation curve)
-        ramp_steps = (
-            [1000, 2500, 5000, 10000, 20000, 40000]
-            if mode == "full"
-            else [1000, 5000, 15000]
-        )
-        ramp_dur = "12s" if mode == "full" else "6s"
+        ramp_steps: list[int] = list(prof["ramp_steps"])
+        ramp_dur = str(prof["ramp_dur"])
         for target_rps in ramp_steps:
             print(f"  -> Profile B: Ramp-up target={target_rps} RPS ({ramp_dur})")
             step_res = run_dnspyre(
@@ -270,7 +426,7 @@ def run_one_pass_for_server(
                 break
 
         # Profile C: Transport comparison
-        tr_dur = "15s" if mode == "full" else "6s"
+        tr_dur = str(prof["tr_dur"])
         for proto in transports:
             t_args = transport_target_args(ep, proto)
             if t_args is None:
@@ -285,6 +441,8 @@ def run_one_pass_for_server(
                     concurrency=16,
                     duration=tr_dur,
                     instance=inst,
+                    collect_dotnet=(proto in ("udp", "dot", "doh", "doq")),
+                    work_dir=work_dir,
                 )
             except Exception as exc:
                 print(f"     [warn] transport {proto} failed for {server_name}: {exc}")
@@ -342,14 +500,22 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run DNS benchmark suite")
     parser.add_argument("--work-dir", type=Path, default=Path("benchmarks/work"))
     parser.add_argument("--out-dir", type=Path, default=Path("benchmarks/results"))
-    parser.add_argument("--mode", choices=["quick", "full"], default="full")
+    parser.add_argument(
+        "--preset",
+        "--mode",
+        dest="preset",
+        choices=["quick", "balanced", "thorough", "full"],
+        default="balanced",
+    )
     parser.add_argument(
         "--servers",
         default="mendako,adguard,technitium,pihole,coredns,unbound",
     )
     parser.add_argument("--transports", default="udp,tcp,dot,doh,doq")
     parser.add_argument("--repeats", type=int, default=3)
-    parser.add_argument("--cooldown-secs", type=int, default=150)
+    parser.add_argument("--cooldown-secs", type=int, default=120)
+    parser.add_argument("--shuffle-servers", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--server-cpus", default="0-1")
     parser.add_argument("--load-cpus", default="2-3")
     parser.add_argument("--upstream-delay-ms", type=int, default=0)
@@ -358,13 +524,20 @@ def main() -> None:
     parser.add_argument("--mendako-dll", type=Path, default=Path("benchmarks/work/mendako/Mendako.dll"))
     args = parser.parse_args()
 
+    preset = "thorough" if args.preset == "full" else args.preset
     work_dir = args.work_dir.resolve()
     datasets_dir = work_dir / "datasets"
     out_dir = args.out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    meta_path = datasets_dir / "datasets_meta.json"
+    sample_blocked = None
+    if meta_path.exists():
+        sample_blocked = json.loads(meta_path.read_text(encoding="utf-8")).get("sample_blocked_domain")
+
     servers = [s.strip().lower() for s in args.servers.split(",") if s.strip() in SERVER_STARTERS]
     transports = [t.strip().lower() for t in args.transports.split(",") if t.strip()]
+    rng = random.Random(args.seed)
 
     # Launch mock upstream pinned on load CPUs
     mock_log = (work_dir / "mock-upstream.log").open("w", encoding="utf-8")
@@ -389,6 +562,7 @@ def main() -> None:
     )
 
     passes_by_server: dict[str, list[dict[str, Any]]] = {s: [] for s in servers}
+    pass_orders: list[list[str]] = []
 
     try:
         wait_for_http("http://127.0.0.1:20080/health", timeout_s=20)
@@ -396,7 +570,12 @@ def main() -> None:
             if rep > 0 and args.cooldown_secs > 0:
                 print(f"\n[cooldown] waiting {args.cooldown_secs}s before repeat #{rep + 1}...")
                 time.sleep(args.cooldown_secs)
-            for server_name in servers:
+            order = list(servers)
+            if args.shuffle_servers:
+                rng.shuffle(order)
+            pass_orders.append(order)
+            print(f"\n[pass #{rep + 1}] execution order: {' -> '.join(order)}")
+            for server_name in order:
                 try:
                     pass_res = run_one_pass_for_server(
                         server_name=server_name,
@@ -407,8 +586,9 @@ def main() -> None:
                         server_cpus=args.server_cpus,
                         load_cpus=args.load_cpus,
                         mendako_dll=args.mendako_dll.resolve() if args.mendako_dll else None,
-                        mode=args.mode,
+                        preset=preset,
                         transports=transports,
+                        sample_blocked=sample_blocked,
                     )
                     passes_by_server[server_name].append(pass_res)
                 except Exception as exc:
@@ -416,10 +596,14 @@ def main() -> None:
 
         summary = {
             "meta": {
-                "mode": args.mode,
+                "preset": preset,
                 "repeats": args.repeats,
                 "cooldown_secs": args.cooldown_secs,
+                "shuffle_servers": args.shuffle_servers,
+                "seed": args.seed,
+                "pass_orders": pass_orders,
                 "server_cpus": args.server_cpus,
+                "server_cpu_ids": parse_cpu_list(args.server_cpus),
                 "load_cpus": args.load_cpus,
                 "upstream_delay_ms": args.upstream_delay_ms,
                 "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
