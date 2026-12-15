@@ -63,14 +63,6 @@ jobs:
         with:
           go-version: '1.24'
 
-      - name: Set up .NET 11 SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '11.0.x'
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -90,13 +82,14 @@ jobs:
           go mod tidy
           go build -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/_bundle/bin/mock-upstream" .
 
-      - name: Build Mendako (.NET Release + Rust ingress Release)
+      - name: Build Mendako Docker image for benchmarks
+        env:
+          DOCKER_BUILDKIT: "1"
         run: |
-          cd ingress
-          cargo build --release --jobs "$(nproc)"
-          cd ..
-          dotnet publish src/Mendako.csproj -c Release -p:TieredPGO=true -o _bundle/mendako
-          cp ingress/target/release/libmendako_ingress.so _bundle/mendako/
+          mkdir -p _bundle
+          docker build -t mendako:bench .
+          docker save mendako:bench | gzip -1 > _bundle/mendako-image.tar.gz
+          ls -lh _bundle/mendako-image.tar.gz
 
       - name: Prepare Tranco 1M, blocklist datasets & TLS certs
         run: |
@@ -155,24 +148,20 @@ jobs:
           name: bench-bundle-${{ github.run_id }}
           path: bench-work
 
-      - name: Set up .NET 11 runtime & diagnostics
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '11.0.x'
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Install OS runtime deps & dotnet-counters
+      - name: Install OS runtime deps & load Mendako Docker image
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libmsquic openssl util-linux libcap2-bin
-          sudo setcap 'cap_net_bind_service=+ep' "$(readlink -f "$(command -v dotnet)")" || true
-          dotnet tool install --global dotnet-counters || true
-          echo "${HOME}/.dotnet/tools" >> "$GITHUB_PATH"
+          sudo apt-get install -y --no-install-recommends openssl util-linux
           chmod +x bench-work/bin/dnspyre bench-work/bin/mock-upstream
+          SERVERS=",${{ inputs.servers }},"
+          if [[ "$SERVERS" == *",mendako,"* ]] && [ -f bench-work/mendako-image.tar.gz ]; then
+            gunzip -c bench-work/mendako-image.tar.gz | docker load
+          fi
 
       - name: Pre-pull selected competitor Docker images
         run: |
@@ -219,7 +208,7 @@ jobs:
             --load-cpus "${LOAD_CPUS}" \
             --dnspyre-bin "${PWD}/bench-work/bin/dnspyre" \
             --mock-upstream-bin "${PWD}/bench-work/bin/mock-upstream" \
-            --mendako-dll "${PWD}/bench-work/mendako/Mendako.dll"
+            --mendako-image "mendako:bench"
 
       - name: Upload raw benchmark JSON
         if: always()
