@@ -429,7 +429,7 @@ def write_markdown_report(summary: dict[str, Any], out_dir: Path) -> None:
         "",
         "## 1. Cold vs Hot Cache Throughput & Hit Ratio (UDP)",
         "",
-        "| Server | Cold RPS (mean ± σ) | Cold p95 (ms) | Cold Hit % | Hot RPS (mean ± σ) | Hot Hit % | Error % | Startup (ms) |",
+        "| Server | Cold RPS (mean ± σ) | Cold p95 (ms) | Cold Hit % | Hot RPS (mean ± σ) | Hot Hit % | Valid % | Startup (ms) |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ])
 
@@ -443,7 +443,7 @@ def write_markdown_report(summary: dict[str, Any], out_dir: Path) -> None:
             f"| {cold.get('cache_hit_ratio_pct', 0):.1f}% "
             f"| {hot.get('qps', 0):,.0f} ± {hot.get('qps_std', 0):,.0f} "
             f"| {hot.get('cache_hit_ratio_pct', 0):.1f}% "
-            f"| {hot.get('error_rate_pct', 0):.2f}% "
+            f"| {hot.get('valid_success_pct', 100.0):.1f}% "
             f"| {srv.get('startup_ms', 0):,.0f} |"
         )
 

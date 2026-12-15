@@ -232,7 +232,7 @@ def main() -> None:
     cold_sample = clean_domains[:cold_clean_n] + blocked[:cold_block_n]
     rng.shuffle(cold_sample)
     (datasets_dir / "cold_queries.txt").write_text(
-        "\n".join(f"{d} A" for d in cold_sample) + "\n", encoding="utf-8"
+        "\n".join(cold_sample) + "\n", encoding="utf-8"
     )
 
     # 2. Hot Zipf dataset: pool (85% clean + 15% blocked) sampled with Zipf skew
@@ -243,7 +243,7 @@ def main() -> None:
     weights = zipf_weights(len(hot_pool))
     hot_stream = rng.choices(hot_pool, weights=weights, k=hot_total)
     (datasets_dir / "hot_zipf_queries.txt").write_text(
-        "\n".join(f"{d} A" for d in hot_stream) + "\n", encoding="utf-8"
+        "\n".join(hot_stream) + "\n", encoding="utf-8"
     )
 
     # 3. Filter stress dataset: 50% blocked / 50% clean
@@ -252,7 +252,7 @@ def main() -> None:
     stress_sample = clean_domains[:stress_clean] + blocked[:stress_block]
     rng.shuffle(stress_sample)
     (datasets_dir / "filter_stress_queries.txt").write_text(
-        "\n".join(f"{d} A" for d in stress_sample) + "\n", encoding="utf-8"
+        "\n".join(stress_sample) + "\n", encoding="utf-8"
     )
 
     meta = {

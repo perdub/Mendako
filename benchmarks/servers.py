@@ -62,6 +62,7 @@ class ServerInstance:
     data_dir: Path | None = None
     startup_ms: float = 0.0
     idle_rss_mb: float = 0.0
+    http_session: HttpSession | None = None
     extra_cleanup: list[str] = field(default_factory=list)
 
     def stop(self) -> None:
@@ -140,12 +141,15 @@ def probe_udp_dns(host: str, port: int, domain: str = "google.com", timeout: flo
 def wait_for_dns(host: str, port: int, timeout_s: float = 60.0) -> float:
     t0 = time.perf_counter()
     deadline = t0 + timeout_s
+    last_rcode = None
     while time.perf_counter() < deadline:
-        ok, _ = probe_udp_dns(host, port, "example.com", timeout=1.0)
-        if ok:
+        ok, rcode = probe_udp_dns(host, port, "allowed-probe.example.com", timeout=1.0)
+        if ok and rcode == 0:
             return (time.perf_counter() - t0) * 1000.0
+        if ok:
+            last_rcode = rcode
         time.sleep(0.25)
-    raise RuntimeError(f"DNS server on {host}:{port} did not become ready within {timeout_s}s")
+    raise RuntimeError(f"DNS server on {host}:{port} did not return NOERROR within {timeout_s}s (last_rcode={last_rcode})")
 
 
 def wait_for_blocklist_active(
@@ -368,136 +372,55 @@ def sample_docker_stats(container_id: str) -> tuple[float, float] | None:
         return None
 
 
-class DotnetCountersMonitor:
-    """Optional streaming CSV dotnet-counters collector for .NET managed GC/alloc telemetry."""
+class MendakoRuntimeGcMonitor:
+    """Exact .NET managed allocation & GC cleanup rate via Mendako /api/metrics/runtime."""
 
-    COUNTERS = (
-        "System.Runtime[alloc-rate,gc-heap-size,gen-0-gc-count,gen-1-gc-count,"
-        "gen-2-gc-count,gen-0-size,gen-1-size,gen-2-size,loh-size,time-in-gc,"
-        "threadpool-thread-count,threadpool-queue-length]"
-    )
-
-    def __init__(self, pid: int, work_dir: Path) -> None:
-        self.pid = pid
-        self.csv_path = work_dir / f"dotnet_counters_{pid}_{uuid.uuid4().hex[:6]}.csv"
-        self.proc: subprocess.Popen[str] | None = None
+    def __init__(self, session: HttpSession) -> None:
+        self.session = session
+        self.before: dict[str, Any] | None = None
 
     def start(self) -> None:
-        exe = shutil.which("dotnet-counters")
-        if not exe:
-            return
         try:
-            self.proc = subprocess.Popen(
-                [
-                    exe,
-                    "collect",
-                    "--process-id",
-                    str(self.pid),
-                    "--format",
-                    "csv",
-                    "--refresh-interval",
-                    "1",
-                    "--output",
-                    str(self.csv_path),
-                    self.COUNTERS,
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                text=True,
-            )
+            res = self.session.request_json("GET", "/api/metrics/runtime", timeout=5)
+            if isinstance(res, dict):
+                self.before = res
         except Exception:
-            self.proc = None
+            self.before = None
 
     def stop_and_parse(self, active_duration_s: float) -> dict[str, float]:
-        if self.proc is not None:
-            try:
-                self.proc.send_signal(signal.SIGINT)
-                self.proc.wait(timeout=4)
-            except Exception:
-                try:
-                    self.proc.terminate()
-                    self.proc.wait(timeout=2)
-                except Exception:
-                    try:
-                        self.proc.kill()
-                    except Exception:
-                        pass
-            self.proc = None
-
-        metrics: dict[str, float] = {}
+        if self.before is None:
+            return {}
         try:
-            # dotnet-counters may append .csv automatically if omitted; check both
-            target = self.csv_path if self.csv_path.exists() else self.csv_path.with_suffix(".csv.csv")
-            if not target.exists():
-                return metrics
-            buckets: dict[str, list[float]] = {}
-            with target.open("r", encoding="utf-8", errors="ignore", newline="") as fp:
-                reader = csv.reader(fp)
-                header = next(reader, None)
-                if not header:
-                    return metrics
-                lower_h = [h.strip().lower() for h in header]
-                name_idx = next((i for i, h in enumerate(lower_h) if "counter name" in h), 2)
-                val_idx = next((i for i, h in enumerate(lower_h) if "mean" in h or "value" in h), len(header) - 1)
-                for row in reader:
-                    if len(row) <= max(name_idx, val_idx):
-                        continue
-                    cname = row[name_idx].strip().lower()
-                    try:
-                        val = float(row[val_idx].strip())
-                    except ValueError:
-                        continue
-                    buckets.setdefault(cname, []).append(val)
+            after = self.session.request_json("GET", "/api/metrics/runtime", timeout=5)
+            if not isinstance(after, dict):
+                return {}
+        except Exception:
+            return {}
 
-            def pick_avg(needle: str) -> float:
-                for k, vals in buckets.items():
-                    if needle in k and vals:
-                        return sum(vals) / len(vals)
-                return 0.0
+        dur = max(0.05, active_duration_s)
+        alloc_delta_bytes = max(0, int(after.get("totalAllocatedBytes", 0)) - int(self.before.get("totalAllocatedBytes", 0)))
+        alloc_mb_s = alloc_delta_bytes / (1024.0 * 1024.0) / dur
+        heap_before = float(self.before.get("gcHeapMb", 0.0))
+        heap_after = float(after.get("gcHeapMb", 0.0))
+        heap_delta_mb = heap_after - heap_before
+        cleanup_mb_s = max(0.0, alloc_mb_s - (heap_delta_mb / dur))
 
-            def pick_sum(needle: str) -> float:
-                for k, vals in buckets.items():
-                    if needle in k and vals:
-                        return sum(vals)
-                return 0.0
+        gen0_delta = max(0, int(after.get("gen0Collections", 0)) - int(self.before.get("gen0Collections", 0)))
+        gen1_delta = max(0, int(after.get("gen1Collections", 0)) - int(self.before.get("gen1Collections", 0)))
+        gen2_delta = max(0, int(after.get("gen2Collections", 0)) - int(self.before.get("gen2Collections", 0)))
 
-            def pick_series(needle: str) -> list[float]:
-                for k, vals in buckets.items():
-                    if needle in k:
-                        return vals
-                return []
-
-            alloc_b_per_s = pick_avg("allocation rate")
-            alloc_mb_s = alloc_b_per_s / (1024.0 * 1024.0)
-            heap_series = pick_series("gc heap size")
-            avg_heap_mb = (sum(heap_series) / len(heap_series)) if heap_series else 0.0
-            heap_delta_mb = (heap_series[-1] - heap_series[0]) if len(heap_series) >= 2 else 0.0
-            dur = max(0.5, active_duration_s)
-            cleanup_mb_s = max(0.0, alloc_mb_s - (heap_delta_mb / dur))
-
-            gen0_count = pick_sum("gen 0 gc count")
-            gen1_count = pick_sum("gen 1 gc count")
-            gen2_count = pick_sum("gen 2 gc count")
-
-            if buckets:
-                metrics = {
-                    "dotnet_alloc_rate_mb_s": round(alloc_mb_s, 3),
-                    "dotnet_gc_cleanup_rate_mb_s": round(cleanup_mb_s, 3),
-                    "dotnet_gc_heap_mb": round(avg_heap_mb, 2),
-                    "dotnet_loh_mb": round(pick_avg("loh size") / (1024.0 * 1024.0), 2),
-                    "dotnet_gen0_gc_per_s": round(gen0_count / dur, 3),
-                    "dotnet_gen1_gc_per_s": round(gen1_count / dur, 3),
-                    "dotnet_gen2_gc_per_s": round(gen2_count / dur, 3),
-                    "dotnet_time_in_gc_pct": round(pick_avg("% time in gc"), 3),
-                    "dotnet_tp_threads": round(pick_avg("threadpool thread count"), 1),
-                    "dotnet_tp_queue_len": round(pick_avg("threadpool queue length"), 2),
-                }
-        finally:
-            try:
-                self.csv_path.unlink(missing_ok=True)
-            except Exception:
-                pass
-        return metrics
+        return {
+            "dotnet_alloc_rate_mb_s": round(alloc_mb_s, 3),
+            "dotnet_gc_cleanup_rate_mb_s": round(cleanup_mb_s, 3),
+            "dotnet_gc_heap_mb": round(heap_after, 2),
+            "dotnet_loh_mb": round(float(after.get("gcLohMb", 0.0)), 2),
+            "dotnet_gen0_gc_per_s": round(gen0_delta / dur, 3),
+            "dotnet_gen1_gc_per_s": round(gen1_delta / dur, 3),
+            "dotnet_gen2_gc_per_s": round(gen2_delta / dur, 3),
+            "dotnet_time_in_gc_pct": round(float(after.get("gcPauseTimePct", 0.0)), 3),
+            "dotnet_tp_threads": float(after.get("threadPoolThreads", 0)),
+            "dotnet_tp_queue_len": float(after.get("threadPoolPendingWorkItems", 0)),
+        }
 
 
 class ResourceSampler:
@@ -529,9 +452,9 @@ class ResourceSampler:
         self._clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"]) if hasattr(os, "sysconf") else 100
         self.thread = threading.Thread(target=self._run, daemon=True)
 
-        self.dotnet_monitor: DotnetCountersMonitor | None = None
-        if collect_dotnet and instance.endpoint.name == "mendako" and instance.process is not None and work_dir is not None:
-            self.dotnet_monitor = DotnetCountersMonitor(instance.process.pid, work_dir)
+        self.dotnet_monitor: MendakoRuntimeGcMonitor | None = None
+        if collect_dotnet and instance.endpoint.name == "mendako" and instance.http_session is not None:
+            self.dotnet_monitor = MendakoRuntimeGcMonitor(instance.http_session)
 
     def start(self) -> None:
         self._start_ts = time.perf_counter()
@@ -853,6 +776,7 @@ def start_mendako(
 
         wait_for_dns("127.0.0.1", 21053, timeout_s=30)
         wait_for_blocklist_active("127.0.0.1", 21053, sample_blocked, timeout_s=20)
+        inst.http_session = sess
         inst.startup_ms = (time.perf_counter() - t0) * 1000.0
         time.sleep(0.5)
         inst.idle_rss_mb = get_idle_rss_mb(inst)
@@ -1150,8 +1074,7 @@ def start_pihole(
                 "for i in $(seq 1 20); do [ -f /etc/pihole/gravity.db ] && break; sleep 0.5; done && "
                 "pihole-FTL sqlite3 /etc/pihole/gravity.db "
                 "\"PRAGMA busy_timeout=5000; PRAGMA foreign_keys=OFF; DELETE FROM gravity; DELETE FROM adlist_by_group; DELETE FROM adlist; "
-                "INSERT INTO adlist (address, enabled, comment) VALUES ('http://127.0.0.1:20080/blocklist.txt', 1, 'bench'); "
-                "INSERT INTO adlist_by_group (adlist_id, group_id) SELECT id, 0 FROM adlist;\" "
+                "INSERT INTO adlist (address, enabled, comment) VALUES ('http://127.0.0.1:20080/blocklist.txt', 1, 'bench');\" "
                 "&& pihole -g",
             ],
             capture_output=True,
@@ -1304,6 +1227,8 @@ def start_unbound(
     do-udp: yes
     do-tcp: yes
     do-daemonize: no
+    do-not-query-localhost: no
+    module-config: "iterator"
     access-control: 127.0.0.0/8 allow
     msg-cache-size: 64m
     rrset-cache-size: 128m

@@ -89,10 +89,15 @@ def parse_dnspyre_json(raw_stdout: str) -> dict[str, Any]:
     if p999 is None:
         p999 = p99 + 0.5 * max(0.0, max_ms - p99)
 
+    rcodes = data.get("responseRcodes") or {}
+    valid_cnt = int(rcodes.get("NOERROR", 0)) + int(rcodes.get("NXDOMAIN", 0))
+    valid_pct = (valid_cnt / total * 100.0) if total > 0 else 0.0
+
     return {
         "total_requests": total,
         "total_errors": errors,
         "error_rate_pct": (errors / total * 100.0) if total > 0 else 0.0,
+        "valid_success_pct": round(valid_pct, 2),
         "qps": qps,
         "duration_s": duration_s,
         "min_ms": pick_ms("minMs", "min"),
@@ -107,7 +112,7 @@ def parse_dnspyre_json(raw_stdout: str) -> dict[str, Any]:
         "p99_ms": p99,
         "p999_ms": round(p999, 3),
         "max_ms": max_ms,
-        "rcodes": data.get("responseRcodes") or {},
+        "rcodes": rcodes,
     }
 
 
@@ -299,11 +304,13 @@ def run_cold_sharded(
     for r in shard_results:
         for k, v in (r.get("rcodes") or {}).items():
             merged_rcodes[k] = merged_rcodes.get(k, 0) + int(v)
+    valid_cnt = int(merged_rcodes.get("NOERROR", 0)) + int(merged_rcodes.get("NXDOMAIN", 0))
 
     metrics: dict[str, Any] = {
         "total_requests": total_requests,
         "total_errors": total_errors,
         "error_rate_pct": (total_errors / total_requests * 100.0) if total_requests > 0 else 0.0,
+        "valid_success_pct": round((valid_cnt / total_requests * 100.0) if total_requests > 0 else 0.0, 2),
         "qps": round(total_requests / wall_s, 2),
         "duration_s": round(wall_s, 3),
         "min_ms": min(r["min_ms"] for r in shard_results),
@@ -378,6 +385,7 @@ def aggregate_metrics(samples: list[dict[str, Any]]) -> dict[str, Any]:
         "p999_ms",
         "max_ms",
         "error_rate_pct",
+        "valid_success_pct",
         "cache_hit_ratio_pct",
         "avg_cpu_pct",
         "peak_cpu_pct",
