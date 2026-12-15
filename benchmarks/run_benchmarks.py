@@ -221,13 +221,21 @@ def run_micro_probe(
         "--concurrency",
         str(concurrency),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-    if proc.returncode != 0:
-        return {}
-    try:
-        return json.loads(proc.stdout.strip().splitlines()[-1])
-    except Exception:
-        return {}
+    for attempt in range(2):
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            if proc.returncode == 0 and proc.stdout.strip():
+                parsed = json.loads(proc.stdout.strip().splitlines()[-1])
+                if parsed.get("samples", 0) > 0:
+                    return parsed
+            print(
+                f"     [warn] micro probe attempt {attempt + 1} got 0 samples "
+                f"(rc={proc.returncode}, err={proc.stderr.strip()[:200]})"
+            )
+        except Exception as exc:
+            print(f"     [warn] micro probe attempt {attempt + 1} failed: {exc}")
+        time.sleep(0.8)
+    return {}
 
 
 def run_cold_sharded(
@@ -340,9 +348,10 @@ def run_cold_sharded(
         count=len(probe_pool),
         concurrency=8,
     )
-    for lk in ("min_ms", "mean_ms", "std_ms", "p10_ms", "p25_ms", "p50_ms", "p75_ms", "p90_ms", "p95_ms", "p99_ms", "p999_ms", "max_ms"):
-        if lk in probe:
-            metrics[lk] = probe[lk]
+    if probe.get("samples", 0) > 0:
+        for lk in ("min_ms", "mean_ms", "std_ms", "p10_ms", "p25_ms", "p50_ms", "p75_ms", "p90_ms", "p95_ms", "p99_ms", "p999_ms", "max_ms"):
+            if lk in probe:
+                metrics[lk] = probe[lk]
 
     return metrics
 
@@ -569,9 +578,10 @@ def run_one_pass_for_server(
             count=int(prof["probe_count"]),
             concurrency=16,
         )
-        for lk in ("min_ms", "mean_ms", "std_ms", "p10_ms", "p25_ms", "p50_ms", "p75_ms", "p90_ms", "p95_ms", "p99_ms", "p999_ms", "max_ms"):
-            if lk in hot_probe:
-                hot_res[lk] = hot_probe[lk]
+        if hot_probe.get("samples", 0) > 0:
+            for lk in ("min_ms", "mean_ms", "std_ms", "p10_ms", "p25_ms", "p50_ms", "p75_ms", "p90_ms", "p95_ms", "p99_ms", "p999_ms", "max_ms"):
+                if lk in hot_probe:
+                    hot_res[lk] = hot_probe[lk]
         result["hot"] = hot_res
 
         # Profile B: RPS Ramp-up (saturation curve)
