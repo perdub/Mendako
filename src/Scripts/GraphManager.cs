@@ -259,33 +259,52 @@ namespace Mendako.Scripts
             if (typeof(T).IsAssignableFrom(typeof(DnsEnter)))
             {
                 var enter = scriptManager.GetScriptInstance(typeof(DnsEnter).FullName!);
-                var fallback = scriptManager.GetScriptInstance(typeof(DnsGraphNotConfigured).FullName!);
+                var antiAmp = scriptManager.GetScriptInstance(typeof(QualityOfLifeScripts).FullName!);
+                var authoritative = scriptManager.GetScriptInstance(typeof(DnsAuthoritativeServer).FullName!);
+                var cache = scriptManager.GetScriptInstance(typeof(DnsCacheNode).FullName!);
+                var upstream = scriptManager.GetScriptInstance(typeof(DnsMultiUpstream).FullName!);
 
-                if (enter is DnsScript dnsEnter && fallback is DnsScript dnsFallback)
+                if (enter is DnsEnter dnsEnter
+                    && antiAmp is QualityOfLifeScripts dnsAntiAmp
+                    && authoritative is DnsAuthoritativeServer dnsAuth
+                    && cache is DnsCacheNode dnsCache
+                    && upstream is DnsMultiUpstream dnsUpstream)
                 {
-                    dnsEnter.Next = dnsFallback;
+                    dnsUpstream.Upstreams =
+                    [
+                        "tls://1.1.1.1",
+                        "tls://8.8.8.8",
+                        "https://cloudflare-dns.com/dns-query",
+                        "https://dns.google/dns-query",
+                    ];
+                    dnsUpstream.Strategy = UpstreamSelectionStrategy.RoundRobin;
+
+                    dnsEnter.Next = dnsAntiAmp;
+                    dnsAntiAmp.Next = dnsAuth;
+                    dnsAuth.Fallback = dnsCache;
+                    dnsCache.Next = dnsUpstream;
                 }
 
-                var enterInstance = new ScriptInstance(enter)
+                ScriptInstance MakeInstance(T node, bool isEnter, int x, int y) => new(node)
                 {
-                    IsEnter = true,
+                    IsEnter = isEnter,
                     PipelineGraphId = pipelineGraph.Id,
                     graphObject = new GraphObject
                     {
-                        Position = new Position { X = 80, Y = 140 },
-                    },
-                };
-                var fallbackInstance = new ScriptInstance(fallback)
-                {
-                    IsEnter = false,
-                    PipelineGraphId = pipelineGraph.Id,
-                    graphObject = new GraphObject
-                    {
-                        Position = new Position { X = 400, Y = 140 },
+                        Position = new Position { X = x, Y = y },
                     },
                 };
 
-                var defaultGraph = new ScriptGraph<T>(graphName, enter, [enterInstance, fallbackInstance], pipelineGraph.Id);
+                var instances = new List<ScriptInstance>
+                {
+                    MakeInstance(enter, true, 60, 160),
+                    MakeInstance(antiAmp, false, 320, 160),
+                    MakeInstance(authoritative, false, 600, 160),
+                    MakeInstance(cache, false, 880, 160),
+                    MakeInstance(upstream, false, 1160, 160),
+                };
+
+                var defaultGraph = new ScriptGraph<T>(graphName, enter, instances, pipelineGraph.Id);
                 scriptManager.SerializeGraph(defaultGraph);
 
                 foreach (var instance in defaultGraph.Instances)

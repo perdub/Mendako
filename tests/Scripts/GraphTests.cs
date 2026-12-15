@@ -143,13 +143,17 @@ namespace tests.Scripts
                     await graphManager.LoadFromDb();
 
                     Assert.Equal("dns", graphManager.CurrentGraph.Name);
-                    Assert.Equal(2, graphManager.CurrentGraph.Instances.Count);
+                    Assert.Equal(5, graphManager.CurrentGraph.Instances.Count);
                     var enter = Assert.IsType<DnsEnter>(graphManager.CurrentGraph.Enter);
-                    var defaultFallback = Assert.IsType<DnsGraphNotConfigured>(enter.Next);
-                    Assert.Equal("GraphNotConfiguredYet", defaultFallback.Message);
+                    var antiAmp = Assert.IsType<QualityOfLifeScripts>(enter.Next);
+                    var auth = Assert.IsType<DnsAuthoritativeServer>(antiAmp.Next);
+                    var cache = Assert.IsType<DnsCacheNode>(auth.Fallback);
+                    var upstream = Assert.IsType<DnsMultiUpstream>(cache.Next);
+                    Assert.Contains("tls://1.1.1.1", upstream.Upstreams);
+                    Assert.Contains("https://cloudflare-dns.com/dns-query", upstream.Upstreams);
                     Assert.Single(graphManager.CurrentGraph.Instances, i => i.IsEnter);
 
-                    defaultFallback.Message = "PersistedCustomMessage";
+                    antiAmp.MaxUdpResponseBytes = 256;
 
                     await graphManager.SaveGraphAsync(graphManager.CurrentGraph);
                 }
@@ -162,10 +166,10 @@ namespace tests.Scripts
                     await reloadedGraphManager.LoadFromDb();
 
                     Assert.Equal("dns", reloadedGraphManager.CurrentGraph.Name);
-                    Assert.Equal(2, reloadedGraphManager.CurrentGraph.Instances.Count);
+                    Assert.Equal(5, reloadedGraphManager.CurrentGraph.Instances.Count);
                     var reloadedEnter = Assert.IsType<DnsEnter>(reloadedGraphManager.CurrentGraph.Enter);
-                    var reloadedFallback = Assert.IsType<DnsGraphNotConfigured>(reloadedEnter.Next);
-                    Assert.Equal("PersistedCustomMessage", reloadedFallback.Message);
+                    var reloadedAntiAmp = Assert.IsType<QualityOfLifeScripts>(reloadedEnter.Next);
+                    Assert.Equal(256, reloadedAntiAmp.MaxUdpResponseBytes);
                 }
             }
             finally
@@ -361,7 +365,7 @@ namespace tests.Scripts
                 var graphManager = provider.GetRequiredService<GraphManager<DnsScript>>();
 
                 var initial = await graphManager.LoadFromDb("dns");
-                Assert.Equal(2, initial.Instances.Count);
+                Assert.Equal(5, initial.Instances.Count);
 
                 var enter2 = new DnsEnter();
                 var tail2 = new DnsGraphNotConfigured { Message = "VersionTwoMessage" };
@@ -382,8 +386,8 @@ namespace tests.Scripts
                 Assert.Equal("Second version", v2.Version.Note);
 
                 var rolledBack = await graphManager.RollbackToVersionAsync("dns", v1.Version.Id);
-                var restoredTail = Assert.IsType<DnsGraphNotConfigured>(Assert.IsType<DnsEnter>(rolledBack.Enter).Next);
-                Assert.Equal("GraphNotConfiguredYet", restoredTail.Message);
+                var restoredAntiAmp = Assert.IsType<QualityOfLifeScripts>(Assert.IsType<DnsEnter>(rolledBack.Enter).Next);
+                Assert.Equal(100, restoredAntiAmp.MaxUdpResponseBytes);
 
                 var (afterActiveId, afterDraft, afterVersions) = await graphManager.GetVersionsAsync("dns");
                 Assert.Equal(v1.Version.Id, afterActiveId);

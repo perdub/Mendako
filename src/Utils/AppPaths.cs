@@ -2,9 +2,21 @@ namespace Mendako.Utils
 {
     public static class AppPaths
     {
-        public static string DataDirectory => OperatingSystem.IsLinux()
-            ? "/data"
-            : Path.Combine(Directory.GetCurrentDirectory(), "data");
+        public static string DataDirectory
+        {
+            get
+            {
+                var overrideDir = Environment.GetEnvironmentVariable("MENDAKO_DATA_DIR");
+                if (!string.IsNullOrWhiteSpace(overrideDir))
+                {
+                    return overrideDir;
+                }
+
+                return OperatingSystem.IsLinux()
+                    ? "/data"
+                    : Path.Combine(Directory.GetCurrentDirectory(), "data");
+            }
+        }
 
         public static string DatabasePath => Path.Combine(DataDirectory, "app.db");
 

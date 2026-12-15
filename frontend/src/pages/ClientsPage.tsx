@@ -29,7 +29,6 @@ function splitLines(raw: string): string[] {
 export function ClientsPage({ onClientsChanged }: ClientsPageProps) {
   const [clients, setClients] = useState<DnsClientDto[]>([]);
   const [zones, setZones] = useState<DnsZoneDto[]>([]);
-  const [baseDomainsText, setBaseDomainsText] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mobileListOpen, setMobileListOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -70,13 +69,11 @@ export function ClientsPage({ onClientsChanged }: ClientsPageProps) {
   const loadAll = useCallback(async (forceSelectId?: string | null) => {
     setLoading(true);
     try {
-      const [list, cfg, dnsZones] = await Promise.all([
+      const [list, dnsZones] = await Promise.all([
         api.getDnsClients(),
-        api.getDnsClientSettings(),
         api.getDnsZones(),
       ]);
       setClients(list);
-      setBaseDomainsText(cfg.baseDomains.join(', '));
       setZones(dnsZones);
 
       if (forceSelectId !== undefined) {
@@ -111,22 +108,6 @@ export function ClientsPage({ onClientsChanged }: ClientsPageProps) {
       window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1500);
     } catch {
       // Ignore clipboard failures on non-HTTPS origins
-    }
-  };
-
-  const handleSaveBaseDomains = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFeedback(null);
-    try {
-      const next = splitLines(baseDomainsText);
-      const updated = await api.updateDnsClientSettings(next);
-      setBaseDomainsText(updated.baseDomains.join(', '));
-      setFeedback({ ok: true, text: 'Base DNS domains saved.' });
-    } catch (err) {
-      setFeedback({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Failed to save base domains.',
-      });
     }
   };
 
@@ -226,15 +207,13 @@ export function ClientsPage({ onClientsChanged }: ClientsPageProps) {
   };
 
   const effectiveBaseDomains = useMemo(() => {
-    const parsed = splitLines(baseDomainsText);
-    if (parsed.length > 0) return parsed;
     if (zones.length > 0) return zones.map((z) => z.name);
     const host = window.location.hostname;
     if (host && host !== 'localhost' && !/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
       return [host];
     }
     return ['dns.example.com'];
-  }, [baseDomainsText, zones]);
+  }, [zones]);
 
   const currentTokens = useMemo(() => splitLines(tokensText), [tokensText]);
   const currentDomains = useMemo(() => splitLines(domainsText), [domainsText]);
@@ -416,57 +395,6 @@ export function ClientsPage({ onClientsChanged }: ClientsPageProps) {
 
       {/* Main editor */}
       <div className="flex min-w-0 flex-1 flex-col overflow-y-auto p-6 space-y-4">
-        {/* Base DNS domains config */}
-        <form
-          onSubmit={handleSaveBaseDomains}
-          className="rounded border border-[#2b2b2b] bg-[#181818] p-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="text-xs font-semibold text-white">Base DNS Domains (for Token / Alias URLs)</div>
-              <div className="mt-0.5 text-[11px] text-zinc-400">
-                Used to match <span className="font-mono text-zinc-200">&lt;token&gt;.domain</span> on DoT / DoQ / DoH and render connection strings below.
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                value={baseDomainsText}
-                onChange={(e) => setBaseDomainsText(e.target.value)}
-                placeholder={zones[0]?.name ?? 'dns.example.com'}
-                className="w-64 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white focus:border-[var(--accent)] focus:outline-none"
-              />
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-3 py-1.5 text-xs text-white hover:border-[var(--accent)]"
-              >
-                <Save className="h-3.5 w-3.5" />
-                Save Base Domains
-              </button>
-            </div>
-          </div>
-          {zones.length > 0 && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-[10px] text-zinc-500">Authoritative zones:</span>
-              {zones.map((z) => (
-                <button
-                  key={z.id}
-                  type="button"
-                  onClick={() => {
-                    const current = splitLines(baseDomainsText);
-                    if (!current.some((x) => x.toLowerCase() === z.name.toLowerCase())) {
-                      setBaseDomainsText(current.length > 0 ? `${current.join(', ')}, ${z.name}` : z.name);
-                    }
-                  }}
-                  className="rounded border border-[#333333] bg-[#1e1e1e] px-2 py-0.5 font-mono text-[10px] text-zinc-300 hover:border-[var(--accent)] hover:text-white"
-                >
-                  + {z.name}
-                </button>
-              ))}
-            </div>
-          )}
-        </form>
-
         {feedback && (
           <div
             className={`rounded border px-3 py-2 text-xs ${
