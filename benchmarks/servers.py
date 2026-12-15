@@ -704,6 +704,8 @@ def start_mendako(
 
     env = os.environ.copy()
     env["MENDAKO_DATA_DIR"] = str(data_dir)
+    env["WebServer__HttpPort"] = "21080"
+    env["WebServer__HttpsPort"] = "21443"
     env["ASPNETCORE_URLS"] = "http://127.0.0.1:21080;https://127.0.0.1:21443"
     env["ASPNETCORE_ENVIRONMENT"] = "Production"
     env["Logging__LogLevel__Default"] = "Warning"
@@ -850,9 +852,12 @@ def start_mendako(
         time.sleep(0.5)
         inst.idle_rss_mb = get_idle_rss_mb(inst)
         return inst
-    except Exception:
+    except Exception as exc:
         inst.stop()
-        raise
+        log_tail = ""
+        if log_path.exists():
+            log_tail = log_path.read_text(encoding="utf-8", errors="ignore")[-1500:]
+        raise RuntimeError(f"{exc}\n--- mendako.log tail ---\n{log_tail}") from exc
 
 
 def start_adguard(
@@ -1071,6 +1076,8 @@ def start_pihole(
     run_dir = work_dir / f"run_pihole_{uuid.uuid4().hex[:8]}"
     etc_dir = run_dir / "etc-pihole"
     etc_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(run_dir, 0o777)
+    os.chmod(etc_dir, 0o777)
 
     t0 = time.perf_counter()
     cid = subprocess.check_output(
@@ -1126,22 +1133,28 @@ def start_pihole(
     )
     try:
         wait_for_dns("127.0.0.1", 24053, timeout_s=60)
+        wait_for_http("http://127.0.0.1:24080/api/auth", timeout_s=45)
         # Load benchmark blocklist into Pi-hole gravity
-        subprocess.run(
+        gravity_res = subprocess.run(
             [
                 "docker",
                 "exec",
                 cid,
                 "sh",
                 "-c",
+                "for i in $(seq 1 20); do [ -f /etc/pihole/gravity.db ] && break; sleep 0.5; done && "
                 "pihole-FTL sqlite3 /etc/pihole/gravity.db "
-                "\"DELETE FROM adlist; INSERT INTO adlist (address, enabled, comment) VALUES ('http://127.0.0.1:20080/blocklist.txt', 1, 'bench');\" "
+                "\"PRAGMA busy_timeout=5000; DELETE FROM adlist; INSERT INTO adlist (address, enabled, comment) VALUES ('http://127.0.0.1:20080/blocklist.txt', 1, 'bench');\" "
                 "&& pihole -g",
             ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
         )
+        if gravity_res.returncode != 0:
+            raise RuntimeError(
+                f"pihole gravity setup failed ({gravity_res.returncode}): "
+                f"{gravity_res.stdout[-500:]} {gravity_res.stderr[-500:]}"
+            )
         wait_for_blocklist_active("127.0.0.1", 24053, sample_blocked, timeout_s=20)
         inst.startup_ms = (time.perf_counter() - t0) * 1000.0
         time.sleep(0.5)

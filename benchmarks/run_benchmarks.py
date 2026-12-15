@@ -135,6 +135,7 @@ def run_dnspyre(
     duration: str | None = "20s",
     number: int | None = None,
     rate_limit: int | None = None,
+    probability: float | None = None,
     instance: ServerInstance | None = None,
     settle_secs: float = 0.0,
     collect_dotnet: bool = False,
@@ -156,6 +157,8 @@ def run_dnspyre(
         cmd.extend(["--number", str(number)])
     if rate_limit is not None:
         cmd.extend(["--rate-limit", str(rate_limit)])
+    if probability is not None:
+        cmd.extend(["--probability", str(probability)])
     cmd.append(f"@{queries_file}")
 
     reset_upstream_counter()
@@ -306,21 +309,21 @@ def start_single_server(
 
 PRESET_PROFILES = {
     "quick": {
-        "cold_budget": 8_000,
+        "cold_dur": "8s",
         "hot_dur": "8s",
         "ramp_steps": [1000, 5000, 15000],
         "ramp_dur": "6s",
         "tr_dur": "6s",
     },
     "balanced": {
-        "cold_budget": 25_000,
+        "cold_dur": "12s",
         "hot_dur": "15s",
         "ramp_steps": [1000, 2500, 5000, 10000, 20000, 35000],
         "ramp_dur": "10s",
         "tr_dur": "12s",
     },
     "thorough": {
-        "cold_budget": 40_000,
+        "cold_dur": "18s",
         "hot_dur": "25s",
         "ramp_steps": [1000, 2500, 5000, 10000, 20000, 35000, 50000],
         "ramp_dur": "15s",
@@ -369,16 +372,17 @@ def run_one_pass_for_server(
         assert udp_args is not None
 
         # Profile A1: Cold path (fresh server, uncached unique domains)
-        cold_budget = int(prof["cold_budget"])
-        print(f"  -> Profile A1: Cold UDP ({cold_budget} unique queries)")
+        cold_dur = str(prof["cold_dur"])
+        print(f"  -> Profile A1: Cold UDP ({cold_dur}, random uncached subset)")
         result["cold"] = run_dnspyre(
             dnspyre_bin,
             load_cpus,
             udp_args,
             cold_file,
             concurrency=24,
-            duration=None,
-            number=cold_budget,
+            duration=cold_dur,
+            number=None,
+            probability=0.35,
             instance=inst,
             settle_secs=1.5,
             collect_dotnet=True,
@@ -618,6 +622,8 @@ def main() -> None:
             json.dumps(summary, indent=2), encoding="utf-8"
         )
         print(f"\nSaved benchmark summary to {out_dir / 'summary.json'}")
+        if not summary["servers"]:
+            raise RuntimeError("No DNS servers completed a benchmark pass cleanly.")
     finally:
         mock_proc.terminate()
         try:
