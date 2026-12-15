@@ -168,7 +168,8 @@ jobs:
       - name: Install OS runtime deps & dotnet-counters
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libmsquic openssl util-linux
+          sudo apt-get install -y --no-install-recommends libmsquic openssl util-linux libcap2-bin
+          sudo setcap 'cap_net_bind_service=+ep' "$(readlink -f "$(command -v dotnet)")" || true
           dotnet tool install --global dotnet-counters || true
           echo "${HOME}/.dotnet/tools" >> "$GITHUB_PATH"
           chmod +x bench-work/bin/dnspyre bench-work/bin/mock-upstream

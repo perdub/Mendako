@@ -15,7 +15,8 @@ namespace Mendako.Services
         IServiceProvider serviceProvider,
         GraphManager<DnsScript> graphManager,
         ILogger<DnsListenService> logger,
-        CertificateService? certificateService = null) : IHostedService
+        CertificateService? certificateService = null,
+        IConfiguration? configuration = null) : IHostedService
     {
         private const int DefaultDoqPort = 853;
 
@@ -229,19 +230,37 @@ namespace Mendako.Services
                 {
                     var udpRaw = await settings.Read("dns_udp_enabled").ConfigureAwait(false);
                     var tcpRaw = await settings.Read("dns_tcp_enabled").ConfigureAwait(false);
-                    plainEnabled = ParseBool(udpRaw) || ParseBool(tcpRaw);
+                    if (!string.IsNullOrWhiteSpace(udpRaw) || !string.IsNullOrWhiteSpace(tcpRaw))
+                    {
+                        plainEnabled = ParseBool(udpRaw) || ParseBool(tcpRaw);
+                    }
+                    else
+                    {
+                        plainEnabled = ParseBool(configuration?["Dns:PlainEnabled"]);
+                    }
                 }
 
-                var addrRaw = await settings.Read("dns_listen_address").ConfigureAwait(false);
+                var addrRaw = await settings.Read("dns_listen_address").ConfigureAwait(false)
+                    ?? configuration?["Dns:ListenAddress"];
                 var listenIp = IPAddress.TryParse(addrRaw?.Trim(), out var parsedIp) ? parsedIp : IPAddress.Any;
 
-                var plainPort = ParsePort(await settings.Read("dns_port").ConfigureAwait(false), 53);
-                var dotEnabled = ParseBool(await settings.Read("dns_dot_enabled").ConfigureAwait(false));
-                var dotPort = ParsePort(await settings.Read("dns_dot_port").ConfigureAwait(false), TlsServerTransport.DEFAULT_PORT);
-                var doqEnabled = ParseBool(await settings.Read("dns_doq_enabled").ConfigureAwait(false));
-                var doqPort = ParsePort(await settings.Read("dns_doq_port").ConfigureAwait(false), DefaultDoqPort);
-                var dohEnabled = ParseBool(await settings.Read("doh_enabled").ConfigureAwait(false));
-                var queryLogging = ParseBool(await settings.Read("dns_query_logging").ConfigureAwait(false));
+                var plainPort = ParsePort(
+                    await settings.Read("dns_port").ConfigureAwait(false) ?? configuration?["Dns:Port"],
+                    53);
+                var dotEnabled = ParseBool(
+                    await settings.Read("dns_dot_enabled").ConfigureAwait(false) ?? configuration?["Dns:DotEnabled"]);
+                var dotPort = ParsePort(
+                    await settings.Read("dns_dot_port").ConfigureAwait(false) ?? configuration?["Dns:DotPort"],
+                    TlsServerTransport.DEFAULT_PORT);
+                var doqEnabled = ParseBool(
+                    await settings.Read("dns_doq_enabled").ConfigureAwait(false) ?? configuration?["Dns:DoqEnabled"]);
+                var doqPort = ParsePort(
+                    await settings.Read("dns_doq_port").ConfigureAwait(false) ?? configuration?["Dns:DoqPort"],
+                    DefaultDoqPort);
+                var dohEnabled = ParseBool(
+                    await settings.Read("doh_enabled").ConfigureAwait(false) ?? configuration?["Dns:DohEnabled"]);
+                var queryLogging = ParseBool(
+                    await settings.Read("dns_query_logging").ConfigureAwait(false) ?? configuration?["Dns:QueryLogging"]);
 
                 return new DnsListenerConfig(
                     plainEnabled,
