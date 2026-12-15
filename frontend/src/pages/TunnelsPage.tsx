@@ -229,7 +229,7 @@ export function TunnelsPage({ serviceStatus }: TunnelsPageProps) {
             <select
               value={protocol}
               onChange={(e) => setProtocol(e.target.value)}
-              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
             >
               <option value="both">Both</option>
               <option value="tcp">TCP</option>
@@ -241,7 +241,7 @@ export function TunnelsPage({ serviceStatus }: TunnelsPageProps) {
             <select
               value={listenAddress}
               onChange={(e) => setListenAddress(e.target.value)}
-              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
             >
               <option value="0.0.0.0">0.0.0.0 (All IPv4)</option>
               <option value="::">:: (Dual-Stack / All)</option>
@@ -260,7 +260,7 @@ export function TunnelsPage({ serviceStatus }: TunnelsPageProps) {
               max={65535}
               value={listenPort}
               onChange={(e) => setListenPort(Number(e.target.value))}
-              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
             />
           </div>
           <div className="sm:col-span-3">
@@ -288,12 +288,12 @@ export function TunnelsPage({ serviceStatus }: TunnelsPageProps) {
         <div className="grid gap-3 border-t border-[#2b2b2b] pt-3 sm:grid-cols-5">
           <div className="sm:col-span-2">
             <label className="block text-[11px] text-zinc-400">
-              Outbound Bind Interface / IP (`proxy_bind`)
+              Outbound Bind Interface / IP
             </label>
             <select
               value={outboundBind}
               onChange={(e) => setOutboundBind(e.target.value)}
-              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 font-mono text-xs text-white"
+              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
             >
               <option value="">auto (OS default)</option>
               {interfaceIps.map((opt) => (
@@ -377,12 +377,12 @@ export function TunnelsPage({ serviceStatus }: TunnelsPageProps) {
                 <tr key={t.id} className={!t.enabled ? 'opacity-50' : 'hover:bg-[#1f1f1f]'}>
                   <td className="px-3 py-2 text-white">{t.name}</td>
                   <td className="px-3 py-2 uppercase text-[var(--accent)]">{t.protocol}</td>
-                  <td className="px-3 py-2 text-zinc-200">
+                  <td className="px-3 py-2 tabular-nums text-zinc-200">
                     {t.listenAddress}:{t.listenPort}
                   </td>
                   <td className="px-3 py-2 text-zinc-200">{t.target}</td>
                   <td className="px-3 py-2 text-zinc-400">{t.outboundBind || 'auto'}</td>
-                  <td className="px-3 py-2 text-zinc-400">{t.idleTimeoutSecs}s</td>
+                  <td className="px-3 py-2 tabular-nums text-zinc-400">{t.idleTimeoutSecs}s</td>
                   <td className="px-3 py-2 text-right">
                     <div className="inline-flex items-center gap-1">
                       <button

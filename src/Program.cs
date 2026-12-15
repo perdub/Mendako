@@ -38,6 +38,8 @@ builder.Services.AddSingleton<AuthoritativeDnsStore>();
 builder.Services.AddScoped<DnsZoneRepository>();
 builder.Services.AddHostedServiceAsSingletone<DomainListStore>();
 builder.Services.AddScoped<DomainListRepository>();
+builder.Services.AddHostedServiceAsSingletone<DnsClientStore>();
+builder.Services.AddScoped<DnsClientRepository>();
 builder.Services.AddScoped<IngressRepository>();
 builder.Services.AddHostedServiceAsSingletone<ProxyEdgeHostedService>();
 
@@ -141,6 +143,7 @@ await using (var scope = app.Services.CreateAsyncScope())
 
 await app.Services.GetRequiredService<AuthoritativeDnsStore>().ReloadAsync().ConfigureAwait(false);
 await app.Services.GetRequiredService<DomainListStore>().ReloadFromDbAsync(fetchExternalUrls: false).ConfigureAwait(false);
+await app.Services.GetRequiredService<DnsClientStore>().ReloadFromDbAsync().ConfigureAwait(false);
 await app.Services.GetRequiredService<ScriptCompiler>().LoadAllFromDbAsync(app.Services).ConfigureAwait(false);
 app.Services.GetRequiredService<ScriptManager<DnsScript>>().FindAllPlugins();
 await app.Services.GetRequiredService<AuthService>().InitializeAsync().ConfigureAwait(false);

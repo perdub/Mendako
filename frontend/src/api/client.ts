@@ -272,6 +272,38 @@ export interface StatusInterface {
   addresses: StatusAddress[];
 }
 
+export interface DnsClientDto {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  allowSniProxyAccess: boolean;
+  tokens: string[];
+  domains: string[];
+  allowedCidrs: string[];
+  tags: string[];
+  updatedAtUtc: string;
+  lastSeenUtc?: string | null;
+  lastSeenIp?: string | null;
+  lastMatchedBy?: string | null;
+  queriesCount: number;
+}
+
+export interface UpsertDnsClientRequest {
+  name: string;
+  description?: string;
+  enabled: boolean;
+  allowSniProxyAccess: boolean;
+  tokens: string[];
+  domains: string[];
+  allowedCidrs: string[];
+  tags: string[];
+}
+
+export interface DnsClientSettingsDto {
+  baseDomains: string[];
+}
+
 export interface SniRouteDto {
   id: string;
   name: string;
@@ -873,5 +905,37 @@ export const api = {
       throw new Error(`HTTP ${response.status} on DELETE /api/ingress/tunnels/${tunnelId}`);
     }
   },
+  getDnsClients: () => requestJson<DnsClientDto[]>('/api/clients'),
+  createDnsClient: (payload: UpsertDnsClientRequest) =>
+    requestJson<DnsClientDto>('/api/clients', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateDnsClient: (clientId: string, payload: UpsertDnsClientRequest) =>
+    requestJson<DnsClientDto>(`/api/clients/${encodeURIComponent(clientId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteDnsClient: async (clientId: string): Promise<void> => {
+    const response = await fetch(`/api/clients/${encodeURIComponent(clientId)}`, {
+      method: 'DELETE',
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on DELETE /api/clients/${clientId}`);
+    }
+  },
+  generateClientToken: () =>
+    requestJson<{ token: string }>('/api/clients/generate-token', {
+      method: 'POST',
+    }),
+  getDnsClientSettings: () => requestJson<DnsClientSettingsDto>('/api/clients/settings'),
+  updateDnsClientSettings: (baseDomains: string[]) =>
+    requestJson<DnsClientSettingsDto>('/api/clients/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ baseDomains }),
+    }),
   getMetrics: () => requestJson<MetricsOverviewDto>('/api/metrics'),
 };

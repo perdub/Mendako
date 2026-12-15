@@ -1,4 +1,5 @@
-﻿using System.Globalization;
+﻿using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
 using System.Net.Quic;
 using System.Net.Security;
@@ -19,6 +20,7 @@ namespace Mendako.Services
         private const int DefaultDoqPort = 853;
 
         private readonly SemaphoreSlim _reloadLock = new(1, 1);
+        private readonly ConcurrentDictionary<(TransportProtocol Protocol, string EndpointKey), SniCacheEntry> _connectionSni = new();
         private DnsServer? _dnsServer;
         private volatile bool _plainEnabled = true;
         private volatile bool _dotEnabled = true;
@@ -105,7 +107,11 @@ namespace Mendako.Services
                 else
                 {
                     var dotEndPoint = new IPEndPoint(config.ListenIp, config.DotPort);
-                    transports.Add(new TlsServerTransport(dotEndPoint, CreateDnsSslOptions(certificateService)));
+                    transports.Add(new SniAwareTlsServerTransport(
+                        dotEndPoint,
+                        CreateDnsSslOptions(certificateService, TransportProtocol.Tls),
+                        RecordConnectionSni,
+                        RemoveConnectionSni));
                     activeListeners.Add($"DoT {dotEndPoint} (TLS)");
                 }
             }
@@ -137,16 +143,73 @@ namespace Mendako.Services
             }
 
             var doqEndPoint = new IPEndPoint(config.ListenIp, config.DoqPort);
-            transports.Add(new QuicServerTransport(doqEndPoint, CreateDnsSslOptions(certificateService)));
+            transports.Add(new QuicServerTransport(doqEndPoint, CreateDnsSslOptions(certificateService, TransportProtocol.Quic)));
             activeListeners.Add($"DoQ {doqEndPoint} (QUIC)");
         }
 
-        private static SslServerAuthenticationOptions CreateDnsSslOptions(CertificateService certService)
+        private SslServerAuthenticationOptions CreateDnsSslOptions(
+            CertificateService certService,
+            TransportProtocol protocol)
         {
             return new SslServerAuthenticationOptions
             {
-                ServerCertificateSelectionCallback = (_, hostName) => certService.SelectCertificate(null, hostName)!,
+                ServerCertificateSelectionCallback = (sender, hostName) =>
+                {
+                    if (!string.IsNullOrWhiteSpace(hostName) && sender is QuicConnection quicConnection)
+                    {
+                        RecordConnectionSni(protocol, quicConnection.RemoteEndPoint, hostName);
+                    }
+
+                    return certService.SelectCertificate(null, hostName)!;
+                },
             };
+        }
+
+        private void RecordConnectionSni(TransportProtocol protocol, IPEndPoint remoteEndPoint, string? hostName)
+        {
+            if (string.IsNullOrWhiteSpace(hostName))
+            {
+                return;
+            }
+
+            if (_connectionSni.Count > 10_000)
+            {
+                var cutoff = Environment.TickCount64 - 600_000;
+                foreach (var kvp in _connectionSni)
+                {
+                    if (kvp.Value.LastTickMs < cutoff)
+                    {
+                        _connectionSni.TryRemove(kvp.Key, out _);
+                    }
+                }
+            }
+
+            var key = (protocol, FormatEndpointKey(remoteEndPoint));
+            _connectionSni[key] = new SniCacheEntry(hostName.Trim(), Environment.TickCount64);
+        }
+
+        private void RemoveConnectionSni(TransportProtocol protocol, IPEndPoint remoteEndPoint)
+        {
+            _connectionSni.TryRemove((protocol, FormatEndpointKey(remoteEndPoint)), out _);
+        }
+
+        private string? LookupConnectionSni(TransportProtocol protocol, IPEndPoint? remoteEndPoint)
+        {
+            if (remoteEndPoint is null)
+            {
+                return null;
+            }
+
+            var key = (protocol, FormatEndpointKey(remoteEndPoint));
+            return _connectionSni.TryGetValue(key, out var entry) ? entry.Sni : null;
+        }
+
+        private static string FormatEndpointKey(IPEndPoint endPoint)
+        {
+            var ip = endPoint.Address.IsIPv4MappedToIPv6
+                ? endPoint.Address.MapToIPv4()
+                : endPoint.Address;
+            return $"{ip}:{endPoint.Port}";
         }
 
         private async Task<DnsListenerConfig> ReadConfigAsync(CancellationToken cancellationToken)
@@ -222,6 +285,7 @@ namespace Mendako.Services
             _dnsServer.ExceptionThrown -= OnServerException;
             _dnsServer.Stop();
             _dnsServer = null;
+            _connectionSni.Clear();
         }
 
         private Task OnServerException(object sender, ExceptionEventArgs eventArgs)
@@ -232,14 +296,25 @@ namespace Mendako.Services
 
         private Task NewQuery(object sender, QueryReceivedEventArgs eventArgs)
         {
-            return ProcessQueryInternalAsync(eventArgs, CancellationToken.None);
+            var sni = eventArgs.TransportProtocol is TransportProtocol.Tls or TransportProtocol.Quic
+                ? LookupConnectionSni(eventArgs.TransportProtocol, eventArgs.RemoteEndpoint)
+                : null;
+            return ProcessQueryInternalAsync(eventArgs, sni, null, CancellationToken.None);
         }
 
-        private async Task ProcessQueryInternalAsync(QueryReceivedEventArgs eventArgs, CancellationToken cancellationToken)
+        private async Task ProcessQueryInternalAsync(
+            QueryReceivedEventArgs eventArgs,
+            string? requestHost,
+            string? requestToken,
+            CancellationToken cancellationToken)
         {
             try
             {
-                DnsContext dnsContext = new DnsContext(eventArgs);
+                DnsContext dnsContext = new DnsContext(eventArgs)
+                {
+                    RequestHost = requestHost,
+                    RequestToken = requestToken,
+                };
                 if (_queryLoggingEnabled)
                 {
                     var question = dnsContext.Request?.Questions.FirstOrDefault();
@@ -275,13 +350,21 @@ namespace Mendako.Services
             }
         }
 
+        public Task<DnsMessageBase?> ProcessMessage(
+            DnsMessageBase dnsMessage,
+            IPEndPoint remoteClient,
+            CancellationToken cancellationToken = default) =>
+            ProcessMessage(dnsMessage, remoteClient, null, null, cancellationToken);
+
         public async Task<DnsMessageBase?> ProcessMessage(
             DnsMessageBase dnsMessage,
             IPEndPoint remoteClient,
+            string? requestHost,
+            string? requestToken,
             CancellationToken cancellationToken = default)
         {
             QueryReceivedEventArgs query = new QueryReceivedEventArgs(dnsMessage, TransportProtocol.Https, remoteClient);
-            await ProcessQueryInternalAsync(query, cancellationToken).ConfigureAwait(false);
+            await ProcessQueryInternalAsync(query, requestHost, requestToken, cancellationToken).ConfigureAwait(false);
 
             // curl requires 0 in transaction id because DoH already matches requests and responses
             if (query.Response is not null)
@@ -297,6 +380,8 @@ namespace Mendako.Services
             StopCurrentServer();
             return Task.CompletedTask;
         }
+
+        private readonly record struct SniCacheEntry(string Sni, long LastTickMs);
 
         private readonly record struct DnsListenerConfig(
             bool PlainEnabled,

@@ -11,6 +11,11 @@ namespace Mendako.Dns
         public TransportProtocol TransportProtocol { get; private set; }
         public IPEndPoint RemoteEndpoint { get; private set; }
 
+        public string? RequestHost { get; set; }
+        public string? RequestToken { get; set; }
+        public DnsClientIdentity? Client { get; set; }
+        public bool HasAuthorizedClient => Client is { Enabled: true };
+
         public FilterVerdict Verdict { get; set; }
 
         /// <summary>

@@ -6,6 +6,17 @@ interface ColorWheelPickerProps {
   onChange: (hex: string | null) => void;
 }
 
+const PRESET_SWATCHES = [
+  '#68B67B',
+  '#2DD4BF',
+  '#38BDF8',
+  '#818CF8',
+  '#A78BFA',
+  '#F59E0B',
+  '#F43F5E',
+  '#94A3B8',
+] as const;
+
 function clampByte(n: number): number {
   return Math.max(0, Math.min(255, Math.round(n)));
 }
@@ -78,12 +89,12 @@ function rgbToHsv(r: number, g: number, b: number): [number, number, number] {
   return [h, s, max];
 }
 
-const WHEEL_SIZE = 152;
+const WHEEL_SIZE = 128;
 const RADIUS = WHEEL_SIZE / 2;
 
 export function ColorWheelPicker({ value, onChange }: ColorWheelPickerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const initialRgb = hexToRgb(value) ?? [59, 130, 246];
+  const initialRgb = hexToRgb(value) ?? [104, 182, 123];
   const [hsv, setHsv] = useState<[number, number, number]>(() =>
     rgbToHsv(initialRgb[0], initialRgb[1], initialRgb[2]),
   );
@@ -180,14 +191,15 @@ export function ColorWheelPicker({ value, onChange }: ColorWheelPickerProps) {
   };
 
   return (
-    <div className="space-y-3 rounded border border-[#2b2b2b] bg-[#1e1e1e] p-3">
-      <div className="flex items-center justify-between">
+    <div className="space-y-3 rounded border border-[#2b2b2b] bg-[#161616] p-2.5">
+      {/* Header + Quick Swatches */}
+      <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span
-            className="h-4 w-4 rounded-sm border border-[#3c3c3c]"
+            className="h-4 w-4 rounded-sm border border-white/15"
             style={{ backgroundColor: value ?? '#181818' }}
           />
-          <span className="font-mono text-[11px] text-zinc-300">
+          <span className="font-mono text-[11px] tabular-nums text-zinc-300">
             {value ?? 'Default'}
           </span>
         </div>
@@ -197,7 +209,7 @@ export function ColorWheelPicker({ value, onChange }: ColorWheelPickerProps) {
             type="button"
             onClick={() => onChange(null)}
             title="Reset node color"
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-400 transition hover:bg-[#2a2d2e] hover:text-white"
           >
             <RotateCcw className="h-3 w-3" />
             Reset
@@ -205,8 +217,29 @@ export function ColorWheelPicker({ value, onChange }: ColorWheelPickerProps) {
         )}
       </div>
 
-      <div className="flex justify-center">
-        <div className="relative" style={{ width: WHEEL_SIZE, height: WHEEL_SIZE }}>
+      <div className="flex items-center justify-between gap-1">
+        {PRESET_SWATCHES.map((swatch) => {
+          const active = value?.toUpperCase() === swatch;
+          return (
+            <button
+              key={swatch}
+              type="button"
+              onClick={() => onChange(swatch)}
+              title={swatch}
+              className={`h-5 w-5 rounded border transition ${
+                active
+                  ? 'scale-110 border-white ring-1 ring-white/40'
+                  : 'border-white/15 hover:scale-105 hover:border-white/50'
+              }`}
+              style={{ backgroundColor: swatch }}
+            />
+          );
+        })}
+      </div>
+
+      {/* Color wheel + Brightness */}
+      <div className="flex items-center gap-3">
+        <div className="relative shrink-0" style={{ width: WHEEL_SIZE, height: WHEEL_SIZE }}>
           <canvas
             ref={canvasRef}
             width={WHEEL_SIZE}
@@ -220,7 +253,7 @@ export function ColorWheelPicker({ value, onChange }: ColorWheelPickerProps) {
                 pickFromPointer(e);
               }
             }}
-            className="cursor-crosshair rounded-full"
+            className="cursor-crosshair rounded-full ring-1 ring-white/10"
           />
           {value && (
             <div
@@ -229,51 +262,54 @@ export function ColorWheelPicker({ value, onChange }: ColorWheelPickerProps) {
             />
           )}
         </div>
-      </div>
 
-      <div>
-        <div className="mb-1 flex justify-between text-[11px] text-zinc-500">
-          <span>Brightness</span>
-          <span>{Math.round(val * 100)}%</span>
+        <div className="min-w-0 flex-1 space-y-2">
+          <div>
+            <div className="mb-1 flex justify-between text-[10px] text-zinc-400">
+              <span>Brightness</span>
+              <span className="font-mono tabular-nums">{Math.round(val * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={Math.round(val * 100)}
+              onChange={(e) => commitHsv(hue, sat, Number(e.target.value) / 100)}
+              style={{
+                background: `linear-gradient(to right, #000000, ${fullSatHex})`,
+              }}
+              className="h-2 w-full cursor-pointer appearance-none rounded border border-[#3c3c3c]"
+            />
+          </div>
+
+          <div>
+            <span className="block text-[10px] text-zinc-400">Hex</span>
+            <input
+              type="text"
+              value={hexDraft}
+              onChange={(e) => handleHexInput(e.target.value)}
+              placeholder="#68B67B"
+              className="mt-0.5 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 font-mono text-xs text-white placeholder-zinc-500 transition focus:border-[var(--accent)] focus:outline-none"
+            />
+          </div>
         </div>
-        <input
-          type="range"
-          min={0}
-          max={100}
-          value={Math.round(val * 100)}
-          onChange={(e) => commitHsv(hue, sat, Number(e.target.value) / 100)}
-          style={{
-            background: `linear-gradient(to right, #000000, ${fullSatHex})`,
-          }}
-          className="h-2 w-full cursor-pointer appearance-none rounded border border-[#3c3c3c]"
-        />
       </div>
 
+      {/* RGB channels */}
       <div className="grid grid-cols-3 gap-1.5">
         {(['R', 'G', 'B'] as const).map((label, idx) => (
           <label key={label} className="block">
-            <span className="block text-[10px] text-zinc-500">{label}</span>
+            <span className="block text-[10px] text-zinc-400">{label}</span>
             <input
               type="number"
               min={0}
               max={255}
               value={idx === 0 ? r : idx === 1 ? g : b}
               onChange={(e) => handleRgbChange(idx as 0 | 1 | 2, e.target.value)}
-              className="mt-0.5 w-full rounded border border-[#3c3c3c] bg-[#181818] px-2 py-1 font-mono text-xs text-white focus:border-white focus:outline-none"
+              className="mt-0.5 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 font-mono text-xs tabular-nums text-white transition focus:border-[var(--accent)] focus:outline-none"
             />
           </label>
         ))}
-      </div>
-
-      <div>
-        <span className="block text-[10px] text-zinc-500">Hex</span>
-        <input
-          type="text"
-          value={hexDraft}
-          onChange={(e) => handleHexInput(e.target.value)}
-          placeholder="#3B82F6"
-          className="mt-0.5 w-full rounded border border-[#3c3c3c] bg-[#181818] px-2 py-1 font-mono text-xs text-white placeholder-zinc-600 focus:border-white focus:outline-none"
-        />
       </div>
     </div>
   );

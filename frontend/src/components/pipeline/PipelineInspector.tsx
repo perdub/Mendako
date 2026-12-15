@@ -94,29 +94,36 @@ function ArrayPropertyEditor({ prop, onChange }: ArrayPropertyEditorProps) {
           ) : (
             items.map((item, index) => (
               <div key={index} className="flex items-center gap-1.5">
-                <span className="w-14 shrink-0 truncate font-mono text-[10px] text-zinc-500">
-                  Element {index}
+                <span className="w-6 shrink-0 text-right font-mono text-[10px] tabular-nums text-zinc-500">
+                  #{index + 1}
                 </span>
 
                 {elemKind === 'boolean' ? (
                   <button
                     type="button"
+                    role="switch"
+                    aria-checked={Boolean(item)}
                     disabled={prop.readOnly}
                     onClick={() => handleUpdate(index, !Boolean(item))}
-                    className={`flex-1 rounded border px-2 py-1 text-left font-mono text-xs ${
+                    className={`flex flex-1 items-center justify-between rounded border px-2 py-1 text-xs transition ${
                       item
-                        ? 'border-white bg-white text-black'
-                        : 'border-[#3c3c3c] bg-[#181818] text-zinc-300'
+                        ? 'border-[var(--accent)]/60 bg-[var(--accent)]/15 text-white'
+                        : 'border-[#3c3c3c] bg-[#181818] text-zinc-400'
                     }`}
                   >
-                    {item ? 'True' : 'False'}
+                    <span className="font-mono">{item ? 'true' : 'false'}</span>
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        item ? 'bg-[var(--accent)]' : 'bg-zinc-600'
+                      }`}
+                    />
                   </button>
                 ) : elemKind === 'enum' ? (
                   <select
                     disabled={prop.readOnly}
                     value={item === null || item === undefined ? '' : String(item)}
                     onChange={(e) => handleUpdate(index, e.target.value)}
-                    className="min-w-0 flex-1 rounded border border-[#3c3c3c] bg-[#181818] px-2 py-1 font-mono text-xs text-white focus:border-white focus:outline-none disabled:opacity-50"
+                    className="min-w-0 flex-1 rounded border border-[#3c3c3c] bg-[#181818] px-2 py-1 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
                   >
                     {enumOptions.map((opt) => (
                       <option key={opt} value={opt}>
@@ -137,7 +144,7 @@ function ArrayPropertyEditor({ prop, onChange }: ArrayPropertyEditorProps) {
                         handleUpdate(index, e.target.value);
                       }
                     }}
-                    className="min-w-0 flex-1 rounded border border-[#3c3c3c] bg-[#181818] px-2 py-1 font-mono text-xs text-white focus:border-white focus:outline-none disabled:opacity-50"
+                    className="min-w-0 flex-1 rounded border border-[#3c3c3c] bg-[#181818] px-2 py-1 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
                   />
                 )}
 
@@ -243,21 +250,28 @@ export function PipelineInspector({
 
   return (
     <aside className="flex w-80 shrink-0 flex-col border-l border-[#2b2b2b] bg-[#181818]">
-      <div className="flex items-center justify-between border-b border-[#2b2b2b] px-3 py-2.5">
-        <div className="min-w-0">
-          <div className="truncate text-xs font-semibold text-white">
-            {node.graphObject.visibleName?.trim() || descriptor?.displayName?.trim() || shortName}
-          </div>
-          <div className="truncate text-[11px] text-zinc-500">
-            {descriptor?.category ? `${descriptor.category} · ` : ''}
-            {shortName}
+      <div className="flex items-center justify-between border-b border-[#2b2b2b] px-3.5 py-2.5">
+        <div className="min-w-0 flex items-center gap-2">
+          <span
+            className="h-2.5 w-2.5 shrink-0 rounded-sm border border-white/15"
+            style={{ backgroundColor: node.graphObject.color ?? 'var(--accent)' }}
+          />
+          <div className="min-w-0">
+            <div className="truncate text-xs font-semibold text-white">
+              {node.graphObject.visibleName?.trim() || descriptor?.displayName?.trim() || shortName}
+            </div>
+            <div className="truncate text-[11px] text-zinc-400">
+              {descriptor?.category ? `${descriptor.category} · ` : ''}
+              <span className="font-mono">{shortName}</span>
+            </div>
           </div>
         </div>
 
         <button
           type="button"
           onClick={onClose}
-          className="rounded p-1 text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
+          title="Close inspector"
+          className="rounded p-1 text-zinc-400 transition hover:bg-[#2a2d2e] hover:text-white"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -307,7 +321,7 @@ export function PipelineInspector({
         )}
       </div>
 
-      <div className="flex-1 space-y-4 overflow-y-auto p-3">
+      <div className="flex-1 space-y-4 overflow-y-auto p-3.5">
         {isMissing && (
           <div className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200">
             <div className="flex items-center gap-1.5 font-medium text-amber-300">
@@ -325,85 +339,87 @@ export function PipelineInspector({
           </div>
         )}
 
-        <div>
-          <label className="block text-[11px] font-medium text-zinc-300">
-            Visible Name
-          </label>
-          <input
-            type="text"
-            value={node.graphObject.visibleName ?? ''}
-            onChange={(e) => updateGraphObject({ visibleName: e.target.value })}
-            placeholder={shortName}
-            className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-white focus:outline-none"
-          />
-        </div>
-
-        <div>
-          <label className="block text-[11px] font-medium text-zinc-300">
-            Description
-          </label>
-          <textarea
-            rows={2}
-            value={node.graphObject.description ?? ''}
-            onChange={(e) => updateGraphObject({ description: e.target.value })}
-            placeholder="Optional node description..."
-            className="mt-1 w-full resize-y rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-white focus:outline-none"
-          />
-        </div>
-
-        <div>
-          <label className="block text-[11px] font-medium text-zinc-300">
-            Layout
-          </label>
-          <div className="mt-1 grid grid-cols-2 gap-1.5">
-            {(['horizontal', 'vertical'] as const).map((mode) => {
-              const active = orientation === mode;
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => onChangeOrientation(mode)}
-                  className={`rounded border px-2.5 py-1.5 text-xs font-medium capitalize transition ${
-                    active
-                      ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
-                      : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-300 hover:border-zinc-500'
-                  }`}
-                >
-                  {mode}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div>
-          <button
-            type="button"
-            onClick={() => setColorExpanded((v) => !v)}
-            className="flex w-full items-center justify-between text-[11px] font-medium text-zinc-300"
-          >
-            <span className="flex items-center gap-2">
-              {colorExpanded ? (
-                <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
-              )}
-              Node Color
-            </span>
-            <span
-              className="h-3.5 w-3.5 rounded-sm border border-[#3c3c3c]"
-              style={{ backgroundColor: node.graphObject.color ?? '#181818' }}
+        <div className="space-y-3 rounded border border-[#262626] bg-[#141414]/60 p-2.5">
+          <div>
+            <label className="block text-[11px] font-medium text-zinc-300">
+              Visible Name
+            </label>
+            <input
+              type="text"
+              value={node.graphObject.visibleName ?? ''}
+              onChange={(e) => updateGraphObject({ visibleName: e.target.value })}
+              placeholder={shortName}
+              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 transition focus:border-[var(--accent)] focus:outline-none"
             />
-          </button>
+          </div>
 
-          {colorExpanded && (
-            <div className="mt-2">
-              <ColorWheelPicker
-                value={node.graphObject.color}
-                onChange={(hex) => updateGraphObject({ color: hex })}
-              />
+          <div>
+            <label className="block text-[11px] font-medium text-zinc-300">
+              Description
+            </label>
+            <textarea
+              rows={2}
+              value={node.graphObject.description ?? ''}
+              onChange={(e) => updateGraphObject({ description: e.target.value })}
+              placeholder="Optional node description..."
+              className="mt-1 w-full resize-y rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 transition focus:border-[var(--accent)] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-zinc-300">
+              Layout
+            </label>
+            <div className="mt-1 grid grid-cols-2 gap-1.5">
+              {(['horizontal', 'vertical'] as const).map((mode) => {
+                const active = orientation === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => onChangeOrientation(mode)}
+                    className={`rounded border px-2.5 py-1.5 text-xs font-medium capitalize transition ${
+                      active
+                        ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                        : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-300 hover:border-zinc-500 hover:text-white'
+                    }`}
+                  >
+                    {mode}
+                  </button>
+                );
+              })}
             </div>
-          )}
+          </div>
+
+          <div>
+            <button
+              type="button"
+              onClick={() => setColorExpanded((v) => !v)}
+              className="flex w-full items-center justify-between py-0.5 text-[11px] font-medium text-zinc-300 transition hover:text-white"
+            >
+              <span className="flex items-center gap-1.5">
+                {colorExpanded ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />
+                )}
+                Node Color
+              </span>
+              <span
+                className="h-3.5 w-3.5 rounded-sm border border-white/15"
+                style={{ backgroundColor: node.graphObject.color ?? '#181818' }}
+              />
+            </button>
+
+            {colorExpanded && (
+              <div className="mt-2">
+                <ColorWheelPicker
+                  value={node.graphObject.color}
+                  onChange={(hex) => updateGraphObject({ color: hex })}
+                />
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="border-t border-[#2b2b2b] pt-3">
@@ -433,29 +449,37 @@ export function PipelineInspector({
                   return (
                     <div
                       key={prop.key}
-                      className="flex items-center justify-between gap-2 rounded border border-[#2b2b2b] bg-[#1e1e1e] px-2.5 py-2"
+                      className="flex items-center justify-between gap-3 rounded border border-[#2b2b2b] bg-[#1e1e1e] px-2.5 py-2"
                     >
                       <div className="min-w-0">
                         <div className="truncate text-xs font-medium text-zinc-200">
                           {prop.label}
                         </div>
                         {prop.description && (
-                          <div className="text-[11px] text-zinc-500">
+                          <div className="mt-0.5 text-[11px] leading-snug text-zinc-500">
                             {prop.description}
                           </div>
                         )}
                       </div>
                       <button
                         type="button"
+                        role="switch"
+                        aria-checked={boolVal}
                         disabled={effectiveReadOnly}
                         onClick={() => updatePropertyValue(prop.key, !boolVal)}
-                        className={`shrink-0 rounded border px-2.5 py-1 text-xs font-medium transition ${
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors disabled:opacity-50 ${
                           boolVal
-                            ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
-                            : 'border-[#3c3c3c] bg-[#181818] text-zinc-400'
-                        } disabled:opacity-50`}
+                            ? 'border-[var(--accent)] bg-[var(--accent)]'
+                            : 'border-[#3c3c3c] bg-[#141414]'
+                        }`}
                       >
-                        {boolVal ? 'On' : 'Off'}
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full transition-transform ${
+                            boolVal
+                              ? 'translate-x-4 bg-[var(--accent-fg)]'
+                              : 'translate-x-0.5 bg-zinc-400'
+                          }`}
+                        />
                       </button>
                     </div>
                   );
@@ -499,7 +523,7 @@ export function PipelineInspector({
                               : (currentValue || selectOptions[0] || '')
                           }
                           onChange={(e) => updatePropertyValue(prop.key, e.target.value)}
-                          className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white focus:border-white focus:outline-none disabled:opacity-50"
+                          className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
                         >
                           {!currentValue && prop.key === 'ListName' && (
                             <option value="">-- Select Domain List --</option>
@@ -544,7 +568,7 @@ export function PipelineInspector({
                           updatePropertyValue(prop.key, e.target.value);
                         }
                       }}
-                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white focus:border-white focus:outline-none disabled:opacity-50"
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs tabular-nums text-white transition focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
                     />
                   </div>
                 );
@@ -559,7 +583,7 @@ export function PipelineInspector({
           <button
             type="button"
             onClick={() => onDeleteNode(node.id)}
-            className="flex w-full items-center justify-center gap-1.5 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-white hover:text-white"
+            className="flex w-full items-center justify-center gap-1.5 rounded border border-red-900/50 bg-red-950/20 px-3 py-1.5 text-xs font-medium text-red-300 transition hover:border-red-500/60 hover:bg-red-950/40 hover:text-red-200"
           >
             <Trash2 className="h-3.5 w-3.5" />
             Delete Node

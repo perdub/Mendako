@@ -17,6 +17,7 @@ import {
   Settings,
   Shield,
   ShieldCheck,
+  Users,
   Workflow,
 } from 'lucide-react';
 
@@ -144,6 +145,15 @@ export function Sidebar({
                 >
                   <ListFilter className="h-4 w-4 shrink-0" />
                   {sidebarOpen && <span>Domain Lists</span>}
+                </NavLink>
+
+                <NavLink
+                  to="/clients"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
+                >
+                  <Users className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>Clients</span>}
                 </NavLink>
               </div>
             )}

@@ -16,7 +16,8 @@ namespace Mendako.Controllers
         ScriptCompiler compiler,
         ScriptManager<DnsScript> scriptManager,
         GraphManager<DnsScript> graphManager,
-        DomainListStore? domainListStore = null) : ControllerBase
+        DomainListStore? domainListStore = null,
+        DnsClientStore? clientStore = null) : ControllerBase
     {
         private const string DefaultTemplate = """
             public class CustomDnsScript : DnsScript
@@ -53,9 +54,12 @@ namespace Mendako.Controllers
         {
             return Ok(PipelineGraphMapper.GetCatalog(
                 scriptManager,
-                source => string.Equals(source, "DomainLists", StringComparison.Ordinal)
-                    ? domainListStore?.GetAllListNames()
-                    : null));
+                source => source switch
+                {
+                    "DomainLists" => domainListStore?.GetAllListNames(),
+                    "DnsClients" => clientStore?.GetAllClientNames(),
+                    _ => null,
+                }));
         }
 
         [HttpPost("compile")]

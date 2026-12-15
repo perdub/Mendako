@@ -375,7 +375,7 @@ export function DnsZonesPage() {
                 <div>
                   <div className="flex items-center gap-2">
                     <h2 className="font-mono text-base font-semibold text-white">{selectedZone.name}</h2>
-                    <span className="rounded bg-[#252526] px-2 py-0.5 font-mono text-[10px] text-zinc-400">
+                    <span className="rounded bg-[#252526] px-2 py-0.5 font-mono text-[10px] tabular-nums text-zinc-400">
                       SOA Serial {selectedZone.serial}
                     </span>
                   </div>
@@ -396,7 +396,7 @@ export function DnsZonesPage() {
                   <button
                     type="button"
                     onClick={() => void handleDeleteZone(selectedZone)}
-                    className="inline-flex items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-red-300 hover:border-red-400"
+                    className="inline-flex items-center gap-1 rounded border border-red-900/50 bg-red-950/20 px-2.5 py-1.5 text-xs text-red-300 transition hover:border-red-500/60 hover:bg-red-950/40"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     Delete Zone
@@ -412,7 +412,7 @@ export function DnsZonesPage() {
                       type="text"
                       value={zonePrimaryNs}
                       onChange={(e) => setZonePrimaryNs(e.target.value)}
-                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
                     />
                   </div>
                   <div>
@@ -421,7 +421,7 @@ export function DnsZonesPage() {
                       type="text"
                       value={zoneAdminEmail}
                       onChange={(e) => setZoneAdminEmail(e.target.value)}
-                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
                     />
                   </div>
                   <div>
@@ -430,7 +430,7 @@ export function DnsZonesPage() {
                       type="number"
                       value={zoneMinTtl}
                       onChange={(e) => setZoneMinTtl(Number(e.target.value))}
-                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs tabular-nums text-white transition focus:border-[var(--accent)] focus:outline-none"
                     />
                   </div>
                   <div className="flex items-end gap-3">
@@ -446,7 +446,7 @@ export function DnsZonesPage() {
                     <button
                       type="button"
                       onClick={() => void handleSaveZoneSettings()}
-                      className="inline-flex items-center gap-1 rounded bg-white px-3 py-1.5 text-xs font-medium text-black hover:bg-zinc-200"
+                      className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
                     >
                       <Save className="h-3.5 w-3.5" />
                       Save
@@ -475,14 +475,14 @@ export function DnsZonesPage() {
               </div>
 
               <form onSubmit={(e) => void handleSubmitRecord(e)} className="grid gap-3 md:grid-cols-12">
-                <div className="md:col-span-3">
-                  <label className="block text-[11px] text-zinc-400">Name (@, *, *.sub, host)</label>
+                <div className="md:col-span-2">
+                  <label className="block text-[11px] text-zinc-400">Name (@, *, sub)</label>
                   <input
                     type="text"
                     value={recName}
                     onChange={(e) => setRecName(e.target.value)}
                     placeholder="@"
-                    className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                    className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
                   />
                 </div>
 
@@ -497,7 +497,7 @@ export function DnsZonesPage() {
                         setRecValue(DEFAULT_RECORD_VALUE[nextType]);
                       }
                     }}
-                    className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                    className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
                   >
                     {RECORD_KINDS.map((k) => (
                       <option key={k} value={k}>
@@ -520,35 +520,33 @@ export function DnsZonesPage() {
                     value={recValue}
                     onChange={(e) => setRecValue(e.target.value)}
                     placeholder={DEFAULT_RECORD_VALUE[recType]}
-                    className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                    className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
                   />
                 </div>
 
-                <div className="md:col-span-1">
-                  <label className="block text-[11px] text-zinc-400">TTL</label>
+                <div className="md:col-span-2">
+                  <label className="block text-[11px] text-zinc-400">TTL (s)</label>
                   <input
                     type="number"
                     value={recTtl}
                     onChange={(e) => setRecTtl(Number(e.target.value))}
-                    className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+                    className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs tabular-nums text-white transition focus:border-[var(--accent)] focus:outline-none"
                   />
                 </div>
 
-                <div className="md:col-span-2 flex items-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setRecEnabled((v) => !v)}
-                    className={`rounded border px-2.5 py-1.5 text-xs ${
-                      recEnabled
-                        ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
-                        : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
-                    }`}
-                  >
-                    {recEnabled ? 'On' : 'Off'}
-                  </button>
+                <div className="flex items-end gap-2 md:col-span-2">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 text-xs text-zinc-200">
+                    <input
+                      type="checkbox"
+                      checked={recEnabled}
+                      onChange={(e) => setRecEnabled(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[var(--accent)]"
+                    />
+                    <span>Active</span>
+                  </label>
                   <button
                     type="submit"
-                    className="flex-1 rounded bg-white px-3 py-1.5 text-xs font-medium text-black hover:bg-zinc-200"
+                    className="flex-1 rounded bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)]"
                   >
                     {editingRecordId ? 'Update' : 'Add'}
                   </button>
@@ -616,7 +614,7 @@ export function DnsZonesPage() {
                     </tr>
                   ) : (
                     selectedZone.records.map((rec) => (
-                      <tr key={rec.id} className="hover:bg-[#1f1f1f]">
+                      <tr key={rec.id} className={!rec.enabled ? 'opacity-50 hover:bg-[#1f1f1f]' : 'hover:bg-[#1f1f1f]'}>
                         <td className="px-3 py-2 text-white">
                           <span>{rec.name}</span>
                           {rec.isSystemManaged && (
@@ -629,8 +627,15 @@ export function DnsZonesPage() {
                         <td className="max-w-md truncate px-3 py-2 text-zinc-300" title={rec.value}>
                           {rec.type === 'Mx' ? `${rec.priority} ${rec.value}` : rec.type === 'Srv' ? `${rec.priority} ${rec.weight} ${rec.port} ${rec.value}` : rec.value}
                         </td>
-                        <td className="px-3 py-2 text-zinc-400">{rec.ttl}s</td>
-                        <td className="px-3 py-2 text-zinc-400">{rec.enabled ? 'On' : 'Off'}</td>
+                        <td className="px-3 py-2 tabular-nums text-zinc-400">{rec.ttl}s</td>
+                        <td className="px-3 py-2">
+                          <span
+                            className={`inline-block h-2 w-2 rounded-full ${
+                              rec.enabled ? 'bg-emerald-400' : 'bg-zinc-600'
+                            }`}
+                            title={rec.enabled ? 'Active' : 'Inactive'}
+                          />
+                        </td>
                         <td className="px-3 py-2 text-right">
                           <div className="inline-flex items-center gap-1">
                             <button

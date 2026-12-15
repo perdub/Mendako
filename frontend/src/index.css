@@ -1,15 +1,27 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: dark;
   --accent: #68b67b;
   --accent-hover: #7bc48d;
   --accent-fg: #0f1711;
 }
 
 @layer base {
+  ::selection {
+    background-color: color-mix(in srgb, var(--accent) 30%, transparent);
+    color: #ffffff;
+  }
+
   * {
     scrollbar-width: thin;
     scrollbar-color: #3a3a3a transparent;
+  }
+
+  input,
+  textarea,
+  select {
+    caret-color: var(--accent);
   }
 
   *::-webkit-scrollbar {

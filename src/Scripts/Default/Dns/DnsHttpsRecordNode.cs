@@ -68,6 +68,9 @@ namespace Mendako.Scripts.Default.Dns
         [Property(Name = "TTL (Seconds)", Description = "DNS record TTL for generated HTTPS / A / AAAA records.")]
         public int TtlSeconds { get; set; } = 60;
 
+        [Property(Name = "Require Authorized Client", Description = "Require an active DnsContext.Client with AllowSniProxyAccess enabled; otherwise delegates to Next without proxy targets.")]
+        public bool RequireAuthorizedClient { get; set; } = false;
+
         [Property(Name = "Continue To Next", Description = "Invoke Next after generating HTTPS / A / AAAA response.")]
         public bool ContinueToNext { get; set; } = false;
 
@@ -89,6 +92,26 @@ namespace Mendako.Scripts.Default.Dns
                 || (AnswerAddressQueries && qType is RecordType.A or RecordType.Aaaa or RecordType.Any);
 
             if (!handlesType)
+            {
+                if (Next is not null)
+                {
+                    await Next.Process(dnsContext, cancellationToken).ConfigureAwait(false);
+                }
+                return;
+            }
+
+            var client = dnsContext.Client;
+            var clientBlockedFromProxy = client is not null && (!client.Enabled || !client.AllowSniProxyAccess);
+            if (RequireAuthorizedClient && (client is null || !client.Enabled || !client.AllowSniProxyAccess))
+            {
+                if (Next is not null)
+                {
+                    await Next.Process(dnsContext, cancellationToken).ConfigureAwait(false);
+                }
+                return;
+            }
+
+            if (clientBlockedFromProxy)
             {
                 if (Next is not null)
                 {

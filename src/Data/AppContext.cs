@@ -39,6 +39,8 @@ namespace Mendako
 
         public DbSet<DomainList> DomainLists { get; set; }
 
+        public DbSet<DnsClientProfile> DnsClients { get; set; }
+
         public DbSet<SniRoute> SniRoutes { get; set; }
 
         public DbSet<NetworkTunnel> NetworkTunnels { get; set; }
@@ -113,6 +115,11 @@ namespace Mendako
             modelBuilder.Entity<DomainList>(entity =>
             {
                 entity.HasIndex(list => list.Name).IsUnique();
+            });
+
+            modelBuilder.Entity<DnsClientProfile>(entity =>
+            {
+                entity.HasIndex(client => client.Name).IsUnique();
             });
 
             modelBuilder.Entity<SniRoute>(entity =>

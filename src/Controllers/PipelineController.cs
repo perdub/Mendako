@@ -12,14 +12,17 @@ namespace Mendako.Controllers
     public class PipelineController(
         GraphManager<DnsScript> graphManager,
         ScriptManager<DnsScript> scriptManager,
-        DomainListStore? domainListStore = null) : ControllerBase
+        DomainListStore? domainListStore = null,
+        DnsClientStore? clientStore = null) : ControllerBase
     {
         private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-        private IReadOnlyList<string>? ResolvePropertyOptions(string source) =>
-            string.Equals(source, "DomainLists", StringComparison.Ordinal)
-                ? domainListStore?.GetAllListNames()
-                : null;
+        private IReadOnlyList<string>? ResolvePropertyOptions(string source) => source switch
+        {
+            "DomainLists" => domainListStore?.GetAllListNames(),
+            "DnsClients" => clientStore?.GetAllClientNames(),
+            _ => null,
+        };
 
         [HttpGet]
         public ActionResult<PipelineGraphDetailsDto> Get([FromQuery] string graph = "dns")

@@ -19,14 +19,47 @@ namespace Mendako.Endpoints
                 var provider = context.RequestServices;
                 var resolver = provider.GetRequiredService<DnsListenService>();
                 var remoteIp = ResolveClientIp(context);
+                var requestHost = ResolveRequestHost(context);
 
                 return await resolver.ProcessMessage(
                     query,
                     new IPEndPoint(remoteIp, context.Connection.RemotePort),
+                    requestHost,
+                    requestToken: null,
+                    cancellationToken).ConfigureAwait(false);
+            });
+
+            app.MapDnsOverHttps("/{clientToken}/dns-query", async (query, context, cancellationToken) =>
+            {
+                var provider = context.RequestServices;
+                var resolver = provider.GetRequiredService<DnsListenService>();
+                var remoteIp = ResolveClientIp(context);
+                var requestHost = ResolveRequestHost(context);
+                var clientToken = context.GetRouteValue("clientToken")?.ToString();
+
+                return await resolver.ProcessMessage(
+                    query,
+                    new IPEndPoint(remoteIp, context.Connection.RemotePort),
+                    requestHost,
+                    clientToken,
                     cancellationToken).ConfigureAwait(false);
             });
 
             return app;
+        }
+
+        private static string? ResolveRequestHost(HttpContext context)
+        {
+            if (context.Request.Headers.TryGetValue("X-Forwarded-Host", out var forwardedHost))
+            {
+                var first = forwardedHost.ToString().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
+                if (!string.IsNullOrWhiteSpace(first))
+                {
+                    return first;
+                }
+            }
+
+            return context.Request.Host.HasValue ? context.Request.Host.Value : null;
         }
 
         private static IPAddress ResolveClientIp(HttpContext context)

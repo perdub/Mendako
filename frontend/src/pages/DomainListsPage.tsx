@@ -663,7 +663,7 @@ youtube.com # video traffic
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-semibold text-white">Unified Rules Editor</span>
-                  <span className="font-mono text-[11px] text-zinc-400">
+                  <span className="font-mono text-[11px] tabular-nums text-zinc-400">
                     {summary.urls} URL · {summary.rules} rules · {summary.excludes} !exc ·{' '}
                     {summary.includes} @lists · {summary.tags.length} #tags
                   </span>
@@ -805,7 +805,7 @@ youtube.com # video traffic
                       }`}
                     >
                       <span className="truncate">{tag.label}</span>
-                      <span className="shrink-0 font-mono text-[10px] text-zinc-500">
+                      <span className="shrink-0 font-mono text-[10px] tabular-nums text-zinc-500">
                         L{tag.lineNumber}
                       </span>
                     </button>

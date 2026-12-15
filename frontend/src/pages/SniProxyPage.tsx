@@ -392,7 +392,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                 type="text"
                 value={settings.httpListen}
                 onChange={(e) => setSettings({ ...settings, httpListen: e.target.value })}
-                className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
             <div>
@@ -401,7 +401,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                 type="text"
                 value={settings.tlsListen}
                 onChange={(e) => setSettings({ ...settings, tlsListen: e.target.value })}
-                className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
             <div>
@@ -410,7 +410,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                 type="text"
                 value={settings.quicListen}
                 onChange={(e) => setSettings({ ...settings, quicListen: e.target.value })}
-                className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
           </div>
@@ -485,7 +485,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                     value={settings.emptySniTarget ?? ''}
                     onChange={(e) => setSettings({ ...settings, emptySniTarget: e.target.value })}
                     placeholder="127.0.0.1:9"
-                    className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                    className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
                   />
                 </div>
               )}
@@ -497,7 +497,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                     value={settings.defaultTarget ?? ''}
                     onChange={(e) => setSettings({ ...settings, defaultTarget: e.target.value })}
                     placeholder="127.0.0.1:8443"
-                    className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                    className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
                   />
                 </div>
               )}
@@ -555,7 +555,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                       value={settings.altTlsListen ?? ''}
                       onChange={(e) => setSettings({ ...settings, altTlsListen: e.target.value })}
                       placeholder="0.0.0.0:23443"
-                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
                     />
                   </div>
                   <div>
@@ -565,7 +565,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                       value={settings.altQuicListen ?? ''}
                       onChange={(e) => setSettings({ ...settings, altQuicListen: e.target.value })}
                       placeholder="0.0.0.0:23443"
-                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
                     />
                   </div>
                   <div>
@@ -575,7 +575,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                       value={settings.ipv4Subnet ?? ''}
                       onChange={(e) => setSettings({ ...settings, ipv4Subnet: e.target.value })}
                       placeholder="198.51.100.0/24 or x.x.x.x/32"
-                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
                     />
                   </div>
                   <div>
@@ -588,7 +588,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                       onChange={(e) =>
                         setSettings({ ...settings, ipv4CgnatPrefixLen: Number(e.target.value) })
                       }
-                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
                     />
                   </div>
                 </div>
@@ -601,7 +601,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                       value={settings.ipv6HmacPrefix ?? ''}
                       onChange={(e) => setSettings({ ...settings, ipv6HmacPrefix: e.target.value })}
                       placeholder="2a12:bec4:1bb0:dfc::/64"
-                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
                     />
                   </div>
                   <div>
@@ -878,7 +878,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                 value={pattern}
                 onChange={(e) => setPattern(e.target.value)}
                 placeholder=".tranny.eu.cc or \.onion$"
-                className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+                className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
               />
             )}
           </div>
@@ -915,7 +915,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
               value={target}
               onChange={(e) => setTarget(e.target.value)}
               placeholder="[2a12:...]:443 or 127.0.0.1:9050"
-              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white disabled:opacity-40"
+              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none disabled:opacity-40"
             />
           </div>
           <div className="sm:col-span-1">
@@ -931,7 +931,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
             <button
               type="submit"
               disabled={matchType === 'list' ? !domainListId.trim() : !pattern.trim()}
-              className="inline-flex w-full items-center justify-center gap-1 rounded bg-white px-2.5 py-1.5 text-xs font-semibold text-black hover:bg-zinc-200 disabled:opacity-40"
+              className="inline-flex w-full items-center justify-center gap-1 rounded bg-[var(--accent)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-40"
             >
               <Plus className="h-3.5 w-3.5" />
               {editingId ? 'Save' : 'Add'}
