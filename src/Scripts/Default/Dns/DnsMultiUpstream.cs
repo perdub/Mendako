@@ -80,6 +80,12 @@ namespace Mendako.Scripts.Default.Dns
         {
             if (disposing)
             {
+                var previous = Interlocked.Exchange(ref _endpoints, []);
+                foreach (var endpoint in previous)
+                {
+                    endpoint.Dispose();
+                }
+
                 _initLock.Dispose();
             }
 
@@ -128,7 +134,12 @@ namespace Mendako.Scripts.Default.Dns
                 }
 
                 var array = built.ToArray();
-                Interlocked.Exchange(ref _endpoints, array);
+                var previous = Interlocked.Exchange(ref _endpoints, array);
+                foreach (var oldEndpoint in previous)
+                {
+                    oldEndpoint.Dispose();
+                }
+
                 return array;
             }
             finally
@@ -142,6 +153,24 @@ namespace Mendako.Scripts.Default.Dns
             DnsMessage request,
             CancellationToken cancellationToken)
         {
+            if (endpoints.Length == 1)
+            {
+                try
+                {
+                    var single = await endpoints[0].SendAsync(request, cancellationToken).ConfigureAwait(false);
+                    return single;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    logger.LogDebug(ex, "Upstream '{Upstream}' failed for query {Domain}.", endpoints[0].RawAddress, request.Questions.FirstOrDefault()?.Name);
+                    return null;
+                }
+            }
+
             var attempts = Math.Min(Math.Max(1, MaxAttempts), endpoints.Length);
             var order = SelectCandidateIndices(endpoints.Length);
 
@@ -154,10 +183,7 @@ namespace Mendako.Scripts.Default.Dns
 
                 try
                 {
-                    using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    timeoutCts.CancelAfter(Math.Clamp(TimeoutMs, 200, 30_000));
-
-                    var resp = await endpoint.Client.SendMessageAsync(request, timeoutCts.Token).ConfigureAwait(false);
+                    var resp = await endpoint.SendAsync(request, cancellationToken).ConfigureAwait(false);
                     if (resp is not null && resp.ReturnCode != ReturnCode.ServerFailure)
                     {
                         return resp;
@@ -217,7 +243,7 @@ namespace Mendako.Scripts.Default.Dns
         {
             try
             {
-                return await endpoint.Client.SendMessageAsync(request, cancellationToken).ConfigureAwait(false);
+                return await endpoint.SendAsync(request, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

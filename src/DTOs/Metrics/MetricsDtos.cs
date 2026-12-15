@@ -21,4 +21,19 @@ namespace Mendako.DTOs
         int ProcessorCount,
         MetricsSampleDto Current,
         IReadOnlyList<MetricsSampleDto> History);
+
+    public sealed record RuntimeGcMetricsDto(
+        DateTime TimestampUtc,
+        long TotalAllocatedBytes,
+        double GcHeapMb,
+        double GcCommittedMb,
+        double GcLohMb,
+        int Gen0Collections,
+        int Gen1Collections,
+        int Gen2Collections,
+        double GcPauseTimePct,
+        int ThreadPoolThreads,
+        long ThreadPoolPendingWorkItems,
+        int ProcessThreads,
+        double WorkingSetMb);
 }

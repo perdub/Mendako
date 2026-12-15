@@ -20,6 +20,7 @@ namespace Mendako.Scripts.Default.Dns
         private readonly Lock _lifecycleLock = new();
 
         private FusionCache? _cache;
+        private FusionCacheEntryOptions? _cachedEntryOptions;
         private CancellationTokenSource? _hotRefreshCts;
 
         [Property(Name = "Min TTL (Seconds)", Description = "Minimum TTL cached for positive answers.")]
@@ -59,9 +60,10 @@ namespace Mendako.Scripts.Default.Dns
         {
             StopCache();
 
+            var defaultEntryOptions = BuildEntryOptions();
             var options = new FusionCacheOptions
             {
-                DefaultEntryOptions = BuildEntryOptions(),
+                DefaultEntryOptions = defaultEntryOptions,
                 EnableSyncEventHandlersExecution = false,
             };
 
@@ -70,6 +72,7 @@ namespace Mendako.Scripts.Default.Dns
 
             lock (_lifecycleLock)
             {
+                _cachedEntryOptions = defaultEntryOptions;
                 _cache = cache;
                 _hotRefreshCts = cts;
                 if (AutoRefreshHotEnabled && Next is not null)
@@ -102,7 +105,7 @@ namespace Mendako.Scripts.Default.Dns
 
             var normalizedDomain = dnsContext.NormalizedDomain;
             var cacheKey = BuildCacheKey(normalizedDomain, question.RecordType, question.RecordClass, dnsContext.Request.IsDnsSecOk);
-            var entryOptions = BuildEntryOptions();
+            var entryOptions = Volatile.Read(ref _cachedEntryOptions) ?? BuildEntryOptions();
 
             try
             {
@@ -123,7 +126,7 @@ namespace Mendako.Scripts.Default.Dns
 
                 TrackHit(cacheKey, normalizedDomain, question.RecordType, question.RecordClass, dnsContext.Request.IsDnsSecOk, cached);
 
-                dnsContext.Response = MaterializeResponse(dnsContext, question.Name, cached);
+                dnsContext.Response = MaterializeResponse(dnsContext, normalizedDomain, question.Name, cached);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -252,12 +255,35 @@ namespace Mendako.Scripts.Default.Dns
                 response.IsAuthoritiveAnswer,
                 DateTime.UtcNow,
                 duration,
-                response.AnswerRecords.Where(r => r is not OptRecord).Select(r => DnsRecordHelper.CloneRecord(r, r.TimeToLive)).ToArray(),
-                response.AuthorityRecords.Where(r => r is not OptRecord).Select(r => DnsRecordHelper.CloneRecord(r, r.TimeToLive)).ToArray(),
-                response.AdditionalRecords.Where(r => r is not OptRecord).Select(r => DnsRecordHelper.CloneRecord(r, r.TimeToLive)).ToArray());
+                CloneWithNormalizedNames(response.AnswerRecords),
+                CloneWithNormalizedNames(response.AuthorityRecords),
+                CloneWithNormalizedNames(response.AdditionalRecords));
         }
 
-        private DnsMessage MaterializeResponse(DnsContext callerContext, DomainName originalQuestionName, CachedDnsPayload cached)
+        private static CachedRecord[] CloneWithNormalizedNames(List<DnsRecordBase> records)
+        {
+            if (records.Count == 0)
+            {
+                return [];
+            }
+
+            var list = new List<CachedRecord>(records.Count);
+            foreach (var r in records)
+            {
+                if (r is OptRecord)
+                {
+                    continue;
+                }
+
+                list.Add(new CachedRecord(
+                    DnsRecordHelper.CloneRecord(r, r.TimeToLive),
+                    r.Name.ToString().TrimEnd('.').ToLowerInvariant()));
+            }
+
+            return [.. list];
+        }
+
+        private DnsMessage MaterializeResponse(DnsContext callerContext, string normalizedQuestion, DomainName originalQuestionName, CachedDnsPayload cached)
         {
             var response = callerContext.CreateResponse(cached.ReturnCode);
             response.IsAuthoritiveAnswer = cached.IsAuthoritative;
@@ -267,27 +293,25 @@ namespace Mendako.Scripts.Default.Dns
             var isStale = remainingSeconds <= 0;
             var fallbackStaleTtl = Math.Max(1, StaleServedTtlSeconds);
 
-            var normalizedQuestion = originalQuestionName.ToString().TrimEnd('.').ToLowerInvariant();
-
-            foreach (var r in cached.AnswerRecords)
+            foreach (var entry in cached.AnswerRecords)
             {
-                var nextTtl = isStale ? fallbackStaleTtl : Math.Max(1, r.TimeToLive - elapsedSeconds);
-                var overrideName = string.Equals(r.Name.ToString().TrimEnd('.').ToLowerInvariant(), normalizedQuestion, StringComparison.Ordinal)
+                var nextTtl = isStale ? fallbackStaleTtl : Math.Max(1, entry.Record.TimeToLive - elapsedSeconds);
+                var overrideName = string.Equals(entry.NormalizedName, normalizedQuestion, StringComparison.Ordinal)
                     ? originalQuestionName
                     : null;
-                response.AnswerRecords.Add(DnsRecordHelper.CloneRecord(r, nextTtl, overrideName));
+                response.AnswerRecords.Add(DnsRecordHelper.CloneRecord(entry.Record, nextTtl, overrideName));
             }
 
-            foreach (var r in cached.AuthorityRecords)
+            foreach (var entry in cached.AuthorityRecords)
             {
-                var nextTtl = isStale ? fallbackStaleTtl : Math.Max(1, r.TimeToLive - elapsedSeconds);
-                response.AuthorityRecords.Add(DnsRecordHelper.CloneRecord(r, nextTtl));
+                var nextTtl = isStale ? fallbackStaleTtl : Math.Max(1, entry.Record.TimeToLive - elapsedSeconds);
+                response.AuthorityRecords.Add(DnsRecordHelper.CloneRecord(entry.Record, nextTtl));
             }
 
-            foreach (var r in cached.AdditionalRecords)
+            foreach (var entry in cached.AdditionalRecords)
             {
-                var nextTtl = isStale ? fallbackStaleTtl : Math.Max(1, r.TimeToLive - elapsedSeconds);
-                response.AdditionalRecords.Add(DnsRecordHelper.CloneRecord(r, nextTtl));
+                var nextTtl = isStale ? fallbackStaleTtl : Math.Max(1, entry.Record.TimeToLive - elapsedSeconds);
+                response.AdditionalRecords.Add(DnsRecordHelper.CloneRecord(entry.Record, nextTtl));
             }
 
             return response;
@@ -447,14 +471,16 @@ namespace Mendako.Scripts.Default.Dns
             return $"{normalizedDomain}|{(int)type}|{(int)recordClass}|{(dnsSecOk ? 1 : 0)}";
         }
 
+        private sealed record CachedRecord(DnsRecordBase Record, string NormalizedName);
+
         private sealed record CachedDnsPayload(
             ReturnCode ReturnCode,
             bool IsAuthoritative,
             DateTime StoredAtUtc,
             TimeSpan EffectiveDuration,
-            DnsRecordBase[] AnswerRecords,
-            DnsRecordBase[] AuthorityRecords,
-            DnsRecordBase[] AdditionalRecords);
+            CachedRecord[] AnswerRecords,
+            CachedRecord[] AuthorityRecords,
+            CachedRecord[] AdditionalRecords);
 
         private sealed class HotEntryMeta(
             string normalizedDomain,

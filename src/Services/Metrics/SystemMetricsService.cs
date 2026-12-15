@@ -45,6 +45,29 @@ namespace Mendako.Services
                 History: snapshot);
         }
 
+        public RuntimeGcMetricsDto GetRuntimeGcMetrics()
+        {
+            using var proc = Process.GetCurrentProcess();
+            var gcInfo = GC.GetGCMemoryInfo();
+            var genInfo = gcInfo.GenerationInfo;
+            var lohBytes = genInfo.Length > 3 ? genInfo[3].SizeAfterBytes : 0L;
+
+            return new RuntimeGcMetricsDto(
+                TimestampUtc: DateTime.UtcNow,
+                TotalAllocatedBytes: GC.GetTotalAllocatedBytes(precise: false),
+                GcHeapMb: Math.Round(gcInfo.HeapSizeBytes / (1024.0 * 1024.0), 3),
+                GcCommittedMb: Math.Round(gcInfo.TotalCommittedBytes / (1024.0 * 1024.0), 3),
+                GcLohMb: Math.Round(lohBytes / (1024.0 * 1024.0), 3),
+                Gen0Collections: GC.CollectionCount(0),
+                Gen1Collections: GC.CollectionCount(1),
+                Gen2Collections: GC.CollectionCount(2),
+                GcPauseTimePct: Math.Round(gcInfo.PauseTimePercentage, 3),
+                ThreadPoolThreads: ThreadPool.ThreadCount,
+                ThreadPoolPendingWorkItems: ThreadPool.PendingWorkItemCount,
+                ProcessThreads: proc.Threads.Count,
+                WorkingSetMb: Math.Round(proc.WorkingSet64 / (1024.0 * 1024.0), 2));
+        }
+
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             lock (_lock)

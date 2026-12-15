@@ -1,10 +1,15 @@
-﻿using ARSoft.Tools.Net.Dns;
+﻿using ARSoft.Tools.Net;
+using ARSoft.Tools.Net.Dns;
 using System.Net;
 
 namespace Mendako.Dns
 {
     public class DnsContext
     {
+        private string? _cachedDomain;
+        private string? _cachedNormalizedDomain;
+        private DomainName? _cachedQuestionName;
+
         public DnsMessage Request { get; set; }
         public DnsMessage Response { get; set; }
 
@@ -21,12 +26,34 @@ namespace Mendako.Dns
         /// <summary>
         /// Queried domain preserving the client's original 0x20 casing without trailing dot.
         /// </summary>
-        public string Domain => Request?.Questions.FirstOrDefault()?.Name.ToString().TrimEnd('.') ?? string.Empty;
+        public string Domain
+        {
+            get
+            {
+                var qName = Request?.Questions is { Count: > 0 } questions ? questions[0].Name : null;
+                if (ReferenceEquals(qName, _cachedQuestionName) && _cachedDomain is not null)
+                {
+                    return _cachedDomain;
+                }
+
+                _cachedQuestionName = qName;
+                _cachedDomain = qName?.ToString().TrimEnd('.') ?? string.Empty;
+                _cachedNormalizedDomain = null;
+                return _cachedDomain;
+            }
+        }
 
         /// <summary>
         /// Lower-case normalized queried domain for case-insensitive matching and cache keys.
         /// </summary>
-        public string NormalizedDomain => Domain.ToLowerInvariant();
+        public string NormalizedDomain
+        {
+            get
+            {
+                var domain = Domain;
+                return _cachedNormalizedDomain ??= domain.ToLowerInvariant();
+            }
+        }
 
 
         public DnsContext()

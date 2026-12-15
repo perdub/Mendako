@@ -13,5 +13,11 @@ namespace Mendako.Controllers
         {
             return Ok(metricsService.GetOverview());
         }
+
+        [HttpGet("runtime")]
+        public ActionResult<RuntimeGcMetricsDto> GetRuntime()
+        {
+            return Ok(metricsService.GetRuntimeGcMetrics());
+        }
     }
 }
