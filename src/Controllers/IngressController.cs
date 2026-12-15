@@ -1,8 +1,10 @@
 using Mendako.DTOs;
 using Mendako.Models;
 using Mendako.Repositories;
+using Mendako.Services;
 using Mendako.Services.Ingress;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace Mendako.Controllers
 {
@@ -10,7 +12,8 @@ namespace Mendako.Controllers
     [Route("api/ingress")]
     public class IngressController(
         IngressRepository repository,
-        ProxyEdgeHostedService edgeService) : ControllerBase
+        ProxyEdgeHostedService edgeService,
+        AppContext dbContext) : ControllerBase
     {
         [HttpGet("status")]
         public ActionResult<IngressStatusDto> GetStatus()
@@ -53,7 +56,11 @@ namespace Mendako.Controllers
         public async Task<ActionResult<IReadOnlyList<SniRouteDto>>> GetRoutes(CancellationToken cancellationToken)
         {
             var routes = await repository.GetRoutesAsync(cancellationToken).ConfigureAwait(false);
-            return Ok(routes.Select(ToRouteDto).ToList());
+            var listNames = await dbContext.DomainLists
+                .AsNoTracking()
+                .ToDictionaryAsync(l => l.Id, l => l.Name, cancellationToken)
+                .ConfigureAwait(false);
+            return Ok(routes.Select(r => ToRouteDto(r, listNames)).ToList());
         }
 
         [HttpPost("routes")]
@@ -65,7 +72,14 @@ namespace Mendako.Controllers
             {
                 var created = await repository.CreateRouteAsync(request, cancellationToken).ConfigureAwait(false);
                 await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
-                return Ok(ToRouteDto(created));
+                var listName = created.DomainListId.HasValue
+                    ? await dbContext.DomainLists.AsNoTracking()
+                        .Where(l => l.Id == created.DomainListId.Value)
+                        .Select(l => l.Name)
+                        .FirstOrDefaultAsync(cancellationToken)
+                        .ConfigureAwait(false)
+                    : null;
+                return Ok(ToRouteDto(created, listName));
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
@@ -83,7 +97,14 @@ namespace Mendako.Controllers
             {
                 var updated = await repository.UpdateRouteAsync(routeId, request, cancellationToken).ConfigureAwait(false);
                 await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
-                return Ok(ToRouteDto(updated));
+                var listName = updated.DomainListId.HasValue
+                    ? await dbContext.DomainLists.AsNoTracking()
+                        .Where(l => l.Id == updated.DomainListId.Value)
+                        .Select(l => l.Name)
+                        .FirstOrDefaultAsync(cancellationToken)
+                        .ConfigureAwait(false)
+                    : null;
+                return Ok(ToRouteDto(updated, listName));
             }
             catch (KeyNotFoundException ex)
             {
@@ -171,7 +192,10 @@ namespace Mendako.Controllers
             }
         }
 
-        private static SniRouteDto ToRouteDto(SniRoute r) => new(
+        private static SniRouteDto ToRouteDto(SniRoute r, IReadOnlyDictionary<Guid, string> listNames) =>
+            ToRouteDto(r, r.DomainListId.HasValue && listNames.TryGetValue(r.DomainListId.Value, out var name) ? name : null);
+
+        private static SniRouteDto ToRouteDto(SniRoute r, string? domainListName) => new(
             r.Id,
             r.Name,
             r.Enabled,
@@ -185,7 +209,9 @@ namespace Mendako.Controllers
             r.ConnectTimeoutSecs,
             r.IdleTimeoutSecs,
             r.UpdatedAtUtc,
-            r.RequireAuth);
+            r.RequireAuth,
+            r.DomainListId,
+            domainListName);
 
         private static NetworkTunnelDto ToTunnelDto(NetworkTunnel t) => new(
             t.Id,

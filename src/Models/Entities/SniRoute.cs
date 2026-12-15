@@ -10,6 +10,8 @@ namespace Mendako.Models
 
         public string Pattern { get; set; } = string.Empty;
 
+        public Guid? DomainListId { get; set; }
+
         public string Protocols { get; set; } = "http,tls,quic";
 
         public string? Target { get; set; }

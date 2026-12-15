@@ -83,7 +83,8 @@ builder.WebHost.ConfigureKestrel((_, serverOptions) =>
         {
             OnConnection = context =>
             {
-                var sslContext = certificateService.SelectCertificateContext(context.ClientHelloInfo.ServerName);
+                var localIp = (context.Connection.LocalEndPoint as System.Net.IPEndPoint)?.Address;
+                var sslContext = certificateService.SelectCertificateContext(context.ClientHelloInfo.ServerName, localIp);
                 return ValueTask.FromResult(new SslServerAuthenticationOptions
                 {
                     ServerCertificateContext = sslContext,

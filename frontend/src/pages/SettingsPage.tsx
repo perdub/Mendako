@@ -245,6 +245,7 @@ export function SettingsPage({
 
   const [search, setSearch] = useState('');
   const [activeSection, setActiveSection] = useState<string>('appearance');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Visual state
   const [themeDraft, setThemeDraft] = useState<AccentThemeId>(visualSettings.accentTheme);
@@ -555,7 +556,51 @@ export function SettingsPage({
   const showSection = (id: string) => matchingSectionIds.has(id);
 
   return (
-    <div className="flex min-h-0 flex-1 bg-[#1e1e1e]">
+    <div className="flex min-h-0 flex-1 flex-col bg-[#1e1e1e] lg:flex-row">
+      {/* Mobile / tablet quick search & collapsible topic jump */}
+      <div className="shrink-0 border-b border-[#2a2a2a] bg-[#181818] px-4 py-2 lg:hidden">
+        <div className="flex items-center gap-2">
+          <div className="flex flex-1 items-center gap-2 rounded border border-[#363636] bg-[#1e1e1e] px-2.5 py-1 focus-within:border-[var(--accent)]">
+            <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search settings..."
+              className="w-full bg-transparent text-xs text-white placeholder-zinc-500 focus:outline-none"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen((v) => !v)}
+            className="shrink-0 rounded border border-[#363636] bg-[#1e1e1e] px-2.5 py-1 text-xs text-zinc-300"
+          >
+            {mobileNavOpen ? 'Hide menu' : 'Sections'}
+          </button>
+        </div>
+        {mobileNavOpen && (
+          <div className="mt-2 flex flex-wrap gap-1.5 border-t border-[#2a2a2a] pt-2">
+            {SECTIONS.filter((s) => matchingSectionIds.has(s.id)).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  scrollToSection(item.id);
+                  setMobileNavOpen(false);
+                }}
+                className={`rounded border px-2 py-1 text-[11px] ${
+                  activeSection === item.id
+                    ? 'border-[var(--accent)] bg-[var(--accent)]/20 text-white'
+                    : 'border-[#363636] bg-[#1e1e1e] text-zinc-300'
+                }`}
+              >
+                {item.title}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
       <main
         ref={scrollContainerRef}
         onScroll={handleScroll}

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Hash,
   Link2,
   ListFilter,
@@ -112,9 +114,11 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
   const [refreshIntervalHours, setRefreshIntervalHours] = useState(4);
   const [rawContent, setRawContent] = useState('');
 
-  // Right-side section tag search
+  // Right-side section tag search & mobile panels
   const [tagSearch, setTagSearch] = useState('');
   const [activeTagId, setActiveTagId] = useState<string | null>(null);
+  const [mobileListsOpen, setMobileListsOpen] = useState(false);
+  const [mobileTagsOpen, setMobileTagsOpen] = useState(false);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Domain tester
@@ -345,6 +349,7 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
 
   const jumpToTag = (tag: ContentTag) => {
     setActiveTagId(tag.id);
+    setMobileTagsOpen(false);
     const el = editorRef.current;
     if (!el) return;
     el.focus();
@@ -356,9 +361,32 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
   };
 
   return (
-    <div className="flex flex-1 overflow-hidden bg-[#1e1e1e]">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#1e1e1e] md:flex-row">
+      {/* Mobile collapsible header for lists & tags */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#2b2b2b] bg-[#181818] px-3 py-2 md:hidden">
+        <button
+          type="button"
+          onClick={() => setMobileListsOpen((v) => !v)}
+          className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-white"
+        >
+          {mobileListsOpen ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
+          <ListFilter className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+          <span className="truncate">{selectedList ? selectedList.name : `Virtual Lists (${lists.length})`}</span>
+        </button>
+        {selectedList && (
+          <button
+            type="button"
+            onClick={() => setMobileTagsOpen((v) => !v)}
+            className="inline-flex shrink-0 items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-[11px] text-zinc-300"
+          >
+            <Hash className="h-3 w-3" />
+            Tags ({filteredTags.length})
+          </button>
+        )}
+      </div>
+
       {/* Left sidebar: Domain Lists */}
-      <aside className="flex w-72 shrink-0 flex-col border-r border-[#2b2b2b] bg-[#181818]">
+      <aside className={`${mobileListsOpen ? 'flex max-h-80 border-b' : 'hidden'} w-full shrink-0 flex-col border-r border-[#2b2b2b] bg-[#181818] md:flex md:max-h-none md:w-72 md:border-b-0`}>
         <div className="flex items-center justify-between border-b border-[#2b2b2b] px-4 py-3">
           <div className="flex items-center gap-2 text-xs font-semibold text-white">
             <ListFilter className="h-4 w-4 text-[var(--accent)]" />
@@ -425,26 +453,25 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
                 <button
                   key={list.id}
                   type="button"
-                  onClick={() => handleSelectList(list.id)}
+                  onClick={() => {
+                    handleSelectList(list.id);
+                    setMobileListsOpen(false);
+                  }}
                   className={`w-full rounded border p-2.5 text-left transition ${
                     active
                       ? 'border-[var(--accent)] bg-[#252526]'
                       : 'border-[#2b2b2b] bg-[#1e1e1e] hover:border-[#3c3c3c]'
-                  }`}
+                  } ${!list.enabled ? 'opacity-50' : ''}`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-xs font-semibold text-white">
                       {list.name}
                     </span>
                     <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${
-                        list.enabled
-                          ? 'bg-emerald-500/15 text-emerald-300'
-                          : 'bg-zinc-700/40 text-zinc-400'
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        list.enabled ? 'bg-emerald-400' : 'bg-zinc-600'
                       }`}
-                    >
-                      {list.enabled ? 'enabled' : 'disabled'}
-                    </span>
+                    />
                   </div>
                   <div className="mt-1 flex items-center justify-between text-[11px] text-zinc-400">
                     <span>
@@ -533,17 +560,15 @@ youtube.com # video traffic
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 pt-4">
-                  <button
-                    type="button"
-                    onClick={() => setEnabled((v) => !v)}
-                    className={`rounded border px-2.5 py-1.5 text-xs font-medium ${
-                      enabled
-                        ? 'border-emerald-600/60 bg-emerald-950/30 text-emerald-300'
-                        : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
-                    }`}
-                  >
-                    {enabled ? 'Enabled' : 'Disabled'}
-                  </button>
+                  <label className="inline-flex cursor-pointer items-center gap-2 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-zinc-200">
+                    <input
+                      type="checkbox"
+                      checked={enabled}
+                      onChange={(e) => setEnabled(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[var(--accent)]"
+                    />
+                    <span>Active</span>
+                  </label>
                   <button
                     type="button"
                     onClick={() => void handleRefreshOne()}
@@ -741,7 +766,7 @@ youtube.com # video traffic
 
       {/* Right section/tag jump navigation (like Settings) */}
       {selectedList && (
-        <aside className="hidden w-64 shrink-0 flex-col border-l border-[#2a2a2a] bg-[#181818] p-4 lg:flex">
+        <aside className={`${mobileTagsOpen ? 'flex max-h-60 border-t' : 'hidden'} w-full shrink-0 flex-col border-l border-[#2a2a2a] bg-[#181818] p-4 lg:flex lg:max-h-none lg:w-64 lg:border-t-0`}>
           <div className="flex items-center gap-2 rounded border border-[#363636] bg-[#1e1e1e] px-2.5 py-1.5 focus-within:border-[var(--accent)]">
             <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
             <input

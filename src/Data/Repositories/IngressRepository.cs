@@ -1,8 +1,10 @@
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Mendako.Dns.Filtering;
 using Mendako.DTOs;
 using Mendako.Models;
+using Mendako.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace Mendako.Repositories
@@ -10,7 +12,8 @@ namespace Mendako.Repositories
     public class IngressRepository(
         AppContext context,
         SettingsRepository settingsRepository,
-        Services.NetworkInterfaceMonitorService? interfaceMonitor = null)
+        NetworkInterfaceMonitorService? interfaceMonitor = null,
+        DomainListStore? domainListStore = null)
     {
         public const string EnabledKey = "ingress_enabled";
         public const string HttpListenKey = "ingress_http_listen";
@@ -62,14 +65,15 @@ namespace Mendako.Repositories
             CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(request);
-            ValidatePattern(request.Pattern);
+            await ValidateRouteRequestAsync(request, cancellationToken).ConfigureAwait(false);
 
             var entity = new SniRoute
             {
                 Name = request.Name?.Trim() ?? string.Empty,
                 Enabled = request.Enabled,
                 Priority = request.Priority,
-                Pattern = request.Pattern.Trim(),
+                Pattern = request.Pattern?.Trim() ?? string.Empty,
+                DomainListId = request.DomainListId,
                 Protocols = NormalizeProtocols(request.Protocols),
                 Target = string.IsNullOrWhiteSpace(request.Target) ? null : request.Target.Trim(),
                 Mode = NormalizeRouteMode(request.Mode),
@@ -92,7 +96,7 @@ namespace Mendako.Repositories
             CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(request);
-            ValidatePattern(request.Pattern);
+            await ValidateRouteRequestAsync(request, cancellationToken).ConfigureAwait(false);
 
             var entity = await context.SniRoutes
                 .FirstOrDefaultAsync(r => r.Id == id, cancellationToken)
@@ -102,7 +106,8 @@ namespace Mendako.Repositories
             entity.Name = request.Name?.Trim() ?? string.Empty;
             entity.Enabled = request.Enabled;
             entity.Priority = request.Priority;
-            entity.Pattern = request.Pattern.Trim();
+            entity.Pattern = request.Pattern?.Trim() ?? string.Empty;
+            entity.DomainListId = request.DomainListId;
             entity.Protocols = NormalizeProtocols(request.Protocols);
             entity.Target = string.IsNullOrWhiteSpace(request.Target) ? null : request.Target.Trim();
             entity.Mode = NormalizeRouteMode(request.Mode);
@@ -355,6 +360,7 @@ namespace Mendako.Repositories
                     name = r.Name,
                     enabled = r.Enabled,
                     pattern = r.Pattern,
+                    domain_list_id = r.DomainListId?.ToString(),
                     protocols = r.Protocols.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
                     target = r.Target,
                     mode = r.Mode,
@@ -364,6 +370,7 @@ namespace Mendako.Repositories
                     idle_timeout_secs = r.IdleTimeoutSecs,
                     require_auth = r.RequireAuth,
                 }).ToList(),
+                domain_lists = await BuildExportedDomainListsAsync(routes, cancellationToken).ConfigureAwait(false),
                 empty_sni_action = settings.EmptySniAction,
                 empty_sni_target = settings.EmptySniTarget,
                 default_policy = settings.DefaultPolicy,
@@ -443,11 +450,114 @@ namespace Mendako.Repositories
             return [.. ips.OrderBy(x => x, StringComparer.Ordinal)];
         }
 
-        private static void ValidatePattern(string pattern)
+        private async Task<Dictionary<string, object>> BuildExportedDomainListsAsync(
+            IReadOnlyList<SniRoute> routes,
+            CancellationToken cancellationToken)
         {
-            if (string.IsNullOrWhiteSpace(pattern))
+            var result = new Dictionary<string, object>(StringComparer.Ordinal);
+            var referencedIds = routes
+                .Where(r => r.Enabled && r.DomainListId.HasValue)
+                .Select(r => r.DomainListId!.Value)
+                .Distinct()
+                .ToList();
+
+            if (referencedIds.Count == 0)
             {
-                throw new ArgumentException("SNI pattern cannot be empty.");
+                return result;
+            }
+
+            List<DomainList>? fallbackLists = null;
+
+            foreach (var listId in referencedIds)
+            {
+                DomainListStore.DomainListExportedRules? exported = null;
+                if (domainListStore is null || !domainListStore.TryExportCompiledRules(listId, out exported) || exported is null)
+                {
+                    fallbackLists ??= await context.DomainLists.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
+                    exported = BuildFallbackExportedRules(listId, fallbackLists);
+                }
+
+                if (exported is not null)
+                {
+                    result[listId.ToString()] = new
+                    {
+                        exact = exported.ExactDomains,
+                        suffixes = exported.SuffixDomains,
+                        exc_exact = exported.ExceptionExactDomains,
+                        exc_suffixes = exported.ExceptionSuffixDomains,
+                    };
+                }
+            }
+
+            return result;
+        }
+
+        private static DomainListStore.DomainListExportedRules? BuildFallbackExportedRules(
+            Guid targetListId,
+            IReadOnlyList<DomainList> allLists)
+        {
+            var byId = allLists.ToDictionary(l => l.Id);
+            if (!byId.TryGetValue(targetListId, out var root))
+            {
+                return null;
+            }
+
+            if (!root.Enabled)
+            {
+                return new DomainListStore.DomainListExportedRules(root.Id, root.Name, [], [], [], []);
+            }
+
+            var combined = new List<DomainPattern>();
+            var visiting = new HashSet<Guid>();
+
+            void Collect(Guid id)
+            {
+                if (!visiting.Add(id))
+                {
+                    return;
+                }
+
+                if (byId.TryGetValue(id, out var list) && list.Enabled)
+                {
+                    var domains = DomainListStore.DeserializeStringList(list.DomainsJson);
+                    var excludes = DomainListStore.DeserializeStringList(list.ExcludeDomainsJson);
+                    combined.AddRange(DomainListParser.ParseLines(domains, list.MatchSubdomains, includeExceptions: true));
+                    combined.AddRange(DomainListParser.ParseLines(excludes, list.MatchSubdomains, includeExceptions: true, forceAsException: true));
+
+                    foreach (var refId in DomainListStore.DeserializeGuidList(list.ReferencedListIdsJson))
+                    {
+                        Collect(refId);
+                    }
+                }
+
+                visiting.Remove(id);
+            }
+
+            Collect(targetListId);
+            return DomainListStore.BuildExportedRules(root.Id, root.Name, combined);
+        }
+
+        private async Task ValidateRouteRequestAsync(
+            UpsertSniRouteRequest request,
+            CancellationToken cancellationToken)
+        {
+            if (request.DomainListId.HasValue)
+            {
+                var exists = await context.DomainLists
+                    .AsNoTracking()
+                    .AnyAsync(l => l.Id == request.DomainListId.Value, cancellationToken)
+                    .ConfigureAwait(false);
+                if (!exists)
+                {
+                    throw new ArgumentException($"Virtual domain list '{request.DomainListId.Value}' was not found.");
+                }
+
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(request.Pattern))
+            {
+                throw new ArgumentException("SNI pattern cannot be empty unless a domain list is selected.");
             }
         }
 

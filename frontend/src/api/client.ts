@@ -287,6 +287,8 @@ export interface SniRouteDto {
   idleTimeoutSecs: number;
   updatedAtUtc: string;
   requireAuth?: boolean;
+  domainListId?: string | null;
+  domainListName?: string | null;
 }
 
 export interface UpsertSniRouteRequest {
@@ -302,6 +304,7 @@ export interface UpsertSniRouteRequest {
   connectTimeoutSecs: number;
   idleTimeoutSecs: number;
   requireAuth?: boolean;
+  domainListId?: string | null;
 }
 
 export interface NetworkTunnelDto {

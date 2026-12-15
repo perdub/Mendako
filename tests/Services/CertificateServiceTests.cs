@@ -147,10 +147,12 @@ namespace tests.Services
                     var adminCert = CreateEcdsaPemRecord("admin.example.com");
                     var wildcardDohCert = CreateEcdsaPemRecord("*.dns.example.com");
                     var exactDohCert = CreateEcdsaPemRecord("doh.special.net");
+                    var ipCert = CreateEcdsaPemRecord("2.26.76.191");
 
                     await certRepo.AddAsync(adminCert);
                     await certRepo.AddAsync(wildcardDohCert);
                     await certRepo.AddAsync(exactDohCert);
+                    await certRepo.AddAsync(ipCert);
 
                     var certService = provider.GetRequiredService<CertificateService>();
                     await certService.LoadOrCreateCertificateAsync();
@@ -159,6 +161,7 @@ namespace tests.Services
                     var adminThumb = certService.LoadCertificate((await certRepo.GetByIdAsync(adminCert.Id))!).Thumbprint;
                     var wildcardThumb = certService.LoadCertificate((await certRepo.GetByIdAsync(wildcardDohCert.Id))!).Thumbprint;
                     var exactThumb = certService.LoadCertificate((await certRepo.GetByIdAsync(exactDohCert.Id))!).Thumbprint;
+                    var ipThumb = certService.LoadCertificate((await certRepo.GetByIdAsync(ipCert.Id))!).Thumbprint;
 
                     Assert.Equal(adminThumb, certService.SelectCertificate(null, null)?.Thumbprint);
                     Assert.Equal(adminThumb, certService.SelectCertificate(null, "unknown.host")?.Thumbprint);
@@ -167,6 +170,8 @@ namespace tests.Services
                     Assert.Equal(exactThumb, certService.SelectCertificate(null, "doh.special.net")?.Thumbprint);
                     Assert.Equal(wildcardThumb, certService.SelectCertificate(null, "node1.dns.example.com")?.Thumbprint);
                     Assert.Equal(wildcardThumb, certService.SelectCertificate(null, "EU.DNS.EXAMPLE.COM")?.Thumbprint);
+                    Assert.Equal(ipThumb, certService.SelectCertificateContext(null, System.Net.IPAddress.Parse("2.26.76.191"))?.TargetCertificate.Thumbprint);
+                    Assert.Equal(adminThumb, certService.SelectCertificateContext(null, System.Net.IPAddress.Parse("127.0.0.1"))?.TargetCertificate.Thumbprint);
 
                     Assert.Equal(adminThumb, certService.SelectCertificate(null, "a.b.dns.example.com")?.Thumbprint);
                     Assert.Equal(adminThumb, certService.SelectCertificate(null, "dns.example.com")?.Thumbprint);

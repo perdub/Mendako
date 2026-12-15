@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use regex::{RegexBuilder, RegexSet, RegexSetBuilder};
@@ -154,6 +155,7 @@ pub struct SniRouteConfig {
     pub name: String,
     pub enabled: bool,
     pub pattern: String,
+    pub domain_list_id: Option<String>,
     pub protocols: Vec<EdgeProtocol>,
     pub target: Option<String>,
     pub mode: RouteTargetMode,
@@ -171,6 +173,7 @@ impl Default for SniRouteConfig {
             name: String::new(),
             enabled: true,
             pattern: String::new(),
+            domain_list_id: None,
             protocols: Vec::new(),
             target: None,
             mode: RouteTargetMode::Direct,
@@ -181,6 +184,15 @@ impl Default for SniRouteConfig {
             require_auth: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DomainListRulesConfig {
+    pub exact: Vec<String>,
+    pub suffixes: Vec<String>,
+    pub exc_exact: Vec<String>,
+    pub exc_suffixes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,6 +283,7 @@ pub struct EdgeConfig {
     pub auth: AuthConfig,
     pub default_dynamic_require_auth: bool,
     pub sni_routes: Vec<SniRouteConfig>,
+    pub domain_lists: HashMap<String, DomainListRulesConfig>,
     pub empty_sni_action: EmptySniAction,
     pub empty_sni_target: Option<String>,
     pub default_policy: DefaultRoutePolicy,
@@ -289,6 +302,7 @@ impl Default for EdgeConfig {
             auth: AuthConfig::default(),
             default_dynamic_require_auth: true,
             sni_routes: Vec::new(),
+            domain_lists: HashMap::new(),
             empty_sni_action: EmptySniAction::Kestrel,
             empty_sni_target: None,
             default_policy: DefaultRoutePolicy::Kestrel,
@@ -327,38 +341,127 @@ pub enum RouteDecision {
     },
 }
 
+#[derive(Debug, Default)]
+struct CompiledDomainList {
+    exact: HashSet<String>,
+    suffixes: HashSet<String>,
+    exc_exact: HashSet<String>,
+    exc_suffixes: HashSet<String>,
+}
+
+impl CompiledDomainList {
+    fn from_config(cfg: &DomainListRulesConfig) -> Self {
+        let norm_set = |items: &[String]| -> HashSet<String> {
+            items
+                .iter()
+                .map(|s| s.trim().trim_matches('.').to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
+
+        Self {
+            exact: norm_set(&cfg.exact),
+            suffixes: norm_set(&cfg.suffixes),
+            exc_exact: norm_set(&cfg.exc_exact),
+            exc_suffixes: norm_set(&cfg.exc_suffixes),
+        }
+    }
+
+    fn matches(&self, domain_lower: &str) -> bool {
+        if domain_lower.is_empty() {
+            return false;
+        }
+
+        if self.exc_exact.contains(domain_lower) {
+            return false;
+        }
+
+        if !self.exc_suffixes.is_empty() {
+            let mut cursor = domain_lower;
+            loop {
+                if self.exc_suffixes.contains(cursor) {
+                    return false;
+                }
+                match cursor.find('.') {
+                    Some(idx) => cursor = &cursor[idx + 1..],
+                    None => break,
+                }
+            }
+        }
+
+        if self.exact.contains(domain_lower) {
+            return true;
+        }
+
+        if !self.suffixes.is_empty() {
+            let mut cursor = domain_lower;
+            loop {
+                if self.suffixes.contains(cursor) {
+                    return true;
+                }
+                match cursor.find('.') {
+                    Some(idx) => cursor = &cursor[idx + 1..],
+                    None => break,
+                }
+            }
+        }
+
+        false
+    }
+}
+
 #[derive(Debug)]
 pub struct CompiledSniRule {
     pub config: SniRouteConfig,
+    regex_index: Option<usize>,
+    domain_list_id: Option<String>,
 }
 
 #[derive(Debug)]
 pub struct RouterTable {
     pub config: Arc<EdgeConfig>,
     regex_set: RegexSet,
+    domain_lists: HashMap<String, CompiledDomainList>,
     rules: Vec<CompiledSniRule>,
 }
 
 impl RouterTable {
     pub fn compile(config: EdgeConfig) -> Result<Self, ConfigError> {
-        let active_rules: Vec<CompiledSniRule> = config
-            .sni_routes
-            .iter()
-            .filter(|r| r.enabled && !r.pattern.trim().is_empty())
-            .cloned()
-            .map(|r| CompiledSniRule { config: r })
-            .collect();
+        let mut active_rules = Vec::new();
+        let mut patterns = Vec::new();
 
-        let patterns: Vec<String> = active_rules
-            .iter()
-            .map(|r| normalize_rule_pattern(&r.config.pattern))
-            .collect();
+        for r in &config.sni_routes {
+            if !r.enabled {
+                continue;
+            }
 
-        for p in &patterns {
-            if let Err(err) = RegexBuilder::new(p).case_insensitive(true).build() {
-                return Err(ConfigError::InvalidRegex {
-                    pattern: p.clone(),
-                    source: err,
+            let list_id = r
+                .domain_list_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+
+            if let Some(id) = list_id {
+                active_rules.push(CompiledSniRule {
+                    config: r.clone(),
+                    regex_index: None,
+                    domain_list_id: Some(id),
+                });
+            } else if !r.pattern.trim().is_empty() {
+                let normalized = normalize_rule_pattern(&r.pattern);
+                if let Err(err) = RegexBuilder::new(&normalized).case_insensitive(true).build() {
+                    return Err(ConfigError::InvalidRegex {
+                        pattern: normalized,
+                        source: err,
+                    });
+                }
+                let idx = patterns.len();
+                patterns.push(normalized);
+                active_rules.push(CompiledSniRule {
+                    config: r.clone(),
+                    regex_index: Some(idx),
+                    domain_list_id: None,
                 });
             }
         }
@@ -371,9 +474,16 @@ impl RouterTable {
                 source: err,
             })?;
 
+        let domain_lists = config
+            .domain_lists
+            .iter()
+            .map(|(k, v)| (k.clone(), CompiledDomainList::from_config(v)))
+            .collect();
+
         Ok(Self {
             config: Arc::new(config),
             regex_set,
+            domain_lists,
             rules: active_rules,
         })
     }
@@ -423,14 +533,31 @@ impl RouterTable {
             };
         };
 
-        let matches = self.regex_set.matches(sni);
-        for idx in matches.iter() {
-            let rule = &self.rules[idx].config;
-            if !rule.protocols.is_empty() && !rule.protocols.contains(&protocol) {
+        let regex_matches = self.regex_set.matches(sni);
+        let sni_lower = if self.domain_lists.is_empty() {
+            String::new()
+        } else {
+            sni.to_ascii_lowercase()
+        };
+
+        for rule in &self.rules {
+            if !rule.config.protocols.is_empty() && !rule.config.protocols.contains(&protocol) {
                 continue;
             }
 
-            return self.decision_from_rule(rule, sni, default_port);
+            let matched = if let Some(ref list_id) = rule.domain_list_id {
+                self.domain_lists
+                    .get(list_id)
+                    .is_some_and(|dl| dl.matches(&sni_lower))
+            } else if let Some(idx) = rule.regex_index {
+                regex_matches.matched(idx)
+            } else {
+                false
+            };
+
+            if matched {
+                return self.decision_from_rule(&rule.config, sni, default_port);
+            }
         }
 
         match self.config.default_policy {
@@ -614,6 +741,53 @@ mod tests {
         assert_eq!(
             default_table.resolve(EdgeProtocol::Tls, Some("unknown.example"), false),
             RouteDecision::Kestrel
+        );
+    }
+
+    #[test]
+    fn router_matches_virtual_domain_lists_and_exceptions() {
+        let mut cfg = EdgeConfig::default();
+        cfg.default_policy = DefaultRoutePolicy::Drop;
+        cfg.domain_lists.insert(
+            "list-1".into(),
+            DomainListRulesConfig {
+                exact: vec!["exact-only.net".into()],
+                suffixes: vec!["youtube.com".into(), "googlevideo.com".into()],
+                exc_exact: vec!["music.youtube.com".into()],
+                exc_suffixes: vec!["studio.youtube.com".into()],
+            },
+        );
+        cfg.sni_routes = vec![SniRouteConfig {
+            id: "r1".into(),
+            name: "Video via List".into(),
+            enabled: true,
+            domain_list_id: Some("list-1".into()),
+            mode: RouteTargetMode::Socks5,
+            target: Some("127.0.0.1:9050".into()),
+            ..Default::default()
+        }];
+
+        let table = RouterTable::compile(cfg).unwrap();
+
+        assert!(matches!(
+            table.resolve(EdgeProtocol::Tls, Some("www.YouTube.com."), false),
+            RouteDecision::Upstream { target, .. } if target == "127.0.0.1:9050"
+        ));
+        assert!(matches!(
+            table.resolve(EdgeProtocol::Tls, Some("exact-only.net"), false),
+            RouteDecision::Upstream { .. }
+        ));
+        assert_eq!(
+            table.resolve(EdgeProtocol::Tls, Some("sub.exact-only.net"), false),
+            RouteDecision::Drop
+        );
+        assert_eq!(
+            table.resolve(EdgeProtocol::Tls, Some("music.youtube.com"), false),
+            RouteDecision::Drop
+        );
+        assert_eq!(
+            table.resolve(EdgeProtocol::Tls, Some("a.studio.youtube.com"), false),
+            RouteDecision::Drop
         );
     }
 }

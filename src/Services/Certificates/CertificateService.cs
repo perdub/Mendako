@@ -48,15 +48,16 @@ namespace Mendako.Services
 
         public X509Certificate2? SelectCertificate(ConnectionContext? connection, string? hostName)
         {
-            return SelectEntry(hostName)?.Certificate;
+            var localIp = (connection?.LocalEndPoint as IPEndPoint)?.Address;
+            return SelectEntry(hostName, localIp)?.Certificate;
         }
 
-        public SslStreamCertificateContext? SelectCertificateContext(string? hostName)
+        public SslStreamCertificateContext? SelectCertificateContext(string? hostName, IPAddress? localIp = null)
         {
-            return SelectEntry(hostName)?.SslContext;
+            return SelectEntry(hostName, localIp)?.SslContext;
         }
 
-        private LoadedCertEntry? SelectEntry(string? hostName)
+        private LoadedCertEntry? SelectEntry(string? hostName, IPAddress? localIp = null)
         {
             var snapshot = Volatile.Read(ref _snapshot);
             if (snapshot.Entries.Count == 0)
@@ -71,6 +72,21 @@ namespace Mendako.Services
                 if (matched is not null)
                 {
                     return matched;
+                }
+            }
+
+            if (localIp is not null)
+            {
+                var canonicalIp = localIp.IsIPv4MappedToIPv6 ? localIp.MapToIPv4() : localIp;
+                if (!IPAddress.IsLoopback(canonicalIp)
+                    && !canonicalIp.Equals(IPAddress.Any)
+                    && !canonicalIp.Equals(IPAddress.IPv6Any))
+                {
+                    var ipMatched = MatchByHost(snapshot, canonicalIp.ToString());
+                    if (ipMatched is not null)
+                    {
+                        return ipMatched;
+                    }
                 }
             }
 

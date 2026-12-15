@@ -27,6 +27,8 @@ namespace Mendako.Services
         private CancellationTokenSource? _backgroundCts;
         private Task? _backgroundTask;
 
+        public event Action? ListsChanged;
+
         [ActivatorUtilitiesConstructor]
         public DomainListStore(
             IServiceProvider serviceProvider,
@@ -89,6 +91,67 @@ namespace Mendako.Services
             lastRefreshedAtUtc = null;
             lastError = null;
             return false;
+        }
+
+        public bool TryExportCompiledRules(Guid id, out DomainListExportedRules? exported)
+        {
+            var snapshot = Volatile.Read(ref _catalog);
+            if (snapshot.ById.TryGetValue(id, out var entry))
+            {
+                exported = entry.ExportedRules;
+                return true;
+            }
+
+            exported = null;
+            return false;
+        }
+
+        internal static DomainListExportedRules BuildExportedRules(
+            Guid id,
+            string name,
+            IEnumerable<DomainPattern> patterns)
+        {
+            var exact = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var suffixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var excExact = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var excSuffixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var p in patterns)
+            {
+                var d = p.Domain?.Trim().Trim('.').ToLowerInvariant();
+                if (string.IsNullOrEmpty(d))
+                {
+                    continue;
+                }
+
+                if (p.IsException)
+                {
+                    if (p.MatchSubdomains)
+                    {
+                        excSuffixes.Add(d);
+                    }
+                    else
+                    {
+                        excExact.Add(d);
+                    }
+                }
+                else if (p.MatchSubdomains)
+                {
+                    suffixes.Add(d);
+                }
+                else
+                {
+                    exact.Add(d);
+                }
+            }
+
+            return new DomainListExportedRules(
+                id,
+                name,
+                [.. exact],
+                [.. suffixes],
+                [.. excExact],
+                [.. excSuffixes]);
         }
 
         public Task StartAsync(CancellationToken cancellationToken)
@@ -242,9 +305,11 @@ namespace Mendako.Services
                 {
                     var def = parsedEntries[entity.Id];
                     FlatDomainTrie trie;
+                    DomainListExportedRules exported;
                     if (!entity.Enabled)
                     {
                         trie = FlatDomainTrie.Empty;
+                        exported = new DomainListExportedRules(entity.Id, entity.Name, [], [], [], []);
                     }
                     else
                     {
@@ -252,6 +317,7 @@ namespace Mendako.Services
                         var visiting = new HashSet<Guid>();
                         CollectPatternsRecursive(entity.Id, parsedEntries, combined, visiting);
                         trie = FlatDomainTrie.Build(combined);
+                        exported = BuildExportedRules(entity.Id, entity.Name, combined);
                     }
 
                     if (entity.LastDomainCount != trie.DomainCount
@@ -268,6 +334,7 @@ namespace Mendako.Services
                         entity.Id,
                         entity.Name,
                         trie,
+                        exported,
                         trie.DomainCount,
                         def.LastRefreshedAtUtc,
                         def.LastError);
@@ -290,6 +357,7 @@ namespace Mendako.Services
                         orderedNames));
 
                 _logger.LogDebug("DomainListStore rebuilt {Count} virtual domain list(s).", entities.Count);
+                ListsChanged?.Invoke();
             }
             finally
             {
@@ -450,10 +518,19 @@ namespace Mendako.Services
             DateTime? LastRefreshedAtUtc,
             string? LastError);
 
+        public sealed record DomainListExportedRules(
+            Guid Id,
+            string Name,
+            IReadOnlyList<string> ExactDomains,
+            IReadOnlyList<string> SuffixDomains,
+            IReadOnlyList<string> ExceptionExactDomains,
+            IReadOnlyList<string> ExceptionSuffixDomains);
+
         private sealed record CompiledDomainList(
             Guid Id,
             string Name,
             FlatDomainTrie Trie,
+            DomainListExportedRules ExportedRules,
             int DomainCount,
             DateTime? LastRefreshedAtUtc,
             string? LastError);

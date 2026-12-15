@@ -128,8 +128,11 @@ namespace Mendako.Middleware
             if (family == 0x01 && addrBytes.Length >= 12)
             {
                 var srcIp = new IPAddress(addrBytes[..4]);
+                var dstIp = new IPAddress(addrBytes[4..8]);
                 var srcPort = BinaryPrimitives.ReadUInt16BigEndian(addrBytes[8..10]);
+                var dstPort = BinaryPrimitives.ReadUInt16BigEndian(addrBytes[10..12]);
                 context.RemoteEndPoint = new IPEndPoint(srcIp, srcPort);
+                context.LocalEndPoint = new IPEndPoint(dstIp, dstPort);
             }
             else if (family == 0x02 && addrBytes.Length >= 36)
             {
@@ -138,8 +141,15 @@ namespace Mendako.Middleware
                 {
                     srcIp = srcIp.MapToIPv4();
                 }
+                var dstIp = new IPAddress(addrBytes[16..32]);
+                if (dstIp.IsIPv4MappedToIPv6)
+                {
+                    dstIp = dstIp.MapToIPv4();
+                }
                 var srcPort = BinaryPrimitives.ReadUInt16BigEndian(addrBytes[32..34]);
+                var dstPort = BinaryPrimitives.ReadUInt16BigEndian(addrBytes[34..36]);
                 context.RemoteEndPoint = new IPEndPoint(srcIp, srcPort);
+                context.LocalEndPoint = new IPEndPoint(dstIp, dstPort);
             }
         }
     }

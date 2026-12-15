@@ -16,7 +16,7 @@ partial class AppContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261214205407_AddDomainListRawContent";
+    public override string LastMigrationId => "20261215114056_AddSniRouteDomainListAndNetworkInterfaces";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -193,6 +193,68 @@ partial class AppContextModelSnapshot : ModelSnapshot
                 b.ToTable("DomainLists");
             });
 
+        modelBuilder.Entity("Mendako.Models.HostNetworkInterface", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Description")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("DnsAddressesJson")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("GatewayAddressesJson")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("InterfaceId")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime>("LastSeenUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("MacAddress")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("NodeName")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("OperationalStatus")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Type")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("UnicastAddressesJson")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("NodeName", "InterfaceId")
+                    .IsUnique();
+
+                b.ToTable("NetworkInterfaces");
+            });
+
         modelBuilder.Entity("Mendako.Models.KeyValue", b =>
             {
                 b.Property<string>("Key")
@@ -358,6 +420,9 @@ partial class AppContextModelSnapshot : ModelSnapshot
                 b.Property<int>("ConnectTimeoutSecs")
                     .HasColumnType("INTEGER");
 
+                b.Property<Guid?>("DomainListId")
+                    .HasColumnType("TEXT");
+
                 b.Property<bool>("Enabled")
                     .HasColumnType("INTEGER");
 
@@ -403,6 +468,8 @@ partial class AppContextModelSnapshot : ModelSnapshot
                     .HasColumnType("TEXT");
 
                 b.HasKey("Id");
+
+                b.HasIndex("DomainListId");
 
                 b.HasIndex("Priority");
 

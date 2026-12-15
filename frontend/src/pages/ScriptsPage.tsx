@@ -13,6 +13,7 @@ import {
   History,
   Info,
   Lightbulb,
+  PanelLeft,
   Pencil,
   Play,
   Plus,
@@ -118,6 +119,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
   const [draftDirty, setDraftDirty] = useState(false);
 
   const [newScriptName, setNewScriptName] = useState('');
+  const [mobileExplorerOpen, setMobileExplorerOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [showCreateForm, setShowCreateForm] = useState(false);
 
@@ -650,7 +652,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
     <div className="flex min-h-0 flex-1 flex-col bg-[#1e1e1e]">
       <div className="flex min-h-0 flex-1">
         {/* Left Explorer: Saved Scripts + Loaded Types */}
-        <div className="hidden w-64 shrink-0 flex-col border-r border-[#2b2b2b] bg-[#181818] md:flex">
+        <div className={`${mobileExplorerOpen ? 'flex w-60' : 'hidden'} shrink-0 flex-col border-r border-[#2b2b2b] bg-[#181818] md:flex md:w-64`}>
           <div className="flex items-center justify-between border-b border-[#2b2b2b] px-3 py-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
               Explorer
@@ -767,7 +769,10 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
                   >
                     <button
                       type="button"
-                      onClick={() => void handleSelectSource(src.id)}
+                      onClick={() => {
+                        void handleSelectSource(src.id);
+                        setMobileExplorerOpen(false);
+                      }}
                       onDoubleClick={() => startRename(src.id, src.scriptName)}
                       className="flex min-w-0 flex-1 items-center gap-2 text-left"
                     >
@@ -844,6 +849,14 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
           {/* Editor Tab Bar & Toolbar */}
           <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#2b2b2b] bg-[#181818] pr-3">
             <div className="flex h-full min-w-0 items-center">
+              <button
+                type="button"
+                onClick={() => setMobileExplorerOpen((v) => !v)}
+                title="Toggle scripts explorer"
+                className="flex h-full items-center border-r border-[#2b2b2b] px-2.5 text-zinc-400 hover:text-white md:hidden"
+              >
+                <PanelLeft className="h-3.5 w-3.5" />
+              </button>
               <div className="flex h-full items-center border-r border-[#2b2b2b] border-t-2 border-t-[var(--accent)] bg-[#1e1e1e] px-3 text-xs text-white">
                 <FileCode2 className="mr-2 h-3.5 w-3.5 text-teal-400" />
                 <span

@@ -326,17 +326,15 @@ export function TunnelsPage({ serviceStatus }: TunnelsPageProps) {
             />
           </div>
           <div className="flex items-end gap-2">
-            <button
-              type="button"
-              onClick={() => setEnabled((v) => !v)}
-              className={`flex-1 rounded border px-2 py-1 text-xs ${
-                enabled
-                  ? 'border-emerald-600/60 bg-emerald-950/30 text-emerald-300'
-                  : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
-              }`}
-            >
-              {enabled ? 'Enabled' : 'Disabled'}
-            </button>
+            <label className="flex flex-1 cursor-pointer items-center gap-2 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1 text-xs text-zinc-200">
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(e) => setEnabled(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[var(--accent)]"
+              />
+              <span>Active</span>
+            </label>
             <button
               type="button"
               onClick={() => setTcpNoDelay((v) => !v)}

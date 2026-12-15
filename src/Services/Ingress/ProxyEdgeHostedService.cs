@@ -13,7 +13,8 @@ namespace Mendako.Services.Ingress
         IServiceProvider serviceProvider,
         IConfiguration configuration,
         IHostEnvironment environment,
-        ILogger<ProxyEdgeHostedService> logger) : IHostedService, IDisposable
+        ILogger<ProxyEdgeHostedService> logger,
+        DomainListStore? domainListStore = null) : IHostedService, IDisposable
     {
         private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
 
@@ -51,6 +52,11 @@ namespace Mendako.Services.Ingress
             _nativeAvailable = ProxyEdgeNative.TryProbeLibrary();
             _logPumpCts = new CancellationTokenSource();
             _logPumpTask = PumpRustLogsAsync(_logPumpCts.Token);
+
+            if (domainListStore is not null)
+            {
+                domainListStore.ListsChanged += OnDomainListsChanged;
+            }
 
             if (!_nativeAvailable)
             {
@@ -269,6 +275,11 @@ namespace Mendako.Services.Ingress
 
         public async Task StopAsync(CancellationToken cancellationToken)
         {
+            if (domainListStore is not null)
+            {
+                domainListStore.ListsChanged -= OnDomainListsChanged;
+            }
+
             await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
@@ -300,10 +311,35 @@ namespace Mendako.Services.Ingress
 
         public void Dispose()
         {
+            if (domainListStore is not null)
+            {
+                domainListStore.ListsChanged -= OnDomainListsChanged;
+            }
+
             StopEngineUnsafe();
             _logPumpCts?.Cancel();
             _logPumpCts?.Dispose();
             _lifecycleLock.Dispose();
+        }
+
+        private void OnDomainListsChanged()
+        {
+            if (!_nativeAvailable || Volatile.Read(ref _engineHandle) == 0)
+            {
+                return;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await ReloadConfigurationAsync().ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogDebug(ex, "Background reload of mendako_ingress after domain list update failed.");
+                }
+            });
         }
 
         private void StopEngineUnsafe()

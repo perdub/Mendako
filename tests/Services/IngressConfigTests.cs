@@ -75,6 +75,29 @@ namespace tests.Services
                     OutboundBind: null,
                     RequireAuth: false));
 
+                var listEntity = new Mendako.Models.DomainList
+                {
+                    Name = "ProxyList",
+                    Enabled = true,
+                    MatchSubdomains = true,
+                    DomainsJson = JsonSerializer.Serialize(new[] { "youtube.com" }),
+                    ExcludeDomainsJson = JsonSerializer.Serialize(new[] { "studio.youtube.com" }),
+                };
+                await db.DomainLists.AddAsync(listEntity);
+                await db.SaveChangesAsync();
+
+                await repo.CreateRouteAsync(new UpsertSniRouteRequest(
+                    Name: "Video List Route",
+                    Enabled: true,
+                    Priority: 15,
+                    Pattern: "",
+                    Protocols: ["tls", "quic"],
+                    Target: "127.0.0.1:9050",
+                    Mode: "socks5",
+                    ProxyProtocol: "none",
+                    OutboundBind: null,
+                    DomainListId: listEntity.Id));
+
                 await repo.CreateTunnelAsync(new UpsertNetworkTunnelRequest(
                     Name: "Brawl Stars",
                     Enabled: true,
@@ -101,6 +124,10 @@ namespace tests.Services
                 Assert.Equal("127.0.0.1:5443", root.GetProperty("listeners").GetProperty("kestrel_https").GetString());
                 Assert.Equal(".tranny.eu.cc", root.GetProperty("sni_routes")[0].GetProperty("pattern").GetString());
                 Assert.False(root.GetProperty("sni_routes")[0].GetProperty("require_auth").GetBoolean());
+                Assert.Equal(listEntity.Id.ToString(), root.GetProperty("sni_routes")[1].GetProperty("domain_list_id").GetString());
+                var exportedList = root.GetProperty("domain_lists").GetProperty(listEntity.Id.ToString());
+                Assert.Contains("youtube.com", exportedList.GetProperty("suffixes").EnumerateArray().Select(e => e.GetString()));
+                Assert.Contains("studio.youtube.com", exportedList.GetProperty("exc_suffixes").EnumerateArray().Select(e => e.GetString()));
                 Assert.Equal("0.0.0.0:23443", root.GetProperty("listeners").GetProperty("alt_tls_listen").GetString());
                 Assert.Equal("v2", root.GetProperty("listeners").GetProperty("kestrel_proxy_protocol").GetString());
                 Assert.Equal("198.51.100.0/24", root.GetProperty("auth").GetProperty("ipv4_subnet").GetString());

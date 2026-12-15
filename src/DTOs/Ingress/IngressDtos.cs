@@ -14,7 +14,9 @@ namespace Mendako.DTOs
         int ConnectTimeoutSecs,
         int IdleTimeoutSecs,
         DateTime UpdatedAtUtc,
-        bool RequireAuth = false);
+        bool RequireAuth = false,
+        Guid? DomainListId = null,
+        string? DomainListName = null);
 
     public sealed record UpsertSniRouteRequest(
         string Name,
@@ -28,7 +30,8 @@ namespace Mendako.DTOs
         string? OutboundBind,
         int ConnectTimeoutSecs = 5,
         int IdleTimeoutSecs = 3600,
-        bool RequireAuth = false);
+        bool RequireAuth = false,
+        Guid? DomainListId = null);
 
     public sealed record NetworkTunnelDto(
         Guid Id,

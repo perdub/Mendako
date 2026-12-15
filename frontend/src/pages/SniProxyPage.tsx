@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  type DomainListDto,
   type IngressSettingsDto,
   type IngressStatusDto,
   type ServiceStatus,
@@ -35,6 +36,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
   const [status, setStatus] = useState<IngressStatusDto | null>(null);
   const [settings, setSettings] = useState<IngressSettingsDto | null>(null);
   const [routes, setRoutes] = useState<SniRouteDto[]>([]);
+  const [domainLists, setDomainLists] = useState<DomainListDto[]>([]);
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -43,7 +45,9 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
   const [name, setName] = useState('');
   const [enabled, setEnabled] = useState(true);
   const [priority, setPriority] = useState(100);
+  const [matchType, setMatchType] = useState<'pattern' | 'list'>('pattern');
   const [pattern, setPattern] = useState('');
+  const [domainListId, setDomainListId] = useState('');
   const [protocols, setProtocols] = useState<string[]>(['http', 'tls', 'quic']);
   const [mode, setMode] = useState('direct');
   const [target, setTarget] = useState('');
@@ -57,6 +61,8 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
   const applyRoutePreset = (preset: 'nginx' | 'tor' | 'kestrel' | 'dynamic') => {
     setEditingId(null);
     setEnabled(true);
+    setMatchType('pattern');
+    setDomainListId('');
     setConnectTimeoutSecs(5);
     setIdleTimeoutSecs(3600);
     setOutboundBind('');
@@ -121,14 +127,16 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [st, cfg, list] = await Promise.all([
+      const [st, cfg, list, lists] = await Promise.all([
         api.getIngressStatus(),
         api.getIngressSettings(),
         api.getSniRoutes(),
+        api.getDomainLists(),
       ]);
       setStatus(st);
       setSettings(cfg);
       setRoutes(list);
+      setDomainLists(lists);
     } catch (err) {
       setFeedback({
         ok: false,
@@ -148,7 +156,9 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
     setName('');
     setEnabled(true);
     setPriority(100);
+    setMatchType('pattern');
     setPattern('');
+    setDomainListId('');
     setProtocols(['http', 'tls', 'quic']);
     setMode('direct');
     setTarget('');
@@ -164,7 +174,15 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
     setName(r.name);
     setEnabled(r.enabled);
     setPriority(r.priority);
-    setPattern(r.pattern);
+    if (r.domainListId) {
+      setMatchType('list');
+      setDomainListId(r.domainListId);
+      setPattern(r.pattern);
+    } else {
+      setMatchType('pattern');
+      setDomainListId('');
+      setPattern(r.pattern);
+    }
     setProtocols(r.protocols.length > 0 ? r.protocols : ['http', 'tls', 'quic']);
     setMode(r.mode);
     setTarget(r.target ?? '');
@@ -183,14 +201,19 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
 
   const handleSubmitRoute = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pattern.trim()) return;
+    const useList = matchType === 'list';
+    if (useList ? !domainListId.trim() : !pattern.trim()) return;
+    const selectedListName = useList
+      ? domainLists.find((l) => l.id === domainListId)?.name ?? 'Domain List'
+      : '';
     setFeedback(null);
     try {
       const payload = {
-        name: name.trim() || pattern.trim(),
+        name: name.trim() || (useList ? selectedListName : pattern.trim()),
         enabled,
         priority,
-        pattern: pattern.trim(),
+        pattern: useList ? '' : pattern.trim(),
+        domainListId: useList ? domainListId : null,
         protocols: protocols.length > 0 ? protocols : ['http', 'tls', 'quic'],
         target: target.trim() || null,
         mode,
@@ -257,22 +280,9 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
           <div className="flex items-center gap-3">
             <Shield className="h-4 w-4 text-[var(--accent)]" />
             <div>
-              <div className="text-xs font-semibold text-white">
-                Rust Edge Ingress (`mendako_ingress`)
-              </div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-3 font-mono text-[11px] text-zinc-400">
-                <span
-                  className={
-                    status?.nativeLibraryLoaded ? 'text-emerald-300' : 'text-amber-300'
-                  }
-                >
-                  Lib: {status?.nativeLibraryLoaded ? 'loaded' : 'not loaded'}
-                </span>
-                <span className={status?.engineRunning ? 'text-emerald-300' : 'text-zinc-400'}>
-                  Engine: {status?.engineRunning ? 'running' : 'stopped'}
-                </span>
-                <span>Kestrel HTTP: {status?.kestrelHttpEndpoint}</span>
-                <span>Kestrel HTTPS: {status?.kestrelHttpsEndpoint}</span>
+              <div className="text-xs font-semibold text-white">SNI Proxy &amp; Routing</div>
+              <div className="mt-0.5 text-[11px] text-zinc-400">
+                SNI / HTTP Host routing rules and fallback behavior on ports 80 / 443.
               </div>
             </div>
           </div>
@@ -364,17 +374,15 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
             <span className="text-xs font-semibold text-white">
               Listeners, Fallback Policy &amp; DoT Resolver
             </span>
-            <button
-              type="button"
-              onClick={() => setSettings({ ...settings, enabled: !settings.enabled })}
-              className={`rounded border px-2.5 py-1 text-xs font-medium ${
-                settings.enabled
-                  ? 'border-emerald-600/60 bg-emerald-950/30 text-emerald-300'
-                  : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
-              }`}
-            >
-              {settings.enabled ? 'Ingress Enabled' : 'Ingress Disabled'}
-            </button>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-200">
+              <input
+                type="checkbox"
+                checked={settings.enabled}
+                onChange={(e) => setSettings({ ...settings, enabled: e.target.checked })}
+                className="h-3.5 w-3.5 accent-[var(--accent)]"
+              />
+              <span>Active</span>
+            </label>
           </div>
 
           <div className="grid gap-3 sm:grid-cols-3">
@@ -822,14 +830,57 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
 
         <div className="grid gap-3 sm:grid-cols-12">
           <div className="sm:col-span-3">
-            <label className="block text-[11px] text-zinc-400">Pattern (Regex or .domain)</label>
-            <input
-              type="text"
-              value={pattern}
-              onChange={(e) => setPattern(e.target.value)}
-              placeholder=".tranny.eu.cc or \.onion$"
-              className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
-            />
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-[11px] text-zinc-400">
+                {matchType === 'list' ? 'Virtual Domain List' : 'Pattern (Regex or .domain)'}
+              </label>
+              <div className="inline-flex overflow-hidden rounded border border-[#3c3c3c] text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setMatchType('pattern')}
+                  className={`px-1.5 py-0.5 ${
+                    matchType === 'pattern'
+                      ? 'bg-[var(--accent)] font-medium text-[var(--accent-fg)]'
+                      : 'bg-[#1e1e1e] text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Pattern
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMatchType('list')}
+                  className={`px-1.5 py-0.5 ${
+                    matchType === 'list'
+                      ? 'bg-[var(--accent)] font-medium text-[var(--accent-fg)]'
+                      : 'bg-[#1e1e1e] text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Domain List
+                </button>
+              </div>
+            </div>
+            {matchType === 'list' ? (
+              <select
+                value={domainListId}
+                onChange={(e) => setDomainListId(e.target.value)}
+                className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white"
+              >
+                <option value="">Select virtual domain list...</option>
+                {domainLists.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name} ({l.compiledDomainCount.toLocaleString()})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="text"
+                value={pattern}
+                onChange={(e) => setPattern(e.target.value)}
+                placeholder=".tranny.eu.cc or \.onion$"
+                className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white"
+              />
+            )}
           </div>
           <div className="sm:col-span-2">
             <label className="block text-[11px] text-zinc-400">Name</label>
@@ -879,7 +930,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
           <div className="flex items-end sm:col-span-1">
             <button
               type="submit"
-              disabled={!pattern.trim()}
+              disabled={matchType === 'list' ? !domainListId.trim() : !pattern.trim()}
               className="inline-flex w-full items-center justify-center gap-1 rounded bg-white px-2.5 py-1.5 text-xs font-semibold text-black hover:bg-zinc-200 disabled:opacity-40"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -936,17 +987,15 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
             </select>
           </div>
           <div className="flex items-end justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setEnabled((v) => !v)}
-              className={`rounded border px-2.5 py-1 text-xs ${
-                enabled
-                  ? 'border-emerald-600/60 bg-emerald-950/30 text-emerald-300'
-                  : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-400'
-              }`}
-            >
-              {enabled ? 'Enabled' : 'Disabled'}
-            </button>
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1 text-xs text-zinc-200">
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(e) => setEnabled(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[var(--accent)]"
+              />
+              <span>Active</span>
+            </label>
             <button
               type="button"
               onClick={() => setRequireAuth((v) => !v)}
@@ -997,7 +1046,15 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                 <tr key={r.id} className={!r.enabled ? 'opacity-50' : 'hover:bg-[#1f1f1f]'}>
                   <td className="px-3 py-2 text-zinc-400">{r.priority}</td>
                   <td className="px-3 py-2 text-white">{r.name}</td>
-                  <td className="px-3 py-2 text-[var(--accent)]">{r.pattern}</td>
+                  <td className="px-3 py-2 text-[var(--accent)]">
+                    {r.domainListId ? (
+                      <span className="rounded border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-1.5 py-0.5 text-[11px] text-white">
+                        @{r.domainListName || r.domainListId}
+                      </span>
+                    ) : (
+                      r.pattern
+                    )}
+                  </td>
                   <td className="px-3 py-2 text-zinc-400">{r.protocols.join(', ')}</td>
                   <td className="px-3 py-2 text-zinc-300">
                     {r.mode}

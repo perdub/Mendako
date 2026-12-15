@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { api, type CertificatesOverview } from '../api/client';
+import { useEffect, useMemo, useState } from 'react';
+import { api, type CertificatesOverview, type DnsZoneDto, type ServiceStatus } from '../api/client';
 
 interface CertificatesPageProps {
   onCertificatesChanged: () => Promise<void>;
@@ -7,6 +7,8 @@ interface CertificatesPageProps {
 
 export function CertificatesPage({ onCertificatesChanged }: CertificatesPageProps) {
   const [certsOverview, setCertsOverview] = useState<CertificatesOverview | null>(null);
+  const [dnsZones, setDnsZones] = useState<DnsZoneDto[]>([]);
+  const [serviceStatus, setServiceStatus] = useState<ServiceStatus | null>(null);
   const [acmeEnabled, setAcmeEnabled] = useState(true);
   const [acmeEnvironment, setAcmeEnvironment] = useState('production');
   const [acmeChallenge, setAcmeChallenge] = useState('http-01');
@@ -43,7 +45,53 @@ export function CertificatesPage({ onCertificatesChanged }: CertificatesPageProp
       .catch(() => {
         // Ignore initial load errors
       });
+    void api
+      .getDnsZones()
+      .then(setDnsZones)
+      .catch(() => {
+        // Ignore initial load errors
+      });
+    void api
+      .getStatus()
+      .then(setServiceStatus)
+      .catch(() => {
+        // Ignore initial load errors
+      });
   }, []);
+
+  const identifierSuggestions = useMemo(() => {
+    const items: { value: string; label: string }[] = [];
+    const seen = new Set<string>();
+    const add = (value: string, label: string) => {
+      const clean = value.trim();
+      if (!clean || seen.has(clean.toLowerCase())) return;
+      seen.add(clean.toLowerCase());
+      items.push({ value: clean, label });
+    };
+
+    for (const ip of certsOverview?.detectedPublicIps ?? []) {
+      add(ip, `${ip} (public IP)`);
+    }
+
+    for (const iface of serviceStatus?.interfaces ?? []) {
+      for (const addr of iface.addresses) {
+        if (addr.scope === 'loopback' || addr.scope === 'link-local') continue;
+        add(addr.address, `${addr.address} (${iface.name})`);
+      }
+    }
+
+    for (const zone of dnsZones) {
+      add(zone.name, `${zone.name} (zone)`);
+      add(`*.${zone.name}`, `*.${zone.name} (wildcard)`);
+      for (const rec of zone.records) {
+        if (!rec.enabled || rec.name === '*' || rec.name.startsWith('*.')) continue;
+        const fqdn = rec.name === '@' ? zone.name : `${rec.name}.${zone.name}`;
+        add(fqdn, fqdn);
+      }
+    }
+
+    return items;
+  }, [certsOverview, dnsZones, serviceStatus]);
 
   const handleSelectAdminCert = async (certificateId: string) => {
     if (!certificateId) return;
@@ -348,6 +396,7 @@ export function CertificatesPage({ onCertificatesChanged }: CertificatesPageProp
               </label>
               <input
                 type="text"
+                list="acme-identifier-suggestions"
                 value={issueDomain}
                 onChange={(e) => setIssueDomain(e.target.value)}
                 placeholder={
@@ -355,6 +404,30 @@ export function CertificatesPage({ onCertificatesChanged }: CertificatesPageProp
                 }
                 className="mt-1.5 w-full rounded border border-[#363636] bg-[#1e1e1e] px-3 py-1.5 font-mono text-xs text-white placeholder-zinc-500 focus:border-[var(--accent)] focus:outline-none"
               />
+              <datalist id="acme-identifier-suggestions">
+                {identifierSuggestions.map((item) => (
+                  <option key={item.value} value={item.value} label={item.label} />
+                ))}
+              </datalist>
+              {identifierSuggestions.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {identifierSuggestions.slice(0, 12).map((item) => (
+                    <button
+                      key={item.value}
+                      type="button"
+                      onClick={() => setIssueDomain(item.value)}
+                      className={`rounded border px-2 py-0.5 font-mono text-[10px] transition ${
+                        issueDomain.trim().toLowerCase() === item.value.toLowerCase()
+                          ? 'border-[var(--accent)] bg-[var(--accent)]/20 text-white'
+                          : 'border-[#333333] bg-[#161616] text-zinc-400 hover:border-zinc-500 hover:text-zinc-200'
+                      }`}
+                      title={item.label}
+                    >
+                      {item.value}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div>
