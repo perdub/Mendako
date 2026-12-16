@@ -44,7 +44,7 @@ export function LogsPage() {
   );
   const [loading, setLoading] = useState(false);
 
-  const listEndRef = useRef<HTMLDivElement>(null);
+  const listContainerRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const filterRef = useRef({ minLevel, search });
 
@@ -61,7 +61,7 @@ export function LogsPage() {
         level: minLevel,
         search: search.trim() || undefined,
       });
-      setEntries(data.entries);
+      setEntries([...data.entries].reverse());
       setTotalCount(data.totalCount);
       setCapacity(data.capacity);
     } catch {
@@ -110,17 +110,12 @@ export function LogsPage() {
         try {
           const msg = JSON.parse(String(event.data)) as LogWsMessage;
           if (msg.type === 'snapshot') {
-            setEntries(msg.entries ?? []);
+            setEntries([...(msg.entries ?? [])].reverse());
             if (typeof msg.totalCount === 'number') setTotalCount(msg.totalCount);
             if (typeof msg.capacity === 'number') setCapacity(msg.capacity);
           } else if (msg.type === 'entry' && msg.entry) {
             const incoming = msg.entry;
-            setEntries((prev) => {
-              const next = [...prev, incoming];
-              return next.length > MAX_DISPLAY_ENTRIES
-                ? next.slice(next.length - MAX_DISPLAY_ENTRIES)
-                : next;
-            });
+            setEntries((prev) => [incoming, ...prev].slice(0, MAX_DISPLAY_ENTRIES));
             if (typeof msg.totalCount === 'number') setTotalCount(msg.totalCount);
           } else if (msg.type === 'cleared') {
             setEntries([]);
@@ -188,8 +183,8 @@ export function LogsPage() {
   }, [minLevel, search, live, fetchLogs]);
 
   useEffect(() => {
-    if (autoScroll && entries.length > 0) {
-      listEndRef.current?.scrollIntoView({ behavior: 'auto' });
+    if (autoScroll && entries.length > 0 && listContainerRef.current) {
+      listContainerRef.current.scrollTop = 0;
     }
   }, [entries.length, autoScroll]);
 
@@ -281,7 +276,7 @@ export function LogsPage() {
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3 font-mono text-xs">
+      <div ref={listContainerRef} className="min-h-0 flex-1 overflow-y-auto p-3 font-mono text-xs">
         {entries.length === 0 ? (
           <div className="p-4 text-zinc-500">No log entries matching current filters.</div>
         ) : (
@@ -312,7 +307,6 @@ export function LogsPage() {
                 )}
               </div>
             ))}
-            <div ref={listEndRef} />
           </div>
         )}
       </div>
