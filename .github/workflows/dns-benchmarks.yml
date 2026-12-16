@@ -246,7 +246,7 @@ jobs:
         run: |
           python3 -m pip install -r bench-work/scripts/requirements.txt
           if [ -f bench-results/summary.json ]; then
-            python3 bench-work/scripts/plot_results.py --results-dir bench-results
+            python3 bench-work/scripts/plot_results.py --results-dir bench-results --lang both
             if [ -f bench-results/REPORT.md ]; then
               cat bench-results/REPORT.md >> "$GITHUB_STEP_SUMMARY"
             fi
@@ -260,7 +260,10 @@ jobs:
         with:
           name: dns-benchmark-results-${{ inputs.preset }}-${{ github.run_id }}
           path: |
-            bench-results/*.png
+            bench-results/**/*.png
             bench-results/*.json
+            bench-results/**/*.md
+            bench-results/**/*.pdf
             bench-results/REPORT.md
-            bench-results/REPORT.pdf
+            bench-results/REPORT_ru.pdf
+            bench-results/REPORT_en.pdf
