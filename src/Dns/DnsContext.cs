@@ -21,6 +21,9 @@ namespace Mendako.Dns
         public DnsClientIdentity? Client { get; set; }
         public bool HasAuthorizedClient => Client is { Enabled: true };
 
+        public string? ResolutionSource { get; set; }
+        public string? AppliedRule { get; set; }
+
         public bool SkipCasingRestore { get; set; }
 
         public FilterVerdict Verdict { get; set; }

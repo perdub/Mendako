@@ -31,6 +31,39 @@ namespace Mendako.Endpoints
                     .ConfigureAwait(false);
             });
 
+            app.MapMethods("/api/dns-logs/ws", ["GET", "CONNECT"], async (HttpContext context) =>
+            {
+                if (!context.WebSockets.IsWebSocketRequest)
+                {
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    return;
+                }
+
+                var dnsLogStore = context.RequestServices.GetService<DnsQueryLogStore>();
+                if (dnsLogStore is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    return;
+                }
+
+                var initialStatus = context.Request.Query["status"].FirstOrDefault() ?? "all";
+                var initialProtocol = context.Request.Query["protocol"].FirstOrDefault() ?? "all";
+                var initialSearch = context.Request.Query["search"].FirstOrDefault() ?? string.Empty;
+                var initialLimit = int.TryParse(context.Request.Query["limit"].FirstOrDefault(), out var parsedLimit)
+                    ? Math.Clamp(parsedLimit, 1, DnsQueryLogStore.MaxEntries)
+                    : 500;
+
+                using var socket = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
+                await StreamDnsLogsAsync(
+                    socket,
+                    dnsLogStore,
+                    initialStatus,
+                    initialProtocol,
+                    initialSearch,
+                    initialLimit,
+                    context.RequestAborted).ConfigureAwait(false);
+            });
+
             return app;
         }
 
@@ -261,6 +294,182 @@ namespace Mendako.Endpoints
                 lock (_lock)
                 {
                     _minLevel = minLevel;
+                    _search = search;
+                    _limit = limit;
+                }
+            }
+        }
+
+        private static async Task StreamDnsLogsAsync(
+            WebSocket socket,
+            DnsQueryLogStore store,
+            string initialStatus,
+            string initialProtocol,
+            string initialSearch,
+            int initialLimit,
+            CancellationToken cancellationToken)
+        {
+            var filter = new DnsFilterState(initialStatus, initialProtocol, initialSearch, initialLimit);
+            var sendLock = new SemaphoreSlim(1, 1);
+            var (subId, reader) = store.Subscribe();
+
+            try
+            {
+                await SendDnsSnapshotAsync(socket, sendLock, store, filter, cancellationToken).ConfigureAwait(false);
+
+                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var writeTask = ForwardDnsEntriesAsync(socket, sendLock, reader, filter, linkedCts.Token);
+                var readTask = ReceiveDnsFilterUpdatesAsync(socket, sendLock, store, filter, linkedCts);
+
+                await Task.WhenAny(writeTask, readTask).ConfigureAwait(false);
+                await linkedCts.CancelAsync().ConfigureAwait(false);
+                await Task.WhenAll(IgnoreCancellationAsync(writeTask), IgnoreCancellationAsync(readTask)).ConfigureAwait(false);
+            }
+            finally
+            {
+                store.Unsubscribe(subId);
+                sendLock.Dispose();
+                if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                {
+                    try
+                    {
+                        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closed", CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                    catch (WebSocketException)
+                    {
+                        // Client disconnected abruptly without close handshake.
+                    }
+                }
+            }
+        }
+
+        private static async Task ForwardDnsEntriesAsync(
+            WebSocket socket,
+            SemaphoreSlim sendLock,
+            System.Threading.Channels.ChannelReader<DnsQueryLogStore.DnsQueryStreamEvent> reader,
+            DnsFilterState filter,
+            CancellationToken cancellationToken)
+        {
+            await foreach (var evt in reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (evt.Cleared)
+                {
+                    await SendJsonAsync(socket, sendLock, new { type = "cleared", totalCount = 0 }, cancellationToken)
+                        .ConfigureAwait(false);
+                    continue;
+                }
+
+                if (evt.Entry is null)
+                {
+                    continue;
+                }
+
+                var (status, protocol, search, _) = filter.Snapshot();
+                if (!DnsQueryLogStore.MatchesFilter(evt.Entry, status, protocol, search))
+                {
+                    continue;
+                }
+
+                await SendJsonAsync(
+                    socket,
+                    sendLock,
+                    new { type = "entry", totalCount = evt.TotalCount, entry = evt.Entry },
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        private static async Task ReceiveDnsFilterUpdatesAsync(
+            WebSocket socket,
+            SemaphoreSlim sendLock,
+            DnsQueryLogStore store,
+            DnsFilterState filter,
+            CancellationTokenSource linkedCts)
+        {
+            var buffer = new byte[16 * 1024];
+            while (socket.State == WebSocketState.Open && !linkedCts.IsCancellationRequested)
+            {
+                var payload = await ReceiveTextAsync(socket, buffer, linkedCts.Token).ConfigureAwait(false);
+                if (payload is null)
+                {
+                    break;
+                }
+
+                try
+                {
+                    using var doc = JsonDocument.Parse(payload);
+                    var root = doc.RootElement;
+                    var type = root.TryGetProperty("type", out var typeEl) ? typeEl.GetString() : null;
+                    if (!string.Equals(type, "filter", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    var statusRaw = root.TryGetProperty("status", out var statusEl) ? statusEl.GetString() : null;
+                    var protocolRaw = root.TryGetProperty("protocol", out var protoEl) ? protoEl.GetString() : null;
+                    var searchRaw = root.TryGetProperty("search", out var searchEl) ? searchEl.GetString() : null;
+                    var limit = root.TryGetProperty("limit", out var limEl) && limEl.TryGetInt32(out var l)
+                        ? Math.Clamp(l, 1, DnsQueryLogStore.MaxEntries)
+                        : filter.Snapshot().Limit;
+
+                    filter.Update(statusRaw ?? "all", protocolRaw ?? "all", searchRaw ?? string.Empty, limit);
+                    await SendDnsSnapshotAsync(socket, sendLock, store, filter, linkedCts.Token).ConfigureAwait(false);
+                }
+                catch (JsonException)
+                {
+                    // Ignore malformed client messages
+                }
+            }
+        }
+
+        private static Task SendDnsSnapshotAsync(
+            WebSocket socket,
+            SemaphoreSlim sendLock,
+            DnsQueryLogStore store,
+            DnsFilterState filter,
+            CancellationToken cancellationToken)
+        {
+            var (status, protocol, search, limit) = filter.Snapshot();
+            var snapshot = store.Query(limit, status, protocol, search);
+            return SendJsonAsync(
+                socket,
+                sendLock,
+                new
+                {
+                    type = "snapshot",
+                    capacity = snapshot.Capacity,
+                    totalCount = snapshot.TotalCount,
+                    totalQueries = snapshot.TotalQueries,
+                    blockedQueries = snapshot.BlockedQueries,
+                    cachedQueries = snapshot.CachedQueries,
+                    avgElapsedMs = snapshot.AvgElapsedMs,
+                    entries = snapshot.Entries,
+                },
+                cancellationToken);
+        }
+
+        private sealed class DnsFilterState(string status, string protocol, string search, int limit)
+        {
+            private readonly Lock _lock = new();
+            private string _status = status;
+            private string _protocol = protocol;
+            private string _search = search;
+            private int _limit = limit;
+
+            public (string Status, string Protocol, string Search, int Limit) Snapshot()
+            {
+                lock (_lock)
+                {
+                    return (_status, _protocol, _search, _limit);
+                }
+            }
+
+            public void Update(string status, string protocol, string search, int limit)
+            {
+                lock (_lock)
+                {
+                    _status = status;
+                    _protocol = protocol;
                     _search = search;
                     _limit = limit;
                 }

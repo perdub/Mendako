@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Search } from 'lucide-react';
 import { api, type ServerSetting } from '../api/client';
 import {
@@ -281,6 +282,7 @@ export function SettingsPage({
 
   // Logging state
   const [queryLogging, setQueryLogging] = useState(true);
+  const [consoleQueryLogging, setConsoleQueryLogging] = useState(false);
   const [loggingSaving, setLoggingSaving] = useState(false);
   const [loggingStatus, setLoggingStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -321,6 +323,7 @@ export function SettingsPage({
 
     setDohEnabled(readBool(map, 'doh_enabled', true));
     setQueryLogging(readBool(map, 'dns_query_logging', true));
+    setConsoleQueryLogging(readBool(map, 'dns_console_query_logging', false));
   }, [serverSettings]);
 
   const matchingSectionIds = useMemo(() => {
@@ -485,7 +488,10 @@ export function SettingsPage({
     setLoggingSaving(true);
     setLoggingStatus(null);
     try {
-      await api.setServerSetting('dns_query_logging', String(queryLogging));
+      await Promise.all([
+        api.setServerSetting('dns_query_logging', String(queryLogging)),
+        api.setServerSetting('dns_console_query_logging', String(consoleQueryLogging)),
+      ]);
       await api.reloadDns();
       setLoggingStatus({ ok: true, text: 'DNS logging configuration saved and applied.' });
       await onServerSettingsChanged();
@@ -1073,10 +1079,10 @@ export function SettingsPage({
             >
               <h2 className="text-base font-medium text-white">DNS logging</h2>
               <p className="mt-1 text-xs text-zinc-400">
-                Control whether incoming DNS queries are written to application logs.
+                Choose whether DNS queries go to the structured Query Log or also echo to console/system logs.
               </p>
 
-              <div className="mt-5 space-y-5">
+              <div className="mt-5 space-y-4">
                 <label className="flex cursor-pointer items-start gap-3">
                   <input
                     type="checkbox"
@@ -1085,9 +1091,24 @@ export function SettingsPage({
                     className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
                   />
                   <div>
-                    <div className="text-xs font-medium text-zinc-200">Log DNS queries</div>
+                    <div className="text-xs font-medium text-zinc-200">Record structured DNS Query Log</div>
                     <div className="mt-0.5 text-xs text-zinc-400">
-                      Record protocol, client endpoint, and queried domain in `/logs`.
+                      Capture domain, client, status, answers, and latency on the <code className="text-zinc-300">/querylog</code> page.
+                    </div>
+                  </div>
+                </label>
+
+                <label className="flex cursor-pointer items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={consoleQueryLogging}
+                    onChange={(e) => setConsoleQueryLogging(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
+                  />
+                  <div>
+                    <div className="text-xs font-medium text-zinc-200">Echo DNS queries to console &amp; /logs</div>
+                    <div className="mt-0.5 text-xs text-zinc-400">
+                      Keep disabled to avoid flooding stdout and application logs under normal DNS traffic.
                     </div>
                   </div>
                 </label>
@@ -1192,6 +1213,13 @@ export function SettingsPage({
               </p>
 
               <div className="mt-5 flex flex-wrap items-center gap-3">
+                <Link
+                  to="/singup"
+                  className="rounded border border-[#363636] px-4 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-[var(--accent)] hover:text-white"
+                >
+                  Open setup wizard (/singup)
+                </Link>
+
                 <button
                   type="button"
                   onClick={() => void handleRestartOnly()}

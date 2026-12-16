@@ -10,7 +10,7 @@ namespace Mendako.Scripts.Default.Dns
     /// Filters queried domains against a virtual <see cref="Models.DomainList"/> compiled into a zero-allocation <see cref="FlatDomainTrie"/>.
     /// Pure router: matching queries branch to <see cref="OnMatch"/>, non-matching queries continue via <see cref="Fallback"/>.
     /// </summary>
-    [ScriptNode(Name = "Domain List Match", Category = "Filtering", Description = "Matches queried domain against a virtual Domain List (external URLs, custom rules, exceptions, and nested lists) via FlatDomainTrie. Pure router: On Match or Fallback.")]
+    [ScriptNode(Name = "Route by Domain List", Category = "Routing", Description = "Routes queried domain against a virtual Domain List (external feeds, custom rules, exceptions, nested @list includes) via FlatDomainTrie to On Match or Fallback.")]
     public sealed class DnsDomainListFilter(DomainListStore? store = null) : DnsScript, IDomainMatcher
     {
         [Property(Hidden = true)]
@@ -33,6 +33,10 @@ namespace Mendako.Scripts.Default.Dns
         public override ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
         {
             var matched = IsMatch(dnsContext.Domain);
+            if (matched)
+            {
+                dnsContext.AppliedRule = ListName;
+            }
             var target = matched ? OnMatch : Fallback;
             return target is not null
                 ? target.Process(dnsContext, cancellationToken)

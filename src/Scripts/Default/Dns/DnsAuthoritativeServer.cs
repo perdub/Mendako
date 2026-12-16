@@ -28,6 +28,7 @@ namespace Mendako.Scripts.Default.Dns
         {
             if (store is not null && store.TryResolve(dnsContext, out var response) && response is not null)
             {
+                dnsContext.ResolutionSource = "Authoritative";
                 dnsContext.Response = response;
                 return ValueTask.CompletedTask;
             }

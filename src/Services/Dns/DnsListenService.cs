@@ -1,4 +1,5 @@
 ﻿using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Quic;
@@ -16,7 +17,8 @@ namespace Mendako.Services
         GraphManager<DnsScript> graphManager,
         ILogger<DnsListenService> logger,
         CertificateService? certificateService = null,
-        IConfiguration? configuration = null) : IHostedService
+        IConfiguration? configuration = null,
+        DnsQueryLogStore? queryLogStore = null) : IHostedService
     {
         private const int DefaultDoqPort = 853;
 
@@ -27,6 +29,7 @@ namespace Mendako.Services
         private volatile bool _dotEnabled = true;
         private volatile bool _doqEnabled = true;
         private volatile bool _queryLoggingEnabled = true;
+        private volatile bool _consoleQueryLoggingEnabled = false;
         private volatile bool _dohEnabled = true;
         private long _totalQueries;
         private long _blockedQueries;
@@ -36,6 +39,7 @@ namespace Mendako.Services
         public bool IsDoqEnabled => _doqEnabled;
         public bool IsDohEnabled => _dohEnabled;
         public bool IsQueryLoggingEnabled => _queryLoggingEnabled;
+        public bool IsConsoleQueryLoggingEnabled => _consoleQueryLoggingEnabled;
 
         public (long TotalQueries, long BlockedQueries) GetQueryCounters() =>
             (Volatile.Read(ref _totalQueries), Volatile.Read(ref _blockedQueries));
@@ -57,6 +61,7 @@ namespace Mendako.Services
                 _doqEnabled = config.DoqEnabled;
                 _dohEnabled = config.DohEnabled;
                 _queryLoggingEnabled = config.QueryLogging;
+                _consoleQueryLoggingEnabled = config.ConsoleQueryLogging;
 
                 StopCurrentServer();
 
@@ -261,6 +266,9 @@ namespace Mendako.Services
                     await settings.Read("doh_enabled").ConfigureAwait(false) ?? configuration?["Dns:DohEnabled"]);
                 var queryLogging = ParseBool(
                     await settings.Read("dns_query_logging").ConfigureAwait(false) ?? configuration?["Dns:QueryLogging"]);
+                var consoleQueryLogging = ParseBool(
+                    await settings.Read("dns_console_query_logging").ConfigureAwait(false) ?? configuration?["Dns:ConsoleQueryLogging"],
+                    fallback: false);
 
                 return new DnsListenerConfig(
                     plainEnabled,
@@ -271,7 +279,8 @@ namespace Mendako.Services
                     doqEnabled,
                     doqPort,
                     dohEnabled,
-                    queryLogging);
+                    queryLogging,
+                    consoleQueryLogging);
             }
         }
 
@@ -327,14 +336,19 @@ namespace Mendako.Services
             string? requestToken,
             CancellationToken cancellationToken)
         {
+            var startTimestamp = _queryLoggingEnabled && queryLogStore is not null
+                ? Stopwatch.GetTimestamp()
+                : 0;
+            DnsContext? dnsContext = null;
+
             try
             {
-                DnsContext dnsContext = new DnsContext(eventArgs)
+                dnsContext = new DnsContext(eventArgs)
                 {
                     RequestHost = requestHost,
                     RequestToken = requestToken,
                 };
-                if (_queryLoggingEnabled)
+                if (_consoleQueryLoggingEnabled)
                 {
                     var question = dnsContext.Request?.Questions.FirstOrDefault();
                     logger.LogInformation(
@@ -370,6 +384,116 @@ namespace Mendako.Services
             {
                 logger.LogError(ex, "Error processing DNS query from {Remote}.", eventArgs.RemoteEndpoint);
             }
+            finally
+            {
+                if (startTimestamp != 0 && queryLogStore is not null && dnsContext is not null)
+                {
+                    RecordQueryLog(queryLogStore, eventArgs, dnsContext, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
+                }
+            }
+        }
+
+        private static void RecordQueryLog(
+            DnsQueryLogStore store,
+            QueryReceivedEventArgs eventArgs,
+            DnsContext dnsContext,
+            double elapsedMs)
+        {
+            var question = dnsContext.Request?.Questions.FirstOrDefault();
+            var domain = question?.Name.ToString().TrimEnd('.') ?? string.Empty;
+            if (string.IsNullOrEmpty(domain))
+            {
+                domain = "<root>";
+            }
+
+            var queryType = question?.RecordType.ToString().ToUpperInvariant() ?? "NONE";
+            var protocol = eventArgs.TransportProtocol switch
+            {
+                TransportProtocol.Udp => "UDP",
+                TransportProtocol.Tcp => "TCP",
+                TransportProtocol.Tls => "DoT",
+                TransportProtocol.Quic => "DoQ",
+                TransportProtocol.Https => "DoH",
+                _ => eventArgs.TransportProtocol.ToString(),
+            };
+
+            var response = dnsContext.Response;
+            var responseCode = response is null
+                ? "DROP"
+                : response.IsTruncated
+                    ? "TC=1"
+                    : response.ReturnCode.ToString();
+
+            var status = dnsContext.Verdict.IsBlocked
+                ? "Blocked"
+                : !string.IsNullOrWhiteSpace(dnsContext.ResolutionSource)
+                    ? dnsContext.ResolutionSource
+                    : response is null
+                        ? "Dropped"
+                        : response.ReturnCode == ReturnCode.ServerFailure
+                            ? "Error"
+                            : response.ReturnCode == ReturnCode.Refused
+                                ? "Refused"
+                                : response.ReturnCode == ReturnCode.NxDomain && dnsContext.AppliedRule is not null
+                                    ? "Blocked"
+                                    : response.AnswerRecords.Count == 0
+                                        ? "Empty"
+                                        : "Processed";
+
+            var remoteIp = eventArgs.RemoteEndpoint?.Address;
+            if (remoteIp is not null && remoteIp.IsIPv4MappedToIPv6)
+            {
+                remoteIp = remoteIp.MapToIPv4();
+            }
+
+            var answers = ExtractAnswers(response);
+
+            store.Add(
+                protocol: protocol,
+                clientIp: remoteIp?.ToString() ?? "unknown",
+                clientName: dnsContext.Client?.Name,
+                requestHost: dnsContext.RequestHost,
+                domain: domain,
+                queryType: queryType,
+                responseCode: responseCode,
+                status: status,
+                rule: dnsContext.AppliedRule,
+                elapsedMs: elapsedMs,
+                answers: answers);
+        }
+
+        private static IReadOnlyList<string> ExtractAnswers(DnsMessage? response)
+        {
+            if (response is null || response.AnswerRecords.Count == 0)
+            {
+                return [];
+            }
+
+            var count = Math.Min(8, response.AnswerRecords.Count);
+            var list = new List<string>(count);
+            for (var i = 0; i < count; i++)
+            {
+                var record = response.AnswerRecords[i];
+                var formatted = record switch
+                {
+                    ARSoft.Tools.Net.Dns.ARecord a => $"A {a.Address}",
+                    ARSoft.Tools.Net.Dns.AaaaRecord aaaa => $"AAAA {aaaa.Address}",
+                    ARSoft.Tools.Net.Dns.CNameRecord cname => $"CNAME {cname.CanonicalName.ToString().TrimEnd('.')}",
+                    ARSoft.Tools.Net.Dns.TxtRecord txt => $"TXT {txt.TextData}",
+                    ARSoft.Tools.Net.Dns.MxRecord mx => $"MX {mx.Preference} {mx.ExchangeDomainName.ToString().TrimEnd('.')}",
+                    ARSoft.Tools.Net.Dns.NsRecord ns => $"NS {ns.NameServer.ToString().TrimEnd('.')}",
+                    ARSoft.Tools.Net.Dns.PtrRecord ptr => $"PTR {ptr.PointerDomainName.ToString().TrimEnd('.')}",
+                    _ => $"{record.RecordType} (ttl {record.TimeToLive}s)",
+                };
+                list.Add(formatted);
+            }
+
+            if (response.AnswerRecords.Count > count)
+            {
+                list.Add($"+{response.AnswerRecords.Count - count} more");
+            }
+
+            return list;
         }
 
         public Task<DnsMessageBase?> ProcessMessage(
@@ -414,6 +538,7 @@ namespace Mendako.Services
             bool DoqEnabled,
             int DoqPort,
             bool DohEnabled,
-            bool QueryLogging);
+            bool QueryLogging,
+            bool ConsoleQueryLogging);
     }
 }

@@ -49,19 +49,23 @@ namespace Mendako.Scripts.Default.Dns
             switch (Mode)
             {
                 case ResponseGenerationMode.NxDomain:
+                    dnsContext.ResolutionSource ??= "Blocked";
                     dnsContext.Response = dnsContext.CreateResponse(ReturnCode.NxDomain);
                     break;
 
                 case ResponseGenerationMode.Refused:
+                    dnsContext.ResolutionSource ??= "Refused";
                     dnsContext.Response = dnsContext.CreateResponse(ReturnCode.Refused);
                     break;
 
                 case ResponseGenerationMode.EmptyNoError:
+                    dnsContext.ResolutionSource ??= "Static";
                     dnsContext.Response = dnsContext.CreateResponse(ReturnCode.NoError);
                     break;
 
                 case ResponseGenerationMode.NullIp:
                 {
+                    dnsContext.ResolutionSource ??= "Blocked";
                     var response = dnsContext.CreateResponse(ReturnCode.NoError);
                     var ttl = Math.Max(0, DefaultTtl);
                     if (qType == RecordType.A)
@@ -72,6 +76,7 @@ namespace Mendako.Scripts.Default.Dns
                     {
                         response.AnswerRecords.Add(new AaaaRecord(qName, ttl, IPAddress.IPv6None));
                     }
+                    dnsContext.ResolutionSource ??= "Static";
                     dnsContext.Response = response;
                     break;
                 }
@@ -117,6 +122,7 @@ namespace Mendako.Scripts.Default.Dns
                         }
                     }
 
+                    dnsContext.ResolutionSource ??= "Static";
                     dnsContext.Response = response;
                     break;
                 }

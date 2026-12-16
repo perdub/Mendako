@@ -28,6 +28,7 @@ import {
   ClipboardCopy,
   ClipboardPaste,
   Copy,
+  Folder,
   History,
   Plus,
   RotateCcw,
@@ -160,11 +161,12 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 const CATEGORY_ORDER = [
-  'Filtering',
   'Routing',
-  'Responses',
-  'Resolvers',
+  'Filtering',
+  'Clients',
   'Security',
+  'Resolvers',
+  'Responses',
   'Core',
   'Custom',
 ];
@@ -239,6 +241,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
 
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [submenuOpen, setSubmenuOpen] = useState(false);
+  const [activeCategory, setActiveCategory] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
   const connectStartRef = useRef<OnConnectStartParams | null>(null);
@@ -1350,6 +1353,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       });
       setSearch('');
       setSubmenuOpen(false);
+      setActiveCategory(null);
       setMenu({
         kind: 'pane',
         clientX: event.clientX,
@@ -1726,15 +1730,16 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       (item) => item.fullName !== 'Mendako.Scripts.Default.Dns.DnsEnter',
     );
     if (!q) return available;
+    const tokens = q.split(/\s+/).filter(Boolean);
     return available.filter((s) => {
-      const haystacks = [
-        s.displayName ?? '',
-        s.category ?? '',
-        s.description ?? '',
-        s.shortName,
-        s.fullName,
-      ];
-      return haystacks.some((h) => h.toLowerCase().includes(q));
+      const propText = (s.properties ?? [])
+        .map((p) => `${p.label} ${p.key} ${p.description ?? ''} ${(p.options ?? []).join(' ')}`)
+        .join(' ');
+      const linkText = (s.links ?? [])
+        .map((l) => `${l.label} ${l.key}`)
+        .join(' ');
+      const haystack = `${s.displayName ?? ''} ${s.category ?? ''} ${s.description ?? ''} ${s.shortName} ${s.fullName} ${propText} ${linkText}`.toLowerCase();
+      return tokens.every((tok) => haystack.includes(tok));
     });
   }, [catalog, search]);
 
@@ -1993,7 +1998,10 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
 
         {menu?.kind === 'pane' && (
           <div
-            style={{ left: menu.clientX, top: menu.clientY }}
+            style={{
+              left: Math.min(menu.clientX, Math.max(12, window.innerWidth - 360)),
+              top: Math.min(menu.clientY, Math.max(12, window.innerHeight - 380)),
+            }}
             className="fixed z-50 flex items-start"
           >
             {!menu.directAddSubmenu && (
@@ -2045,54 +2053,51 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
               </div>
             )}
 
-            {(menu.directAddSubmenu || submenuOpen) && (
-              <div
-                className={`${
-                  menu.directAddSubmenu ? '' : 'ml-1'
-                } w-80 overflow-hidden rounded border border-[#3c3c3c] bg-[#181818] shadow-2xl`}
-              >
-                <div className="border-b border-[#2b2b2b] px-3 py-2 text-xs font-medium text-white">
-                  {menu.pendingConnection ? 'Connect to New Node' : 'Add Node'}
-                </div>
+            {(menu.directAddSubmenu || submenuOpen) && (() => {
+              const hasSearch = search.trim().length > 0;
+              const selectedGroup =
+                groupedCatalog.find((g) => g.category === activeCategory) ?? null;
 
-                <div className="border-b border-[#2b2b2b] p-2">
-                  <div className="flex items-center gap-2 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5">
-                    <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                    <input
-                      ref={searchInputRef}
-                      type="text"
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      placeholder="Search by name, category, or description..."
-                      className="w-full bg-transparent text-xs text-white placeholder-zinc-500 focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="max-h-80 overflow-y-auto py-1">
-                  {groupedCatalog.length === 0 ? (
-                    <div className="px-3 py-3 text-xs text-zinc-500">
-                      No matching nodes
+              return (
+                <div className={`${menu.directAddSubmenu ? '' : 'ml-1'} flex items-start gap-1`}>
+                  <div className="w-72 overflow-hidden rounded border border-[#3c3c3c] bg-[#181818] shadow-2xl">
+                    <div className="border-b border-[#2b2b2b] px-3 py-2 text-xs font-medium text-white">
+                      {menu.pendingConnection ? 'Connect to New Node' : 'Add Node'}
                     </div>
-                  ) : (
-                    groupedCatalog.map((group) => (
-                      <div key={group.category} className="mb-1 last:mb-0">
-                        <div className="bg-[#141414] px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                          {group.category}
+
+                    <div className="border-b border-[#2b2b2b] p-2">
+                      <div className="flex items-center gap-2 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5">
+                        <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                        <input
+                          ref={searchInputRef}
+                          type="text"
+                          value={search}
+                          onChange={(e) => setSearch(e.target.value)}
+                          placeholder="Search name, description, property..."
+                          className="w-full bg-transparent text-xs text-white placeholder-zinc-500 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="max-h-80 overflow-y-auto py-1">
+                      {groupedCatalog.length === 0 ? (
+                        <div className="px-3 py-3 text-xs text-zinc-500">
+                          No matching nodes
                         </div>
-                        {group.items.map((descriptor) => (
+                      ) : hasSearch ? (
+                        filteredCatalog.map((descriptor) => (
                           <button
                             key={descriptor.fullName}
                             type="button"
                             onClick={() => handleAddScriptNode(descriptor)}
-                            className="block w-full px-3 py-2 text-left transition hover:bg-[#2a2d2e]"
+                            className="block w-full border-b border-[#222] px-3 py-2 text-left transition last:border-b-0 hover:bg-[#2a2d2e]"
                           >
-                            <div className="flex items-baseline justify-between gap-2">
+                            <div className="flex items-center justify-between gap-2">
                               <span className="truncate text-xs font-medium text-white">
                                 {descriptor.displayName?.trim() || descriptor.shortName}
                               </span>
-                              <span className="shrink-0 font-mono text-[10px] text-zinc-500">
-                                {descriptor.shortName}
+                              <span className="shrink-0 rounded bg-[#252525] px-1.5 py-0.5 text-[10px] text-zinc-400">
+                                {descriptor.category || 'Custom'}
                               </span>
                             </div>
                             {descriptor.description && (
@@ -2101,13 +2106,73 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
                               </div>
                             )}
                           </button>
-                        ))}
+                        ))
+                      ) : (
+                        groupedCatalog.map((group) => {
+                          const isSelected = activeCategory === group.category;
+                          return (
+                            <button
+                              key={group.category}
+                              type="button"
+                              onMouseEnter={() => setActiveCategory(group.category)}
+                              onClick={() =>
+                                setActiveCategory((prev) =>
+                                  prev === group.category ? null : group.category,
+                                )
+                              }
+                              className={`flex w-full items-center justify-between px-3 py-2 text-left text-xs transition ${
+                                isSelected
+                                  ? 'bg-[#2a2d2e] text-white'
+                                  : 'text-zinc-200 hover:bg-[#2a2d2e] hover:text-white'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2">
+                                <Folder className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                <span className="font-medium">{group.category}</span>
+                              </span>
+                              <span className="flex items-center gap-1.5 text-[10px] text-zinc-400">
+                                <span>{group.items.length}</span>
+                                <ChevronRight className="h-3.5 w-3.5" />
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+
+                  {!hasSearch && selectedGroup && (
+                    <div className="max-h-96 w-80 overflow-y-auto rounded border border-[#3c3c3c] bg-[#181818] py-1 shadow-2xl">
+                      <div className="border-b border-[#2b2b2b] px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                        {selectedGroup.category}
                       </div>
-                    ))
+                      {selectedGroup.items.map((descriptor) => (
+                        <button
+                          key={descriptor.fullName}
+                          type="button"
+                          onClick={() => handleAddScriptNode(descriptor)}
+                          className="block w-full border-b border-[#222] px-3 py-2 text-left transition last:border-b-0 hover:bg-[#2a2d2e]"
+                        >
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="truncate text-xs font-medium text-white">
+                              {descriptor.displayName?.trim() || descriptor.shortName}
+                            </span>
+                            <span className="shrink-0 font-mono text-[10px] text-zinc-500">
+                              {descriptor.shortName}
+                            </span>
+                          </div>
+                          {descriptor.description && (
+                            <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-zinc-400">
+                              {descriptor.description}
+                            </div>
+                          )}
+                        </button>
+                      ))}
+                    </div>
                   )}
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         )}
 

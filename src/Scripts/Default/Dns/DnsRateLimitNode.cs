@@ -104,6 +104,7 @@ namespace Mendako.Scripts.Default.Dns
 
         private void ApplyExceededAction(DnsContext dnsContext)
         {
+            dnsContext.ResolutionSource = "RateLimited";
             switch (Action)
             {
                 case RateLimitAction.Refuse:

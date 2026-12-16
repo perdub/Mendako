@@ -68,6 +68,7 @@ namespace Mendako.Scripts.Default.Dns
                 return;
             }
 
+            dnsContext.ResolutionSource ??= "Upstream";
             dnsContext.Response = response;
 
             if (Next is not null)

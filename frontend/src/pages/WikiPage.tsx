@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeftRight,
   Boxes,
@@ -46,26 +47,26 @@ type ChapterId =
   | 'certificates'
   | 'scripts';
 
-const CHAPTERS: { id: ChapterId; title: string; subtitle: string; icon: typeof Workflow }[] = [
-  { id: 'overview', title: '1. Overview & Pipeline', subtitle: 'How DNS Pipeline drives queries', icon: Workflow },
-  { id: 'nodes', title: `2. DNS Nodes (${NODE_CATALOG.length})`, subtitle: 'Properties and outgoing ports', icon: Boxes },
-  { id: 'zones', title: '3. Authoritative Zones', subtitle: 'Zones, delegation, hello world', icon: Globe },
-  { id: 'lists', title: '4. Domain Lists', subtitle: 'Virtual lists, @list, Split & Merge', icon: ListFilter },
-  { id: 'clients', title: '5. Clients & Access', subtitle: 'DoH tokens, DoT/DoQ aliases, ACLs', icon: Users },
-  { id: 'sni', title: '6. SNI Proxy & HTTPS RR', subtitle: 'mendako_ingress, Type 65, IPv4/v6 auth', icon: Shield },
-  { id: 'tunnels', title: '7. L4 TCP/UDP Tunnels', subtitle: 'Port forwarding & NIC binding', icon: ArrowLeftRight },
-  { id: 'certificates', title: '8. Certificates & ACME', subtitle: 'HTTP-01, DNS-01, SAN & wildcards', icon: ShieldCheck },
-  { id: 'scripts', title: '9. Custom C# Scripts', subtitle: 'Roslyn IDE, Hello World, HTTP', icon: Code2 },
+const CHAPTERS: { id: ChapterId; num: string; title: string; subtitle: string; icon: typeof Workflow }[] = [
+  { id: 'overview', num: '1', title: '1. Overview & Pipeline', subtitle: 'How DNS Pipeline drives queries', icon: Workflow },
+  { id: 'nodes', num: '2', title: `2. DNS Nodes (${NODE_CATALOG.length})`, subtitle: 'Properties and outgoing ports', icon: Boxes },
+  { id: 'zones', num: '3', title: '3. Authoritative Zones', subtitle: 'Zones, delegation, hello world', icon: Globe },
+  { id: 'lists', num: '4', title: '4. Domain Lists', subtitle: 'Virtual lists, @list, Split & Merge', icon: ListFilter },
+  { id: 'clients', num: '5', title: '5. Clients & Access', subtitle: 'DoH tokens, DoT/DoQ aliases, ACLs', icon: Users },
+  { id: 'sni', num: '6', title: '6. SNI Proxy & HTTPS RR', subtitle: 'mendako_ingress, Type 65, IPv4/v6 auth', icon: Shield },
+  { id: 'tunnels', num: '7', title: '7. L4 TCP/UDP Tunnels', subtitle: 'Port forwarding & NIC binding', icon: ArrowLeftRight },
+  { id: 'certificates', num: '8', title: '8. Certificates & ACME', subtitle: 'HTTP-01, DNS-01, SAN & wildcards', icon: ShieldCheck },
+  { id: 'scripts', num: '9', title: '9. Custom C# Scripts', subtitle: 'Roslyn IDE, Hello World, HTTP', icon: Code2 },
 ];
 
 const NODE_CATEGORY_ORDER: NodeDocEntry['category'][] = [
   'Core',
   'Clients',
   'Security',
-  'Filtering',
   'Routing',
-  'Responses',
+  'Filtering',
   'Resolvers',
+  'Responses',
 ];
 
 function CodeBlock({ title, language, code }: { title: string; language: string; code: string }) {
@@ -121,7 +122,19 @@ interface WikiPageProps {
 }
 
 export function WikiPage({ serviceStatus, settings }: WikiPageProps) {
-  const [activeChapter, setActiveChapter] = useState<ChapterId>('overview');
+  const { chapter } = useParams<{ chapter?: string }>();
+  const navigate = useNavigate();
+
+  const activeChapter: ChapterId = useMemo(() => {
+    const raw = (chapter ?? '1').trim().toLowerCase();
+    const matched = CHAPTERS.find((c) => c.num === raw || c.id === raw);
+    return matched?.id ?? 'overview';
+  }, [chapter]);
+
+  const goToChapter = (ch: (typeof CHAPTERS)[number]) => {
+    navigate(`/wiki/${ch.num}`);
+  };
+
   const [nodeSearch, setNodeSearch] = useState('');
   const [activeNodeName, setActiveNodeName] = useState<string>(NODE_CATALOG[0]?.fullName ?? '');
 
@@ -226,14 +239,25 @@ export function WikiPage({ serviceStatus, settings }: WikiPageProps) {
     const q = nodeSearch.trim().toLowerCase();
     return NODE_CATALOG.filter((n) => {
       if (!q) return true;
-      return (
-        n.displayName.toLowerCase().includes(q) ||
-        n.fullName.toLowerCase().includes(q) ||
-        n.category.toLowerCase().includes(q) ||
-        n.summary.toLowerCase().includes(q)
-      );
+      const propText = n.properties
+        .map((p) => `${p.name} ${p.defaultVal ?? ''} ${p.details}`)
+        .join(' ');
+      const haystack = `${n.displayName} ${n.fullName} ${n.category} ${n.summary} ${n.tip} ${propText}`.toLowerCase();
+      return q.split(/\s+/).every((token) => haystack.includes(token));
     });
   }, [nodeSearch]);
+
+  const groupedNodes = useMemo(() => {
+    return NODE_CATEGORY_ORDER.map((category) => ({
+      category,
+      items: filteredNodes.filter((n) => n.category === category),
+    })).filter((g) => g.items.length > 0);
+  }, [filteredNodes]);
+
+  const orderedNodes = useMemo(
+    () => groupedNodes.flatMap((g) => g.items),
+    [groupedNodes],
+  );
 
   const scrollToNode = (fullName: string) => {
     setActiveNodeName(fullName);
@@ -245,8 +269,8 @@ export function WikiPage({ serviceStatus, settings }: WikiPageProps) {
     const container = mainScrollRef.current;
     if (!container) return;
     const topThreshold = container.getBoundingClientRect().top + 110;
-    let current = filteredNodes[0]?.fullName ?? '';
-    for (const node of filteredNodes) {
+    let current = orderedNodes[0]?.fullName ?? '';
+    for (const node of orderedNodes) {
       const el = nodeRefs.current[node.fullName];
       if (!el) continue;
       if (el.getBoundingClientRect().top <= topThreshold) {
@@ -260,8 +284,8 @@ export function WikiPage({ serviceStatus, settings }: WikiPageProps) {
 
   useEffect(() => {
     mainScrollRef.current?.scrollTo({ top: 0 });
-    if (activeChapter === 'nodes' && filteredNodes[0]) {
-      setActiveNodeName(filteredNodes[0].fullName);
+    if (activeChapter === 'nodes' && orderedNodes[0]) {
+      setActiveNodeName(orderedNodes[0].fullName);
     }
   }, [activeChapter]);
 
@@ -277,7 +301,7 @@ export function WikiPage({ serviceStatus, settings }: WikiPageProps) {
               <button
                 key={ch.id}
                 type="button"
-                onClick={() => setActiveChapter(ch.id)}
+                onClick={() => goToChapter(ch)}
                 className={`flex w-full items-start gap-2.5 rounded border px-2.5 py-2 text-left transition ${
                   active
                     ? 'border-[var(--accent)] bg-[#23272b] text-white'
@@ -385,7 +409,7 @@ export function WikiPage({ serviceStatus, settings }: WikiPageProps) {
                   <button
                     key={ch.id}
                     type="button"
-                    onClick={() => setActiveChapter(ch.id)}
+                    onClick={() => goToChapter(ch)}
                     className={`rounded border px-2.5 py-1 text-xs font-medium ${
                       activeChapter === ch.id
                         ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
@@ -423,7 +447,7 @@ export function WikiPage({ serviceStatus, settings }: WikiPageProps) {
                           <code className="text-zinc-200">/dns-query</code>.
                         </div>
                         <div>
-                          Router nodes (<code className="text-zinc-200">Domain List Match</code>,{' '}
+                          Router nodes (<code className="text-zinc-200">Route by Domain List</code>,{' '}
                           <code className="text-zinc-200">Check Client</code>,{' '}
                           <code className="text-zinc-200">Route by Regex</code>) only branch between ports. They do not block or write answers by themselves.
                         </div>
@@ -496,66 +520,73 @@ curl -sS -H 'accept: application/dns-json' "https://${effectiveEnv.domain}/dns-q
                     />
                   </div>
 
-                  <div className="space-y-3">
-                    {filteredNodes.map((n) => (
-                      <article
-                        key={n.fullName}
-                        ref={(el) => {
-                          nodeRefs.current[n.fullName] = el;
-                        }}
-                        className="scroll-mt-4 rounded border border-[#2b2b2b] bg-[#181818] p-4"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <h3 className="text-sm font-semibold text-white">{n.displayName}</h3>
-                            <span className="rounded border border-[#333] bg-[#222] px-2 py-0.5 text-[10px] text-zinc-300">
-                              {n.category}
-                            </span>
-                          </div>
-                          <code className="font-mono text-[11px] text-zinc-500">{n.fullName}</code>
+                  <div className="space-y-6">
+                    {groupedNodes.map((group) => (
+                      <div key={group.category} className="space-y-3">
+                        <div className="border-b border-[#262626] pb-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                          {group.category}
                         </div>
+                        {group.items.map((n) => (
+                          <article
+                            key={n.fullName}
+                            ref={(el) => {
+                              nodeRefs.current[n.fullName] = el;
+                            }}
+                            className="scroll-mt-4 rounded border border-[#2b2b2b] bg-[#181818] p-4"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <h3 className="text-sm font-semibold text-white">{n.displayName}</h3>
+                                <span className="rounded border border-[#333] bg-[#222] px-2 py-0.5 text-[10px] text-zinc-300">
+                                  {n.category}
+                                </span>
+                              </div>
+                              <code className="font-mono text-[11px] text-zinc-500">{n.fullName}</code>
+                            </div>
 
-                        <p className="mt-1.5 text-xs text-zinc-300">{n.summary}</p>
+                            <p className="mt-1.5 text-xs text-zinc-300">{n.summary}</p>
 
-                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-                          <span className="text-zinc-500">Outgoing ports:</span>
-                          {n.outputs.map((o) => (
-                            <span key={o} className="rounded bg-[#252525] px-2 py-0.5 font-mono text-emerald-300">
-                              {o}
-                            </span>
-                          ))}
-                        </div>
+                            <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span className="text-zinc-500">Outgoing ports:</span>
+                              {n.outputs.map((o) => (
+                                <span key={o} className="rounded bg-[#252525] px-2 py-0.5 font-mono text-emerald-300">
+                                  {o}
+                                </span>
+                              ))}
+                            </div>
 
-                        {n.properties.length > 0 && (
-                          <div className="mt-3 overflow-x-auto rounded border border-[#262626] bg-[#141414]">
-                            <table className="w-full text-left text-[11px]">
-                              <thead className="border-b border-[#262626] bg-[#1b1b1b] text-zinc-400">
-                                <tr>
-                                  <th className="px-2.5 py-1.5 font-medium">Property</th>
-                                  <th className="px-2.5 py-1.5 font-medium">Default</th>
-                                  <th className="px-2.5 py-1.5 font-medium">Behavior</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-[#222]">
-                                {n.properties.map((p) => (
-                                  <tr key={p.name}>
-                                    <td className="px-2.5 py-1.5 font-medium text-zinc-200">{p.name}</td>
-                                    <td className="px-2.5 py-1.5 font-mono text-amber-300">{p.defaultVal ?? '-'}</td>
-                                    <td className="px-2.5 py-1.5 text-zinc-400">{p.details}</td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
+                            {n.properties.length > 0 && (
+                              <div className="mt-3 overflow-x-auto rounded border border-[#262626] bg-[#141414]">
+                                <table className="w-full text-left text-[11px]">
+                                  <thead className="border-b border-[#262626] bg-[#1b1b1b] text-zinc-400">
+                                    <tr>
+                                      <th className="px-2.5 py-1.5 font-medium">Property</th>
+                                      <th className="px-2.5 py-1.5 font-medium">Default</th>
+                                      <th className="px-2.5 py-1.5 font-medium">Behavior</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-[#222]">
+                                    {n.properties.map((p) => (
+                                      <tr key={p.name}>
+                                        <td className="px-2.5 py-1.5 font-medium text-zinc-200">{p.name}</td>
+                                        <td className="px-2.5 py-1.5 font-mono text-amber-300">{p.defaultVal ?? '-'}</td>
+                                        <td className="px-2.5 py-1.5 text-zinc-400">{p.details}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
 
-                        <p className="mt-2.5 text-[11px] text-zinc-400">
-                          <span className="font-medium text-zinc-300">Note:</span> {n.tip}
-                        </p>
-                      </article>
+                            <p className="mt-2.5 text-[11px] text-zinc-400">
+                              <span className="font-medium text-zinc-300">Note:</span> {n.tip}
+                            </p>
+                          </article>
+                        ))}
+                      </div>
                     ))}
 
-                    {filteredNodes.length === 0 && (
+                    {orderedNodes.length === 0 && (
                       <div className="py-12 text-center text-xs text-zinc-500">
                         No nodes match &ldquo;{nodeSearch}&rdquo;.
                       </div>
@@ -656,7 +687,7 @@ dig @1.1.1.1 ${effectiveEnv.domain} TXT`}
                       <div className="rounded border border-[#2b2b2b] bg-[#141414] p-3">
                         <div className="font-medium text-white">Why everything routes through lists</div>
                         <p className="mt-1 text-[11px] text-zinc-400">
-                          One list can be reused across <code className="text-zinc-200">Domain List Match</code>, <code className="text-zinc-200">Split &amp; Merge</code>, and <code className="text-zinc-200">SNI Proxy</code> routes at once. External URL refreshes swap the compiled trie atomically without touching the pipeline graph, and duplicate domains across included <code className="text-zinc-200">@list:</code> targets are deduplicated automatically.
+                          One list can be reused across <code className="text-zinc-200">Route by Domain List</code>, <code className="text-zinc-200">Split &amp; Merge</code>, and <code className="text-zinc-200">SNI Proxy</code> routes at once. External URL refreshes swap the compiled trie atomically without touching the pipeline graph, and duplicate domains across included <code className="text-zinc-200">@list:</code> targets are deduplicated automatically.
                         </p>
                       </div>
                     </div>
@@ -682,7 +713,7 @@ tracking.${effectiveEnv.domain}
 
                   <ReadOnlyGraphPreview
                     title="Filtering + Split & Merge Pattern"
-                    subtitle="Domain List Match routes blocked names to NXDOMAIN; Split & Merge evaluates Allow and Block branches"
+                    subtitle="Route by Domain List routes blocked names to NXDOMAIN; Split & Merge evaluates Allow and Block branches"
                     nodes={buildFilteringPipeline(effectiveEnv)}
                     settings={settings}
                     heightClass="h-[430px]"
@@ -1078,35 +1109,30 @@ public sealed class HttpThreatCheckScript(ILogger<HttpThreatCheckScript> logger)
               </div>
 
               <div className="mt-5 space-y-4 overflow-y-auto">
-                {NODE_CATEGORY_ORDER.map((category) => {
-                  const items = filteredNodes.filter((n) => n.category === category);
-                  if (items.length === 0) return null;
-
-                  return (
-                    <div key={category}>
-                      <div className="px-2 text-[11px] font-medium text-zinc-500">{category}</div>
-                      <div className="mt-1 space-y-0.5">
-                        {items.map((node) => {
-                          const active = activeNodeName === node.fullName;
-                          return (
-                            <button
-                              key={node.fullName}
-                              type="button"
-                              onClick={() => scrollToNode(node.fullName)}
-                              className={`block w-full truncate border-l-2 px-2.5 py-1.5 text-left text-xs transition ${
-                                active
-                                  ? 'border-[var(--accent)] text-white'
-                                  : 'border-transparent text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
-                              }`}
-                            >
-                              {node.displayName}
-                            </button>
-                          );
-                        })}
-                      </div>
+                {groupedNodes.map((group) => (
+                  <div key={group.category}>
+                    <div className="px-2 text-[11px] font-medium text-zinc-500">{group.category}</div>
+                    <div className="mt-1 space-y-0.5">
+                      {group.items.map((node) => {
+                        const active = activeNodeName === node.fullName;
+                        return (
+                          <button
+                            key={node.fullName}
+                            type="button"
+                            onClick={() => scrollToNode(node.fullName)}
+                            className={`block w-full truncate border-l-2 px-2.5 py-1.5 text-left text-xs transition ${
+                              active
+                                ? 'border-[var(--accent)] text-white'
+                                : 'border-transparent text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                            }`}
+                          >
+                            {node.displayName}
+                          </button>
+                        );
+                      })}
                     </div>
-                  );
-                })}
+                  </div>
+                ))}
               </div>
             </aside>
           )}

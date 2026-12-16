@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
+  Activity,
   ArrowLeftRight,
   BookOpen,
   ChevronDown,
@@ -155,6 +156,15 @@ export function Sidebar({
                 >
                   <Users className="h-4 w-4 shrink-0" />
                   {sidebarOpen && <span>Clients</span>}
+                </NavLink>
+
+                <NavLink
+                  to="/querylog"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
+                >
+                  <Activity className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>Query Log</span>}
                 </NavLink>
               </div>
             )}

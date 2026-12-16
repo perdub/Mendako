@@ -19,6 +19,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 var inMemoryLogStore = new InMemoryLogStore();
 builder.Services.AddSingleton(inMemoryLogStore);
+builder.Services.AddSingleton<DnsQueryLogStore>();
 builder.Logging.AddProvider(new InMemoryLoggerProvider(inMemoryLogStore));
 
 builder.Configuration.AddEnvironmentVariables();

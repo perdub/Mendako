@@ -14,7 +14,9 @@ import { Sidebar } from './components/Sidebar';
 import { AuthPage } from './pages/AuthPage';
 import { CertificatesPage } from './pages/CertificatesPage';
 import { DatabasePage } from './pages/DatabasePage';
+import { DnsQueryLogsPage } from './pages/DnsQueryLogsPage';
 import { LogsPage } from './pages/LogsPage';
+import { SingupPage } from './pages/SingupPage';
 
 const DnsPipelinePage = lazy(() =>
   import('./pages/DnsPipelinePage').then((m) => ({ default: m.DnsPipelinePage })),
@@ -43,6 +45,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/dnszones': 'DNS Zones',
   '/domainlists': 'Domain Lists',
   '/clients': 'Clients',
+  '/querylog': 'DNS Query Log',
   '/sniproxy': 'SNI Proxy',
   '/tunnels': 'Tunnels',
   '/scripts': 'Scripts',
@@ -50,6 +53,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/logs': 'Logs',
   '/settings': 'Settings',
   '/wiki': 'Wiki & Guides',
+  '/singup': 'Setup Wizard',
   '/database': 'Database',
 };
 
@@ -232,7 +236,14 @@ export default function App() {
     await waitForRestartAndReload('Database deleted. Waiting for application restart...');
   }, [waitForRestartAndReload]);
 
-  const pageTitle = ROUTE_TITLES[location.pathname] ?? 'Mendako';
+  const pageTitle = location.pathname.startsWith('/wiki')
+    ? 'Wiki & Guides'
+    : (ROUTE_TITLES[location.pathname] ?? 'Mendako');
+
+  const isSingupPath =
+    location.pathname === '/singup' ||
+    location.pathname === '/signup' ||
+    location.pathname === '/setup';
 
   if (!authChecked) {
     return (
@@ -242,7 +253,28 @@ export default function App() {
     );
   }
 
-  if (!authStatus.configured || !authStatus.authenticated) {
+  if (!authStatus.configured && !isSingupPath) {
+    return <Navigate to="/singup" replace />;
+  }
+
+  if (isSingupPath) {
+    return (
+      <SingupPage
+        authStatus={authStatus}
+        serviceStatus={status}
+        serverSettings={serverSettings}
+        onAuthenticated={(next) => {
+          setAuthStatus(next);
+          if (next.configured && next.authenticated) {
+            void fetchAll();
+          }
+        }}
+        onRefreshAll={fetchAll}
+      />
+    );
+  }
+
+  if (!authStatus.authenticated) {
     return (
       <AuthPage
         configured={authStatus.configured}
@@ -329,6 +361,7 @@ export default function App() {
             path="/clients"
             element={<ClientsPage onClientsChanged={fetchAll} />}
           />
+          <Route path="/querylog" element={<DnsQueryLogsPage />} />
           <Route path="/sniproxy" element={<SniProxyPage serviceStatus={status} />} />
           <Route path="/tunnels" element={<TunnelsPage serviceStatus={status} />} />
           <Route
@@ -349,7 +382,10 @@ export default function App() {
               />
             }
           />
-          <Route path="/wiki" element={<WikiPage serviceStatus={status} settings={settings} />} />
+          <Route path="/wiki" element={<Navigate to="/wiki/1" replace />} />
+          <Route path="/wiki/:chapter" element={<WikiPage serviceStatus={status} settings={settings} />} />
+          <Route path="/signup" element={<Navigate to="/singup" replace />} />
+          <Route path="/setup" element={<Navigate to="/singup" replace />} />
           {isDebug && (
             <Route
               path="/database"

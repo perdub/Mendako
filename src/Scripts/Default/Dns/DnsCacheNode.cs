@@ -111,6 +111,7 @@ namespace Mendako.Scripts.Default.Dns
                     {
                         TrackHit(in l1Key, l1.Payload);
                         dnsContext.Response = MaterializeResponse(dnsContext, question.Name, l1.Payload, now);
+                        dnsContext.ResolutionSource = "Cached";
                         dnsContext.SkipCasingRestore = true;
                         return ValueTask.CompletedTask;
                     }
@@ -137,21 +138,26 @@ namespace Mendako.Scripts.Default.Dns
             var cacheKey = BuildCacheKey(normalizedDomain, question.RecordType, question.RecordClass, request.IsDnsSecOk);
             var entryOptions = Volatile.Read(ref _cachedEntryOptions) ?? BuildEntryOptions();
 
+            var wasCacheMiss = false;
             try
             {
                 var cached = await cache.GetOrSetAsync<CachedDnsPayload>(
                     cacheKey,
-                    (ctx, ct) => FetchDownstreamAsync(
-                        ctx,
-                        l1Key,
-                        cacheKey,
-                        normalizedDomain,
-                        question.RecordType,
-                        question.RecordClass,
-                        request.IsDnsSecOk,
-                        dnsContext.TransportProtocol,
-                        dnsContext.RemoteEndpoint,
-                        ct),
+                    (ctx, ct) =>
+                    {
+                        wasCacheMiss = true;
+                        return FetchDownstreamAsync(
+                            ctx,
+                            l1Key,
+                            cacheKey,
+                            normalizedDomain,
+                            question.RecordType,
+                            question.RecordClass,
+                            request.IsDnsSecOk,
+                            dnsContext.TransportProtocol,
+                            dnsContext.RemoteEndpoint,
+                            ct);
+                    },
                     entryOptions,
                     cancellationToken).ConfigureAwait(false);
 
@@ -159,6 +165,7 @@ namespace Mendako.Scripts.Default.Dns
                 StoreL1IfFresh(in l1Key, cached);
 
                 dnsContext.Response = MaterializeResponse(dnsContext, question.Name, cached, DateTime.UtcNow);
+                dnsContext.ResolutionSource = wasCacheMiss ? "Upstream" : "Cached";
                 dnsContext.SkipCasingRestore = true;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

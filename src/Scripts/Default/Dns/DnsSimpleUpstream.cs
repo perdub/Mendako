@@ -30,11 +30,9 @@ namespace Mendako.Scripts.Default.Dns
                 await Init().ConfigureAwait(false);
             }
 
-            var questions = dnsContext.Request.Questions.Select(a => a.Name).ToList();
-            logger.LogInformation("Request questions: {Questions}", questions);
-
             var resp = await upstream!.SendMessageAsync(dnsContext.Request, cancellationToken).ConfigureAwait(false);
             dnsContext.Response = resp;
+            dnsContext.ResolutionSource ??= "Upstream";
 
             if (Next is not null)
             {

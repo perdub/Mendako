@@ -114,17 +114,20 @@ namespace tests.Services
                 Assert.False(dnsService.IsDoqEnabled);
                 Assert.False(dnsService.IsDohEnabled);
                 Assert.False(dnsService.IsQueryLoggingEnabled);
+                Assert.False(dnsService.IsConsoleQueryLoggingEnabled);
 
                 await using (var scope = provider.CreateAsyncScope())
                 {
                     var settings = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
                     await settings.Write("doh_enabled", "true");
                     await settings.Write("dns_query_logging", "true");
+                    await settings.Write("dns_console_query_logging", "true");
                 }
 
                 await dnsService.ReloadConfigurationAsync();
                 Assert.True(dnsService.IsDohEnabled);
                 Assert.True(dnsService.IsQueryLoggingEnabled);
+                Assert.True(dnsService.IsConsoleQueryLoggingEnabled);
             }
             finally
             {

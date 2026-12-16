@@ -481,6 +481,33 @@ export interface LogsResponse {
   entries: LogEntry[];
 }
 
+export interface DnsQueryLogEntry {
+  id: number;
+  timestampUtc: string;
+  protocol: string;
+  clientIp: string;
+  clientName?: string | null;
+  requestHost?: string | null;
+  domain: string;
+  queryType: string;
+  responseCode: string;
+  status: string;
+  rule?: string | null;
+  elapsedMs: number;
+  answers: string[];
+}
+
+export interface DnsQueryLogsResponse {
+  capacity: number;
+  totalCount: number;
+  latestId: number;
+  totalQueries: number;
+  blockedQueries: number;
+  cachedQueries: number;
+  avgElapsedMs: number;
+  entries: DnsQueryLogEntry[];
+}
+
 export interface AcmeSettings {
   enabled: boolean;
   environment: 'production' | 'staging' | string;
@@ -938,4 +965,29 @@ export const api = {
       body: JSON.stringify({ baseDomains }),
     }),
   getMetrics: () => requestJson<MetricsOverviewDto>('/api/metrics'),
+  getDnsLogs: async (params: {
+    limit?: number;
+    status?: string;
+    protocol?: string;
+    search?: string;
+    afterId?: number;
+  } = {}): Promise<DnsQueryLogsResponse> => {
+    const query = new URLSearchParams();
+    if (params.limit !== undefined) query.set('limit', String(params.limit));
+    if (params.status && params.status !== 'all') query.set('status', params.status);
+    if (params.protocol && params.protocol !== 'all') query.set('protocol', params.protocol);
+    if (params.search) query.set('search', params.search);
+    if (params.afterId !== undefined) query.set('afterId', String(params.afterId));
+    const qs = query.toString();
+    return requestJson<DnsQueryLogsResponse>(`/api/dns-logs${qs ? `?${qs}` : ''}`);
+  },
+  clearDnsLogs: async (): Promise<void> => {
+    const response = await fetch('/api/dns-logs/clear', { method: 'POST' });
+    if (response.status === 401) {
+      window.dispatchEvent(new Event('mendako:unauthorized'));
+    }
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on POST /api/dns-logs/clear`);
+    }
+  },
 };

@@ -165,6 +165,7 @@ namespace Mendako.Scripts.Default.Dns
 
             if (answered)
             {
+                dnsContext.ResolutionSource = "SNI Proxy";
                 dnsContext.Response = response;
                 if (ContinueToNext && Next is not null)
                 {

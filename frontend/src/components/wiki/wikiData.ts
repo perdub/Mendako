@@ -88,9 +88,9 @@ export const NODE_CATALOG: NodeDocEntry[] = [
   },
   {
     fullName: 'Mendako.Scripts.Default.Dns.DnsDomainListFilter',
-    displayName: 'Domain List Match',
-    category: 'Filtering',
-    summary: 'Evaluates queried domain against a virtual Domain List (URLs, custom domains, exceptions, nested @list references) via lock-free FlatDomainTrie.',
+    displayName: 'Route by Domain List',
+    category: 'Routing',
+    summary: 'Routes queried domain against a virtual Domain List (URLs, custom domains, exceptions, nested @list references) via lock-free FlatDomainTrie.',
     outputs: ['On Match', 'Fallback'],
     properties: [
       { name: 'Domain List', defaultVal: '(dropdown)', details: 'Select any virtual Domain List defined on the Domain Lists page.' },
@@ -130,6 +130,17 @@ export const NODE_CATALOG: NodeDocEntry[] = [
       { name: 'Regex to match', defaultVal: '.*', details: 'Case-insensitive regex pattern matched against NormalizedDomain.' },
     ],
     tip: 'Useful for Split-DNS, e.g. (^|\\.)corp\\.internal$ -> internal resolver IP.',
+  },
+  {
+    fullName: 'Mendako.Scripts.Default.Dns.DnsRecordTypeRoute',
+    displayName: 'Route by Record Type',
+    category: 'Routing',
+    summary: 'Routes DNS queries by question RecordType (A, AAAA, TXT, HTTPS, etc.) to Next or Fallback.',
+    outputs: ['Next', 'Fallback'],
+    properties: [
+      { name: 'Record Types', defaultVal: '["A","Aaaa"]', details: 'Question record types routed to Next.' },
+    ],
+    tip: 'Use to route HTTPS (Type 65) or A/AAAA queries to a separate branch while passing MX/TXT straight through.',
   },
   {
     fullName: 'Mendako.Scripts.Default.Dns.DnsAuthoritativeServer',
@@ -299,7 +310,7 @@ export function buildFilteringPipeline(env: WikiEnvContext): PipelineNode[] {
     makeNode('enter', 'Mendako.Scripts.Default.Dns.DnsEnter', 'DNS Entry', 20, 140, '#3b82f6', [
       { key: 'Next', label: 'Next', targetId: 'filter' },
     ], [], true),
-    makeNode('filter', 'Mendako.Scripts.Default.Dns.DnsDomainListFilter', 'Domain List Match', 250, 140, '#ef4444', [
+    makeNode('filter', 'Mendako.Scripts.Default.Dns.DnsDomainListFilter', 'Route by Domain List', 250, 140, '#ef4444', [
       { key: 'OnMatch', label: 'On Match', targetId: 'block' },
       { key: 'Fallback', label: 'Fallback', targetId: 'split' },
     ], [prop('ListName', 'Domain List', env.listName)], false, `Matches ${env.listName}`),
