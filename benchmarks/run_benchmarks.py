@@ -598,7 +598,7 @@ def run_one_pass_for_server(
 
         # Profile A1: Cold path (disjoint unique domains across 8 workers)
         cold_budget = int(prof["cold_budget"])
-        print(f"  -> Profile A1: Cold UDP ({cold_budget} unique queries across 8 shards)")
+        print(f"  -> Profile A1: Cold UDP ({cold_budget} unique queries across 8 shards)", flush=True)
         result["cold"] = run_cold_sharded(
             dnspyre_bin=dnspyre_bin,
             mock_upstream_bin=mock_upstream_bin,
@@ -613,7 +613,7 @@ def run_one_pass_for_server(
         # Profile A2: Hot path warmup + saturated UDP QPS + sub-ms latency probe
         hot_dur = str(prof["hot_dur"])
         run_dnspyre(dnspyre_bin, load_cpus, udp_args, hot_file, concurrency=16, duration="4s")
-        print(f"  -> Profile A2: Hot UDP ({hot_dur} + sub-ms probe)")
+        print(f"  -> Profile A2: Hot UDP ({hot_dur} + sub-ms probe)", flush=True)
         hot_res = run_dnspyre(
             dnspyre_bin,
             load_cpus,
@@ -643,8 +643,8 @@ def run_one_pass_for_server(
         # Profile B: RPS Ramp-up (saturation curve)
         ramp_steps: list[int] = list(prof["ramp_steps"])
         ramp_dur = str(prof["ramp_dur"])
-        for target_rps in ramp_steps:
-            print(f"  -> Profile B: Ramp-up target={target_rps} RPS ({ramp_dur})")
+        for r_idx, target_rps in enumerate(ramp_steps, start=1):
+            print(f"  -> Profile B [{r_idx}/{len(ramp_steps)}]: Ramp-up target={target_rps} RPS ({ramp_dur})", flush=True)
             step_res = run_dnspyre(
                 dnspyre_bin,
                 load_cpus,
@@ -666,11 +666,11 @@ def run_one_pass_for_server(
 
         # Profile C: Transport comparison
         tr_dur = str(prof["tr_dur"])
-        for proto in transports:
+        for t_idx, proto in enumerate(transports, start=1):
             t_args = transport_target_args(ep, proto)
             if t_args is None:
                 continue
-            print(f"  -> Profile C: Transport {proto.upper()} ({tr_dur})")
+            print(f"  -> Profile C [{t_idx}/{len(transports)}]: Transport {proto.upper()} ({tr_dur})", flush=True)
             try:
                 result["transports"][proto] = run_dnspyre(
                     dnspyre_bin,
@@ -808,19 +808,54 @@ def main() -> None:
 
     passes_by_server: dict[str, list[dict[str, Any]]] = {s: [] for s in servers}
     pass_orders: list[list[str]] = []
+    total_runs = max(1, args.repeats * len(servers))
+    completed_runs = 0
+    active_run_secs = 0.0
+    suite_started_ts = time.perf_counter()
+
+    def fmt_dur(secs: float) -> str:
+        s = max(0, int(secs))
+        m, s = divmod(s, 60)
+        h, m = divmod(m, 60)
+        if h > 0:
+            return f"{h}h{m:02d}m{s:02d}s"
+        return f"{m}m{s:02d}s" if m > 0 else f"{s}s"
 
     try:
         wait_for_http("http://127.0.0.1:20080/health", timeout_s=20)
+        print(
+            f"\n[suite] starting {total_runs} benchmark runs ({args.repeats} passes x {len(servers)} servers, preset={preset})",
+            flush=True,
+        )
         for rep in range(args.repeats):
             if rep > 0 and args.cooldown_secs > 0:
-                print(f"\n[cooldown] waiting {args.cooldown_secs}s before repeat #{rep + 1}...")
+                print(
+                    f"\n[cooldown] waiting {args.cooldown_secs}s before pass {rep + 1}/{args.repeats} "
+                    f"(completed={completed_runs}/{total_runs}, remaining={total_runs - completed_runs})...",
+                    flush=True,
+                )
                 time.sleep(args.cooldown_secs)
             order = list(servers)
             if args.shuffle_servers:
                 rng.shuffle(order)
             pass_orders.append(order)
-            print(f"\n[pass #{rep + 1}] execution order: {' -> '.join(order)}")
-            for server_name in order:
+            print(f"\n[pass {rep + 1}/{args.repeats}] execution order: {' -> '.join(order)}", flush=True)
+            for srv_idx, server_name in enumerate(order, start=1):
+                elapsed = time.perf_counter() - suite_started_ts
+                remaining_after = total_runs - completed_runs - 1
+                if completed_runs > 0:
+                    avg_run = active_run_secs / completed_runs
+                    rem_cd = max(0, args.repeats - rep - 1) * max(0, args.cooldown_secs)
+                    eta_txt = f" | ETA ~{fmt_dur(avg_run * (remaining_after + 1) + rem_cd)}"
+                else:
+                    eta_txt = ""
+                print(
+                    f"\n[progress {completed_runs + 1}/{total_runs} ({completed_runs / total_runs * 100:.1f}%)] "
+                    f"starting {server_name} (pass {rep + 1}/{args.repeats}, server {srv_idx}/{len(order)}, "
+                    f"left after this={remaining_after}) | elapsed={fmt_dur(elapsed)}{eta_txt}",
+                    flush=True,
+                )
+                run_t0 = time.perf_counter()
                 try:
                     pass_res = run_one_pass_for_server(
                         server_name=server_name,
@@ -838,7 +873,22 @@ def main() -> None:
                     )
                     passes_by_server[server_name].append(pass_res)
                 except Exception as exc:
-                    print(f"[error] {server_name} pass #{rep + 1} failed: {exc}")
+                    print(f"[error] {server_name} pass #{rep + 1} failed: {exc}", flush=True)
+                finally:
+                    run_dur = time.perf_counter() - run_t0
+                    active_run_secs += run_dur
+                    completed_runs += 1
+                    elapsed_now = time.perf_counter() - suite_started_ts
+                    left_now = total_runs - completed_runs
+                    avg_run = active_run_secs / completed_runs
+                    rem_cd = max(0, args.repeats - rep - 1) * max(0, args.cooldown_secs)
+                    eta_left = fmt_dur(avg_run * left_now + rem_cd) if left_now > 0 else "0s"
+                    print(
+                        f"[done {completed_runs}/{total_runs} ({completed_runs / total_runs * 100:.1f}%)] "
+                        f"{server_name} finished in {fmt_dur(run_dur)} | remaining={left_now} runs | "
+                        f"elapsed={fmt_dur(elapsed_now)} | ETA ~{eta_left}",
+                        flush=True,
+                    )
 
         summary = {
             "meta": {
