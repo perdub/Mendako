@@ -49,13 +49,17 @@ TEXTS: dict[str, dict[str, Any]] = {
         "c1_valid": "Успешные ответы (Valid %)",
         "c1_xlabel2": "Доля (%)",
         "c1_title2": "Эффективность кэша и доля валидных ответов",
-        # 02
-        "c2_title1": "Кривые насыщения: Задержка (p99 сплошная / p50 пунктир) vs RPS",
-        "c2_xlabel1": "Достигнутая пропускная способность (RPS)",
-        "c2_ylabel1": "Задержка, мс (лог. шкала)",
-        "c2_title2": "Стабильность хвоста задержек (индекс джиттера p99 / p50)",
-        "c2_xlabel2": "Целевая нагрузка (RPS)",
-        "c2_ylabel2": "Коэффициент p99 / p50 (лог. шкала)",
+        # 02 & 02b (Ramp-up time-series)
+        "c2_title1": "Динамика обработки запросов при наращивании нагрузки (Время → RPS)",
+        "c2_xlabel": "Время от старта наращивания нагрузки (сек)",
+        "c2_ylabel1": "Обработано запросов в секунду (RPS)",
+        "c2_target": "Заданная нагрузка (Target RPS)",
+        "c2b_title_rss": "Потребление памяти (RSS) при наращивании нагрузки",
+        "c2b_ylabel_rss": "Память процесса RSS (МБ)",
+        "c2b_title_cpu": "Загрузка процессора (CPU) при наращивании нагрузки",
+        "c2b_ylabel_cpu": "Загрузка CPU (%)",
+        "c2b_title_ok": "Доля валидных ответов при наращивании нагрузки",
+        "c2b_ylabel_ok": "Валидные ответы (%)",
         # 03
         "c3_cbar": "Относительно лидера в транспорте (%)",
         "c3_title1": "Тепловая карта транспортов: RPS и задержка p99",
@@ -65,7 +69,7 @@ TEXTS: dict[str, dict[str, Any]] = {
         "c4_ylabel1": "Задержка, мс (лог. шкала)",
         "c4_xlabel1": "Процентиль распределения",
         "c4_title1": "Профиль задержек p10 → p99.9 (Горячий кэш UDP)",
-        "c4_xlabel2": "Задержка, мс (лог. шкала) — интервал [min | p25..p75 | p99], медиана ▌, среднее ◇",
+        "c4_xlabel2": "Задержка, мс — [min | p25..p75 | p99], медиана ▌, среднее ◇",
         "c4_title2": "Размах и межквартильный диапазон задержек (Hot UDP)",
         # 05
         "c5_cooldown": "↓ Спад нагрузки / очистка памяти",
@@ -123,7 +127,8 @@ TEXTS: dict[str, dict[str, Any]] = {
         # Captions & report
         "captions": [
             "Сравнение пропускной способности Холодного vs Горячего кэша (UDP) и доли попаданий в кэш.",
-            "Кривые насыщения задержек (p50/p99) и индекс джиттера (p99/p50) при росте нагрузки.",
+            "Обработано запросов в секунду (RPS) во времени по мере пошагового наращивания нагрузки.",
+            "Динамика памяти RSS, загрузки CPU и доли валидных ответов во времени при наращивании нагрузки.",
             "Тепловая карта и сравнение пропускной способности по транспортным протоколам (UDP, TCP, DoT, DoH, DoQ).",
             "Детальный профиль процентилей задержек p10–p99.9 и размах распределения (Hot UDP).",
             "Динамика потребления физической памяти (RSS) и загрузки процессора (CPU) во времени.",
@@ -173,13 +178,17 @@ TEXTS: dict[str, dict[str, Any]] = {
         "c1_valid": "Valid Responses (%)",
         "c1_xlabel2": "Share (%)",
         "c1_title2": "Cache Efficiency & Valid Answer Rate",
-        # 02
-        "c2_title1": "Saturation Curves: Latency (p99 solid / p50 dashed) vs RPS",
-        "c2_xlabel1": "Achieved Throughput (RPS)",
-        "c2_ylabel1": "Latency, ms (log scale)",
-        "c2_title2": "Tail Latency Stability (Jitter Index p99 / p50)",
-        "c2_xlabel2": "Target Load (RPS)",
-        "c2_ylabel2": "p99 / p50 Ratio (log scale)",
+        # 02 & 02b (Ramp-up time-series)
+        "c2_title1": "Processed Requests/s (RPS) Over Time During Load Ramp-Up",
+        "c2_xlabel": "Elapsed Time Since Ramp-Up Start (seconds)",
+        "c2_ylabel1": "Processed Requests / sec (RPS)",
+        "c2_target": "Target Load (RPS)",
+        "c2b_title_rss": "Memory Usage (RSS) Over Time During Ramp-Up",
+        "c2b_ylabel_rss": "Process RSS Memory (MB)",
+        "c2b_title_cpu": "CPU Utilization Over Time During Ramp-Up",
+        "c2b_ylabel_cpu": "CPU Utilization (%)",
+        "c2b_title_ok": "Valid Response Rate Over Time During Ramp-Up",
+        "c2b_ylabel_ok": "Valid Answers (%)",
         # 03
         "c3_cbar": "Relative to Transport Leader (%)",
         "c3_title1": "Transport Matrix: RPS and p99 Latency Heatmap",
@@ -189,7 +198,7 @@ TEXTS: dict[str, dict[str, Any]] = {
         "c4_ylabel1": "Latency, ms (log scale)",
         "c4_xlabel1": "Latency Percentile",
         "c4_title1": "Latency Profile p10 → p99.9 (Hot Cache UDP)",
-        "c4_xlabel2": "Latency, ms (log scale) — range [min | p25..p75 | p99], median ▌, mean ◇",
+        "c4_xlabel2": "Latency, ms — range [min | p25..p75 | p99], median ▌, mean ◇",
         "c4_title2": "Latency Spread & IQR Distribution (Hot UDP)",
         # 05
         "c5_cooldown": "↓ Load end / cooldown phase",
@@ -247,7 +256,8 @@ TEXTS: dict[str, dict[str, Any]] = {
         # Captions & report
         "captions": [
             "Cold vs Hot cache throughput (UDP) and cache hit / valid response percentages.",
-            "Latency saturation curves (p50/p99) and tail jitter index (p99/p50) under ramp-up load.",
+            "Processed requests/sec (RPS) over time across stepwise load ramp-up.",
+            "Memory RSS, CPU utilization, and valid answer rate over time across load ramp-up.",
             "Transport protocol comparison heatmap (RPS & p99 latency) and log-scale throughput across UDP, TCP, DoT, DoH, DoQ.",
             "Detailed latency percentile profile p10–p99.9 and IQR spread (Hot Cache UDP).",
             "Physical memory (RSS) and CPU utilization trajectories over time.",
@@ -395,46 +405,165 @@ def plot_cold_vs_hot(servers: dict[str, Any], out_dir: Path, tr: dict[str, Any])
     return out
 
 
-def plot_ramp(servers: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> Path:
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.5, 5.8))
-    any_ramp = False
-    for key, srv in servers.items():
-        ramp = srv.get("ramp", [])
-        if not ramp:
-            continue
-        any_ramp = True
-        rps = [float(step.get("qps", 0)) for step in ramp]
-        target_rps = [float(step.get("target_rps", 0)) for step in ramp]
-        p50 = [max(0.01, float(step.get("p50_ms", 0))) for step in ramp]
-        p99 = [max(0.01, float(step.get("p99_ms", 0))) for step in ramp]
-        jitter_ratio = [max(1.0, p9 / max(0.05, p5)) for p5, p9 in zip(p50, p99)]
+def _ramp_step_duration(meta: dict[str, Any], step: dict[str, Any]) -> float:
+    if step.get("step_duration_s"):
+        return float(step["step_duration_s"])
+    if step.get("load_duration_s"):
+        return float(step["load_duration_s"])
+    preset = str(meta.get("preset", "balanced"))
+    return {"quick": 6.0, "balanced": 10.0, "thorough": 15.0}.get(preset, 10.0)
 
-        color = _srv_color(key)
-        ax1.plot(rps, p99, marker="o", linewidth=2.3, markersize=6, color=color, label=f"{srv['display_name']} (p99)")
-        ax1.plot(rps, p50, linestyle="--", marker=".", linewidth=1.3, alpha=0.65, color=color)
-        ax2.plot(target_rps, jitter_ratio, marker="s", linewidth=2.2, markersize=5.5, color=color, label=srv["display_name"])
 
-    if any_ramp:
-        ax1.set_yscale("log")
-        ax1.set_title(tr["c2_title1"], pad=10, fontweight="bold")
-        ax1.set_xlabel(tr["c2_xlabel1"])
-        ax1.set_ylabel(tr["c2_ylabel1"])
-        ax1.legend(loc="upper left", fontsize=8.5)
+def plot_ramp(servers: dict[str, Any], meta: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> tuple[Path, Path]:
+    """Строит графики наращивания нагрузки: (1) Время -> RPS, (2) Время -> Память RSS / CPU / Valid %."""
+    # Собираем единую шкалу шагов (максимальный набор target_rps среди всех серверов)
+    all_targets_map: dict[int, float] = {}
+    for srv in servers.values():
+        for step in srv.get("ramp", []):
+            tgt = int(step.get("target_rps", 0))
+            if tgt > 0:
+                all_targets_map[tgt] = _ramp_step_duration(meta, step)
+    ordered_targets = sorted(all_targets_map.keys())
 
-        ax2.set_yscale("log")
-        ax2.set_title(tr["c2_title2"], pad=10, fontweight="bold")
-        ax2.set_xlabel(tr["c2_xlabel2"])
-        ax2.set_ylabel(tr["c2_ylabel2"])
-        ax2.legend(loc="upper left", fontsize=8.5)
+    # Границы временных интервалов [t_start, t_end] для каждого шага
+    step_bounds: dict[int, tuple[float, float]] = {}
+    t_acc = 0.0
+    for tgt in ordered_targets:
+        dur = all_targets_map[tgt]
+        step_bounds[tgt] = (t_acc, t_acc + dur)
+        t_acc += dur
+    total_time = t_acc
+
+    # 1. Главный график: Время (с) -> Обработано RPS + ступенька целевой нагрузки
+    fig1, ax = plt.subplots(figsize=(13.5, 6.0))
+    if ordered_targets:
+        # Ступенька заданной нагрузки (Target RPS)
+        tx, ty = [0.0], [float(ordered_targets[0])]
+        for tgt in ordered_targets:
+            t0, t1 = step_bounds[tgt]
+            tx.extend([t0, t1])
+            ty.extend([float(tgt), float(tgt)])
+        ax.plot(tx, ty, color="#64748B", linestyle="--", linewidth=1.6, alpha=0.85, label=tr["c2_target"], zorder=2)
+
+        for t0, t1 in step_bounds.values():
+            ax.axvline(t0, color="#E2E8F0", linestyle="-", linewidth=0.9, zorder=1)
+        ax.axvline(total_time, color="#E2E8F0", linestyle="-", linewidth=0.9, zorder=1)
+
+        for key, srv in servers.items():
+            ramp = srv.get("ramp", [])
+            if not ramp:
+                continue
+            xs_pts: list[float] = []
+            ys_pts: list[float] = []
+            es_pts: list[float] = []
+            for step in sorted(ramp, key=lambda s: int(s.get("target_rps", 0))):
+                tgt = int(step.get("target_rps", 0))
+                if tgt not in step_bounds:
+                    continue
+                t0, t1 = step_bounds[tgt]
+                t_mid = 0.5 * (t0 + t1)
+                xs_pts.append(t_mid)
+                ys_pts.append(float(step.get("qps", 0.0)))
+                es_pts.append(float(step.get("qps_std", 0.0)))
+            c = _srv_color(key)
+            xs_arr, ys_arr, es_arr = np.array(xs_pts), np.array(ys_pts), np.array(es_pts)
+            ax.plot(xs_arr, ys_arr, marker="o", linewidth=2.4, markersize=6, color=c, label=srv["display_name"], zorder=4)
+            if np.any(es_arr > 0):
+                ax.fill_between(xs_arr, np.maximum(0, ys_arr - es_arr), ys_arr + es_arr, color=c, alpha=0.14, zorder=3)
+
+        max_q = max([float(s.get("qps", 0)) for srv in servers.values() for s in srv.get("ramp", [])] + [float(max(ordered_targets))])
+        ax.set_ylim(0, max_q * 1.18)
+        ax.set_xlim(0, max(1.0, total_time))
+        # Подписи этапов целевого RPS сверху интервалов
+        for tgt in ordered_targets:
+            t0, t1 = step_bounds[tgt]
+            lbl = f"{tgt // 1000}k" if tgt >= 1000 else str(tgt)
+            ax.text(0.5 * (t0 + t1), max_q * 1.11, lbl, ha="center", va="center", fontsize=8, color="#475569", fontweight="bold")
+        ax.set_title(tr["c2_title1"], pad=28, fontweight="bold")
+        ax.set_xlabel(tr["c2_xlabel"])
+        ax.set_ylabel(tr["c2_ylabel1"])
+        ax.legend(bbox_to_anchor=(0.5, 1.01), loc="lower center", ncol=7, fontsize=8.0)
     else:
-        ax1.text(0.5, 0.5, tr["no_ramp"], ha="center", va="center", transform=ax1.transAxes)
-        ax2.text(0.5, 0.5, tr["no_ramp"], ha="center", va="center", transform=ax2.transAxes)
+        ax.text(0.5, 0.5, tr["no_ramp"], ha="center", va="center", transform=ax.transAxes)
 
-    fig.tight_layout()
-    out = out_dir / "02_ramp_latency_vs_rps.png"
-    fig.savefig(out)
-    plt.close(fig)
-    return out
+    fig1.tight_layout()
+    out1 = out_dir / "02_ramp_throughput_over_time.png"
+    fig1.savefig(out1)
+    plt.close(fig1)
+
+    # 2. Дополнительный график в той же оси времени: Память RSS(t), CPU(t), Valid %(t)
+    fig2, (ax_rss, ax_cpu, ax_ok) = plt.subplots(3, 1, figsize=(13.5, 10.2), sharex=True)
+    if ordered_targets:
+        for t0, _ in step_bounds.values():
+            for a in (ax_rss, ax_cpu, ax_ok):
+                a.axvline(t0, color="#E2E8F0", linestyle="-", linewidth=0.9, zorder=1)
+
+        for key, srv in servers.items():
+            ramp = srv.get("ramp", [])
+            if not ramp:
+                continue
+            c = _srv_color(key)
+            xs_step, rss_step, rss_err, cpu_step, cpu_err, ok_step = [], [], [], [], [], []
+            rss_hires_t, rss_hires_v, cpu_hires_t, cpu_hires_v = [], [], [], []
+
+            for step in sorted(ramp, key=lambda s: int(s.get("target_rps", 0))):
+                tgt = int(step.get("target_rps", 0))
+                if tgt not in step_bounds:
+                    continue
+                t0, t1 = step_bounds[tgt]
+                t_mid = 0.5 * (t0 + t1)
+                xs_step.append(t_mid)
+                rss_step.append(float(step.get("avg_rss_mb", 0.0)))
+                rss_err.append(float(step.get("avg_rss_mb_std", 0.0)))
+                cpu_step.append(float(step.get("avg_cpu_pct", 0.0)))
+                cpu_err.append(float(step.get("avg_cpu_pct_std", 0.0)))
+                ok_step.append(float(step.get("valid_success_pct", 100.0)))
+
+                for p in (step.get("rss_timeline") or []):
+                    rss_hires_t.append(t0 + float(p[0]))
+                    rss_hires_v.append(float(p[1]))
+                for p in (step.get("cpu_timeline") or []):
+                    cpu_hires_t.append(t0 + float(p[0]))
+                    cpu_hires_v.append(float(p[1]))
+
+            if len(rss_hires_t) >= 4:
+                ax_rss.plot(rss_hires_t, rss_hires_v, linewidth=2.1, color=c, label=srv["display_name"])
+            else:
+                xr, yr, er = np.array(xs_step), np.array(rss_step), np.array(rss_err)
+                ax_rss.plot(xr, yr, marker="o", linewidth=2.2, markersize=5, color=c, label=srv["display_name"])
+                if np.any(er > 0):
+                    ax_rss.fill_between(xr, np.maximum(0, yr - er), yr + er, color=c, alpha=0.14)
+
+            if len(cpu_hires_t) >= 4:
+                ax_cpu.plot(cpu_hires_t, cpu_hires_v, linewidth=2.1, color=c, label=srv["display_name"])
+            else:
+                xc, yc, ec = np.array(xs_step), np.array(cpu_step), np.array(cpu_err)
+                ax_cpu.plot(xc, yc, marker="o", linewidth=2.2, markersize=5, color=c, label=srv["display_name"])
+                if np.any(ec > 0):
+                    ax_cpu.fill_between(xc, np.maximum(0, yc - ec), yc + ec, color=c, alpha=0.14)
+
+            ax_ok.plot(xs_step, ok_step, marker="s", linewidth=2.1, markersize=5, color=c, label=srv["display_name"])
+
+        ax_rss.set_title(tr["c2b_title_rss"], pad=24, fontweight="bold")
+        ax_rss.set_ylabel(tr["c2b_ylabel_rss"])
+        ax_rss.legend(bbox_to_anchor=(0.5, 1.01), loc="lower center", ncol=6, fontsize=8.5)
+
+        ax_cpu.set_title(tr["c2b_title_cpu"], pad=8, fontweight="bold")
+        ax_cpu.set_ylabel(tr["c2b_ylabel_cpu"])
+
+        ax_ok.set_title(tr["c2b_title_ok"], pad=8, fontweight="bold")
+        ax_ok.set_ylabel(tr["c2b_ylabel_ok"])
+        ax_ok.set_ylim(-5, 108)
+        ax_ok.set_xlabel(tr["c2_xlabel"])
+        ax_ok.set_xlim(0, max(1.0, total_time))
+    else:
+        ax_rss.text(0.5, 0.5, tr["no_ramp"], ha="center", va="center", transform=ax_rss.transAxes)
+
+    fig2.tight_layout()
+    out2 = out_dir / "02b_ramp_resources_over_time.png"
+    fig2.savefig(out2)
+    plt.close(fig2)
+    return out1, out2
 
 
 def plot_transports(servers: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> Path:
@@ -1280,7 +1409,7 @@ def write_pdf_report(
             iw, ih = im.size
         disp_w = usable_w
         disp_h = disp_w * (ih / max(1, iw))
-        max_h = 112.0 if idx != 5 else 135.0
+        max_h = 142.0 if ("02b_" in img_path.name or "05_" in img_path.name) else 112.0
         if disp_h > max_h:
             disp_h = max_h
             disp_w = disp_h * (iw / max(1, ih))
@@ -1307,19 +1436,21 @@ def render_language_bundle(summary: dict[str, Any], lang: str, target_dir: Path,
     servers = summary.get("servers", {})
     meta = summary.get("meta", {})
 
+    ramp_qps_img, ramp_res_img = plot_ramp(servers, meta, target_dir, tr)
     chart_entries: list[tuple[Path, str]] = [
         (plot_cold_vs_hot(servers, target_dir, tr), caps[0]),
-        (plot_ramp(servers, target_dir, tr), caps[1]),
-        (plot_transports(servers, target_dir, tr), caps[2]),
-        (plot_detailed_percentiles(servers, target_dir, tr), caps[3]),
-        (plot_memory_and_cpu_over_time(servers, target_dir, tr), caps[4]),
-        (plot_cpu_per_core_and_split(servers, meta, target_dir, tr), caps[5]),
-        (plot_memory_alloc_and_cleanup(servers, target_dir, tr), caps[6]),
+        (ramp_qps_img, caps[1]),
+        (ramp_res_img, caps[2]),
+        (plot_transports(servers, target_dir, tr), caps[3]),
+        (plot_detailed_percentiles(servers, target_dir, tr), caps[4]),
+        (plot_memory_and_cpu_over_time(servers, target_dir, tr), caps[5]),
+        (plot_cpu_per_core_and_split(servers, meta, target_dir, tr), caps[6]),
+        (plot_memory_alloc_and_cleanup(servers, target_dir, tr), caps[7]),
     ]
     gc_img = plot_mendako_dotnet_gc(servers, target_dir, tr)
     if gc_img is not None:
-        chart_entries.append((gc_img, caps[7]))
-    chart_entries.append((plot_radar_and_pareto(servers, target_dir, tr), caps[8]))
+        chart_entries.append((gc_img, caps[8]))
+    chart_entries.append((plot_radar_and_pareto(servers, target_dir, tr), caps[9]))
 
     md_path = target_dir / f"REPORT_{lang}.md"
     pdf_path = target_dir / f"REPORT_{lang}.pdf"

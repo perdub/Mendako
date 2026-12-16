@@ -541,7 +541,7 @@ PRESET_PROFILES = {
         "cold_budget": 32_000,
         "hot_dur": "15s",
         "probe_count": 8_000,
-        "ramp_steps": [1000, 2500, 5000, 10000, 20000, 35000],
+        "ramp_steps": [1000, 2500, 5000, 10000, 20000, 35000, 50000],
         "ramp_dur": "10s",
         "tr_dur": "12s",
     },
@@ -549,7 +549,7 @@ PRESET_PROFILES = {
         "cold_budget": 56_000,
         "hot_dur": "25s",
         "probe_count": 12_000,
-        "ramp_steps": [1000, 2500, 5000, 10000, 20000, 35000, 50000],
+        "ramp_steps": [1000, 2500, 5000, 10000, 20000, 35000, 50000, 75000, 100000],
         "ramp_dur": "15s",
         "tr_dur": "15s",
     },
@@ -656,6 +656,7 @@ def run_one_pass_for_server(
                 instance=inst,
             )
             step_res["target_rps"] = target_rps
+            step_res["step_duration_s"] = int(ramp_dur.rstrip("s"))
             result["ramp"].append(step_res)
             if step_res["error_rate_pct"] > 10.0 or step_res["p99_ms"] > 500.0:
                 print(
@@ -708,6 +709,9 @@ def aggregate_server_passes(passes: list[dict[str, Any]]) -> dict[str, Any]:
     for target_rps in sorted(ramp_by_target):
         entry = aggregate_metrics(ramp_by_target[target_rps])
         entry["target_rps"] = target_rps
+        durs = [float(s["step_duration_s"]) for s in ramp_by_target[target_rps] if s.get("step_duration_s")]
+        if durs:
+            entry["step_duration_s"] = round(statistics.mean(durs), 2)
         agg_ramp.append(entry)
 
     all_protos: set[str] = set()
