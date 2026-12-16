@@ -27,6 +27,7 @@ import { SniProxyPage } from './pages/SniProxyPage';
 import { TunnelsPage } from './pages/TunnelsPage';
 import { ScriptsPage } from './pages/ScriptsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { WikiPage } from './pages/WikiPage';
 import {
   ACCENT_THEMES,
   applyAccentTheme,
@@ -48,6 +49,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/certificates': 'Certificates',
   '/logs': 'Logs',
   '/settings': 'Settings',
+  '/wiki': 'Wiki & Guides',
   '/database': 'Database',
 };
 
@@ -347,6 +349,7 @@ export default function App() {
               />
             }
           />
+          <Route path="/wiki" element={<WikiPage />} />
           {isDebug && (
             <Route
               path="/database"

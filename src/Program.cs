@@ -27,6 +27,13 @@ builder.Configuration.AddCommandLine(args);
 // Add services to the container.
 builder.Services.AddSingleton<AppRuntimeInfo>();
 builder.Services.AddHttpClient();
+builder.Services.ConfigureHttpClientDefaults(http =>
+{
+    http.ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+    });
+});
 builder.Services.AddControllers();
 builder.Services.AddSingleton<ScriptCompiler>();
 builder.Services.AddSingleton<ScriptLanguageService>();

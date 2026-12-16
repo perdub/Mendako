@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
   ArrowLeftRight,
+  BookOpen,
   ChevronDown,
   ChevronRight,
   Code2,
@@ -223,6 +224,15 @@ export function Sidebar({
             >
               <Settings className="h-4 w-4 shrink-0" />
               {sidebarOpen && <span>Settings</span>}
+            </NavLink>
+
+            <NavLink
+              to="/wiki"
+              onClick={onCloseMobileMenu}
+              className={({ isActive }) => `mt-1 ${linkClass({ isActive })}`}
+            >
+              <BookOpen className="h-4 w-4 shrink-0" />
+              {sidebarOpen && <span>Wiki</span>}
             </NavLink>
 
             {isDebug && (

@@ -67,8 +67,9 @@ namespace Mendako.Scripts
         public T GetScriptInstance(string fullName) {
             if (_scripts.TryGetValue(fullName, out var type))
             {
-                return ((T)ActivatorUtilities.CreateInstance(provider, type))!;
-
+                var instance = ((T)ActivatorUtilities.CreateInstance(provider, type))!;
+                instance.AttachHttpClientFactory(provider.GetService<IHttpClientFactory>());
+                return instance;
             }
 
             throw new PluginNotFoundException($"Excepted {fullName}");

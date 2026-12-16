@@ -1,4 +1,5 @@
-﻿using Mendako.Models;
+﻿using System.Net.Http;
+using Mendako.Models;
 using Mendako.Scripts.Attributes;
 
 namespace Mendako.Scripts.Interfaces
@@ -10,7 +11,13 @@ namespace Mendako.Scripts.Interfaces
 
     public abstract class Script : Item, IDisposable
     {
+        private static readonly Lazy<SocketsHttpHandler> FallbackHttpHandler = new(() => new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        });
+
         private IScriptGraphLookup? _graphLookup;
+        private IHttpClientFactory? _httpClientFactory;
 
         public string? VisibleName { get; internal set; }
 
@@ -39,9 +46,31 @@ namespace Mendako.Scripts.Interfaces
             return _graphLookup is null ? [] : _graphLookup.GetPlugins<TPlugin>();
         }
 
+        /// <summary>
+        /// Returns an <see cref="HttpClient"/> backed by <see cref="IHttpClientFactory"/> (with pooled connection lifetime rotation)
+        /// so scripts can safely create a client per request without socket exhaustion or stale DNS entries.
+        /// </summary>
+        protected HttpClient GetHttpClient(string? name = null)
+        {
+            var factory = _httpClientFactory;
+            if (factory is not null)
+            {
+                return string.IsNullOrWhiteSpace(name)
+                    ? factory.CreateClient()
+                    : factory.CreateClient(name);
+            }
+
+            return new HttpClient(FallbackHttpHandler.Value, disposeHandler: false);
+        }
+
         internal void AttachGraph(IScriptGraphLookup? graphLookup)
         {
             _graphLookup = graphLookup;
+        }
+
+        internal void AttachHttpClientFactory(IHttpClientFactory? httpClientFactory)
+        {
+            _httpClientFactory = httpClientFactory;
         }
     }
 }

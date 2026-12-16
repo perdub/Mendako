@@ -25,6 +25,7 @@ namespace Mendako.Scripts
             global using Mendako.Dns;
             global using ARSoft.Tools.Net;
             global using System.Net;
+            global using System.Net.Http;
             global using Microsoft.Extensions.Logging;
             """;
 
