@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Генерация графиков в светлой (белой) теме, Markdown-сводки и PDF-отчёта (RU / EN)."""
 
 from __future__ import annotations
@@ -15,12 +15,30 @@ import numpy as np
 import seaborn as sns
 
 PALETTE = {
-    "mendako": "#16A34A",     # Emerald
+    "mendako": "#16A34A",     # Emerald Green
     "adguard": "#2563EB",     # Royal Blue
-    "technitium": "#7C3AED",  # Violet
-    "pihole": "#DC2626",      # Crimson
-    "coredns": "#D97706",     # Amber
-    "unbound": "#0D9488",     # Teal
+    "technitium": "#9333EA",  # Deep Violet
+    "pihole": "#DC2626",      # Crimson Red
+    "coredns": "#EA580C",     # Vivid Orange
+    "unbound": "#DB2777",     # Magenta Pink (distinct from green/blue)
+}
+
+LINE_STYLES: dict[str, Any] = {
+    "mendako": "-",
+    "adguard": "-",
+    "technitium": "--",
+    "pihole": "-.",
+    "coredns": ":",
+    "unbound": (0, (5, 1.5, 1.5, 1.5)),
+}
+
+MARKERS = {
+    "mendako": "o",
+    "adguard": "s",
+    "technitium": "^",
+    "pihole": "D",
+    "coredns": "v",
+    "unbound": "P",
 }
 
 TRANSPORT_ORDER = ["udp", "tcp", "dot", "doh", "doq"]
@@ -51,8 +69,10 @@ TEXTS: dict[str, dict[str, Any]] = {
         "c1_title2": "Эффективность кэша и доля валидных ответов",
         # 02 & 02b (Ramp-up time-series)
         "c2_title1": "Динамика обработки запросов при наращивании нагрузки (Время → RPS)",
+        "c2_title_log": "Динамика обработки запросов (Логарифмическая шкала RPS)",
         "c2_xlabel": "Время от старта наращивания нагрузки (сек)",
         "c2_ylabel1": "Обработано запросов в секунду (RPS)",
+        "c2_ylabel_log": "Обработано запросов в секунду (RPS, лог. шкала)",
         "c2_target": "Заданная нагрузка (Target RPS)",
         "c2b_title_rss": "Потребление памяти (RSS) при наращивании нагрузки",
         "c2b_ylabel_rss": "Память процесса RSS (МБ)",
@@ -73,6 +93,7 @@ TEXTS: dict[str, dict[str, Any]] = {
         "c4_title2": "Размах и межквартильный диапазон задержек (Hot UDP)",
         # 05
         "c5_cooldown": "↓ Спад нагрузки / очистка памяти",
+        "c5_stopped": "✕ сбой/остановка (~{t:.0f}с, {ok:.0f}% OK)",
         "c5_title1_hr": "Динамика потребления физической памяти (RSS) во времени (Hot Cache + Settle)",
         "c5_ylabel1": "Память процесса RSS (МБ)",
         "c5_title2_hr": "Динамика загрузки процессора (CPU) во времени",
@@ -128,6 +149,7 @@ TEXTS: dict[str, dict[str, Any]] = {
         "captions": [
             "Сравнение пропускной способности Холодного vs Горячего кэша (UDP) и доли попаданий в кэш.",
             "Обработано запросов в секунду (RPS) во времени по мере пошагового наращивания нагрузки.",
+            "Обработано запросов в секунду (RPS) во времени в логарифмическом масштабе.",
             "Динамика памяти RSS, загрузки CPU и доли валидных ответов во времени при наращивании нагрузки.",
             "Тепловая карта и сравнение пропускной способности по транспортным протоколам (UDP, TCP, DoT, DoH, DoQ).",
             "Детальный профиль процентилей задержек p10–p99.9 и размах распределения (Hot UDP).",
@@ -180,8 +202,10 @@ TEXTS: dict[str, dict[str, Any]] = {
         "c1_title2": "Cache Efficiency & Valid Answer Rate",
         # 02 & 02b (Ramp-up time-series)
         "c2_title1": "Processed Requests/s (RPS) Over Time During Load Ramp-Up",
+        "c2_title_log": "Processed Requests/s (RPS) Over Time (Log Scale)",
         "c2_xlabel": "Elapsed Time Since Ramp-Up Start (seconds)",
         "c2_ylabel1": "Processed Requests / sec (RPS)",
+        "c2_ylabel_log": "Processed Requests / sec (RPS, log scale)",
         "c2_target": "Target Load (RPS)",
         "c2b_title_rss": "Memory Usage (RSS) Over Time During Ramp-Up",
         "c2b_ylabel_rss": "Process RSS Memory (MB)",
@@ -202,6 +226,7 @@ TEXTS: dict[str, dict[str, Any]] = {
         "c4_title2": "Latency Spread & IQR Distribution (Hot UDP)",
         # 05
         "c5_cooldown": "↓ Load end / cooldown phase",
+        "c5_stopped": "✕ stopped (~{t:.0f}s, {ok:.0f}% OK)",
         "c5_title1_hr": "Memory Consumption (RSS) Over Time (Hot Cache + Settle)",
         "c5_ylabel1": "Process RSS Memory (MB)",
         "c5_title2_hr": "CPU Utilization Over Time",
@@ -257,6 +282,7 @@ TEXTS: dict[str, dict[str, Any]] = {
         "captions": [
             "Cold vs Hot cache throughput (UDP) and cache hit / valid response percentages.",
             "Processed requests/sec (RPS) over time across stepwise load ramp-up.",
+            "Processed requests/sec (RPS) over time on a logarithmic scale.",
             "Memory RSS, CPU utilization, and valid answer rate over time across load ramp-up.",
             "Transport protocol comparison heatmap (RPS & p99 latency) and log-scale throughput across UDP, TCP, DoT, DoH, DoQ.",
             "Detailed latency percentile profile p10–p99.9 and IQR spread (Hot Cache UDP).",
@@ -324,6 +350,14 @@ def setup_theme() -> None:
 
 def _srv_color(key: str) -> str:
     return PALETTE.get(key, "#475569")
+
+
+def _srv_linestyle(key: str) -> Any:
+    return LINE_STYLES.get(key, "-")
+
+
+def _srv_marker(key: str) -> str:
+    return MARKERS.get(key, "o")
 
 
 def _fmt_int(val: float) -> str:
@@ -414,9 +448,10 @@ def _ramp_step_duration(meta: dict[str, Any], step: dict[str, Any]) -> float:
     return {"quick": 6.0, "balanced": 10.0, "thorough": 15.0}.get(preset, 10.0)
 
 
-def plot_ramp(servers: dict[str, Any], meta: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> tuple[Path, Path]:
-    """Строит графики наращивания нагрузки: (1) Время -> RPS, (2) Время -> Память RSS / CPU / Valid %."""
-    # Собираем единую шкалу шагов (максимальный набор target_rps среди всех серверов)
+def plot_ramp(servers: dict[str, Any], meta: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> tuple[Path, Path, Path]:
+    """Строит графики наращивания нагрузки: (1) Время -> RPS (лин.), (2) Лог. шкала RPS, (3) RSS / CPU / Valid %."""
+    from matplotlib.ticker import FixedFormatter, FixedLocator
+
     all_targets_map: dict[int, float] = {}
     for srv in servers.values():
         for step in srv.get("ramp", []):
@@ -425,7 +460,6 @@ def plot_ramp(servers: dict[str, Any], meta: dict[str, Any], out_dir: Path, tr: 
                 all_targets_map[tgt] = _ramp_step_duration(meta, step)
     ordered_targets = sorted(all_targets_map.keys())
 
-    # Границы временных интервалов [t_start, t_end] для каждого шага
     step_bounds: dict[int, tuple[float, float]] = {}
     t_acc = 0.0
     for tgt in ordered_targets:
@@ -434,62 +468,80 @@ def plot_ramp(servers: dict[str, Any], meta: dict[str, Any], out_dir: Path, tr: 
         t_acc += dur
     total_time = t_acc
 
-    # 1. Главный график: Время (с) -> Обработано RPS + ступенька целевой нагрузки
-    fig1, ax = plt.subplots(figsize=(13.5, 6.0))
-    if ordered_targets:
-        # Ступенька заданной нагрузки (Target RPS)
-        tx, ty = [0.0], [float(ordered_targets[0])]
-        for tgt in ordered_targets:
-            t0, t1 = step_bounds[tgt]
-            tx.extend([t0, t1])
-            ty.extend([float(tgt), float(tgt)])
-        ax.plot(tx, ty, color="#64748B", linestyle="--", linewidth=1.6, alpha=0.85, label=tr["c2_target"], zorder=2)
-
-        for t0, t1 in step_bounds.values():
-            ax.axvline(t0, color="#E2E8F0", linestyle="-", linewidth=0.9, zorder=1)
-        ax.axvline(total_time, color="#E2E8F0", linestyle="-", linewidth=0.9, zorder=1)
-
-        for key, srv in servers.items():
-            ramp = srv.get("ramp", [])
-            if not ramp:
-                continue
-            xs_pts: list[float] = []
-            ys_pts: list[float] = []
-            es_pts: list[float] = []
-            for step in sorted(ramp, key=lambda s: int(s.get("target_rps", 0))):
-                tgt = int(step.get("target_rps", 0))
-                if tgt not in step_bounds:
-                    continue
+    def _render_ramp_qps(log_scale: bool, out_name: str, title_txt: str, ylabel_txt: str) -> Path:
+        fig_r, ax = plt.subplots(figsize=(13.5, 6.0))
+        if ordered_targets:
+            tx, ty = [0.0], [float(ordered_targets[0])]
+            for tgt in ordered_targets:
                 t0, t1 = step_bounds[tgt]
-                t_mid = 0.5 * (t0 + t1)
-                xs_pts.append(t_mid)
-                ys_pts.append(float(step.get("qps", 0.0)))
-                es_pts.append(float(step.get("qps_std", 0.0)))
-            c = _srv_color(key)
-            xs_arr, ys_arr, es_arr = np.array(xs_pts), np.array(ys_pts), np.array(es_pts)
-            ax.plot(xs_arr, ys_arr, marker="o", linewidth=2.4, markersize=6, color=c, label=srv["display_name"], zorder=4)
-            if np.any(es_arr > 0):
-                ax.fill_between(xs_arr, np.maximum(0, ys_arr - es_arr), ys_arr + es_arr, color=c, alpha=0.14, zorder=3)
+                tx.extend([t0, t1])
+                ty.extend([float(tgt), float(tgt)])
+            ax.plot(tx, ty, color="#64748B", linestyle="--", linewidth=1.6, alpha=0.85, label=tr["c2_target"], zorder=2)
 
-        max_q = max([float(s.get("qps", 0)) for srv in servers.values() for s in srv.get("ramp", [])] + [float(max(ordered_targets))])
-        ax.set_ylim(0, max_q * 1.18)
-        ax.set_xlim(0, max(1.0, total_time))
-        # Подписи этапов целевого RPS сверху интервалов
-        for tgt in ordered_targets:
-            t0, t1 = step_bounds[tgt]
-            lbl = f"{tgt // 1000}k" if tgt >= 1000 else str(tgt)
-            ax.text(0.5 * (t0 + t1), max_q * 1.11, lbl, ha="center", va="center", fontsize=8, color="#475569", fontweight="bold")
-        ax.set_title(tr["c2_title1"], pad=28, fontweight="bold")
-        ax.set_xlabel(tr["c2_xlabel"])
-        ax.set_ylabel(tr["c2_ylabel1"])
-        ax.legend(bbox_to_anchor=(0.5, 1.01), loc="lower center", ncol=7, fontsize=8.0)
-    else:
-        ax.text(0.5, 0.5, tr["no_ramp"], ha="center", va="center", transform=ax.transAxes)
+            for t0, _ in step_bounds.values():
+                ax.axvline(t0, color="#E2E8F0", linestyle="-", linewidth=0.9, zorder=1)
+            ax.axvline(total_time, color="#E2E8F0", linestyle="-", linewidth=0.9, zorder=1)
 
-    fig1.tight_layout()
-    out1 = out_dir / "02_ramp_throughput_over_time.png"
-    fig1.savefig(out1)
-    plt.close(fig1)
+            for idx_srv, (key, srv) in enumerate(servers.items()):
+                ramp = srv.get("ramp", [])
+                if not ramp:
+                    continue
+                xs_pts, ys_pts, es_pts = [], [], []
+                for step in sorted(ramp, key=lambda s: int(s.get("target_rps", 0))):
+                    tgt = int(step.get("target_rps", 0))
+                    if tgt not in step_bounds:
+                        continue
+                    t0, t1 = step_bounds[tgt]
+                    t_mid = 0.5 * (t0 + t1)
+                    xs_pts.append(t_mid)
+                    q_val = float(step.get("qps", 0.0))
+                    ys_pts.append(max(1.0, q_val) if log_scale else q_val)
+                    es_pts.append(float(step.get("qps_std", 0.0)))
+                c = _srv_color(key)
+                ls = _srv_linestyle(key)
+                mk = _srv_marker(key)
+                xs_arr, ys_arr, es_arr = np.array(xs_pts), np.array(ys_pts), np.array(es_pts)
+                ax.plot(
+                    xs_arr, ys_arr, marker=mk, linestyle=ls, linewidth=2.3, markersize=6.5,
+                    color=c, label=srv["display_name"], zorder=4 + idx_srv * 0.1,
+                )
+                if np.any(es_arr > 0):
+                    low = np.maximum(1.0 if log_scale else 0.0, ys_arr - es_arr)
+                    ax.fill_between(xs_arr, low, ys_arr + es_arr, color=c, alpha=0.12, zorder=3)
+
+            max_q = max([float(s.get("qps", 0)) for srv in servers.values() for s in srv.get("ramp", [])] + [float(max(ordered_targets))])
+            if log_scale:
+                min_q = max(500.0, min(ordered_targets) * 0.7)
+                ax.set_yscale("log")
+                ax.set_ylim(min_q, max_q * 1.45)
+                ticks = [t for t in ordered_targets if min_q <= t <= max_q * 1.4]
+                if ticks:
+                    ax.yaxis.set_major_locator(FixedLocator(ticks))
+                    ax.yaxis.set_major_formatter(FixedFormatter([f"{t // 1000}k" if t >= 1000 else str(t) for t in ticks]))
+                label_y = max_q * 1.24
+            else:
+                ax.set_ylim(0, max_q * 1.18)
+                label_y = max_q * 1.11
+            ax.set_xlim(0, max(1.0, total_time))
+            for tgt in ordered_targets:
+                t0, t1 = step_bounds[tgt]
+                lbl = f"{tgt // 1000}k" if tgt >= 1000 else str(tgt)
+                ax.text(0.5 * (t0 + t1), label_y, lbl, ha="center", va="center", fontsize=8, color="#475569", fontweight="bold")
+            ax.set_title(title_txt, pad=28, fontweight="bold")
+            ax.set_xlabel(tr["c2_xlabel"])
+            ax.set_ylabel(ylabel_txt)
+            ax.legend(bbox_to_anchor=(0.5, 1.01), loc="lower center", ncol=7, fontsize=8.0)
+        else:
+            ax.text(0.5, 0.5, tr["no_ramp"], ha="center", va="center", transform=ax.transAxes)
+
+        fig_r.tight_layout()
+        out_p = out_dir / out_name
+        fig_r.savefig(out_p)
+        plt.close(fig_r)
+        return out_p
+
+    out1 = _render_ramp_qps(False, "02_ramp_throughput_over_time.png", tr["c2_title1"], tr["c2_ylabel1"])
+    out_log = _render_ramp_qps(True, "02c_ramp_throughput_log.png", tr["c2_title_log"], tr["c2_ylabel_log"])
 
     # 2. Дополнительный график в той же оси времени: Память RSS(t), CPU(t), Valid %(t)
     fig2, (ax_rss, ax_cpu, ax_ok) = plt.subplots(3, 1, figsize=(13.5, 10.2), sharex=True)
@@ -503,6 +555,8 @@ def plot_ramp(servers: dict[str, Any], meta: dict[str, Any], out_dir: Path, tr: 
             if not ramp:
                 continue
             c = _srv_color(key)
+            ls = _srv_linestyle(key)
+            mk = _srv_marker(key)
             xs_step, rss_step, rss_err, cpu_step, cpu_err, ok_step = [], [], [], [], [], []
             rss_hires_t, rss_hires_v, cpu_hires_t, cpu_hires_v = [], [], [], []
 
@@ -527,22 +581,22 @@ def plot_ramp(servers: dict[str, Any], meta: dict[str, Any], out_dir: Path, tr: 
                     cpu_hires_v.append(float(p[1]))
 
             if len(rss_hires_t) >= 4:
-                ax_rss.plot(rss_hires_t, rss_hires_v, linewidth=2.1, color=c, label=srv["display_name"])
+                ax_rss.plot(rss_hires_t, rss_hires_v, linestyle=ls, linewidth=2.1, color=c, label=srv["display_name"])
             else:
                 xr, yr, er = np.array(xs_step), np.array(rss_step), np.array(rss_err)
-                ax_rss.plot(xr, yr, marker="o", linewidth=2.2, markersize=5, color=c, label=srv["display_name"])
+                ax_rss.plot(xr, yr, marker=mk, linestyle=ls, linewidth=2.2, markersize=5, color=c, label=srv["display_name"])
                 if np.any(er > 0):
                     ax_rss.fill_between(xr, np.maximum(0, yr - er), yr + er, color=c, alpha=0.14)
 
             if len(cpu_hires_t) >= 4:
-                ax_cpu.plot(cpu_hires_t, cpu_hires_v, linewidth=2.1, color=c, label=srv["display_name"])
+                ax_cpu.plot(cpu_hires_t, cpu_hires_v, linestyle=ls, linewidth=2.1, color=c, label=srv["display_name"])
             else:
                 xc, yc, ec = np.array(xs_step), np.array(cpu_step), np.array(cpu_err)
-                ax_cpu.plot(xc, yc, marker="o", linewidth=2.2, markersize=5, color=c, label=srv["display_name"])
+                ax_cpu.plot(xc, yc, marker=mk, linestyle=ls, linewidth=2.2, markersize=5, color=c, label=srv["display_name"])
                 if np.any(ec > 0):
                     ax_cpu.fill_between(xc, np.maximum(0, yc - ec), yc + ec, color=c, alpha=0.14)
 
-            ax_ok.plot(xs_step, ok_step, marker="s", linewidth=2.1, markersize=5, color=c, label=srv["display_name"])
+            ax_ok.plot(xs_step, ok_step, marker=mk, linestyle=ls, linewidth=2.1, markersize=5.5, color=c, label=srv["display_name"])
 
         ax_rss.set_title(tr["c2b_title_rss"], pad=24, fontweight="bold")
         ax_rss.set_ylabel(tr["c2b_ylabel_rss"])
@@ -563,7 +617,7 @@ def plot_ramp(servers: dict[str, Any], meta: dict[str, Any], out_dir: Path, tr: 
     out2 = out_dir / "02b_ramp_resources_over_time.png"
     fig2.savefig(out2)
     plt.close(fig2)
-    return out1, out2
+    return out1, out_log, out2
 
 
 def plot_transports(servers: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> Path:
@@ -652,7 +706,10 @@ def plot_detailed_percentiles(servers: dict[str, Any], out_dir: Path, tr: dict[s
         if not hot:
             continue
         vals = [max(0.01, float(hot.get(pk, 0))) for pk in pct_keys]
-        ax1.plot(xs, vals, marker="o", linewidth=2.2, markersize=5, label=srv["display_name"], color=_srv_color(key))
+        ax1.plot(
+            xs, vals, marker=_srv_marker(key), linestyle=_srv_linestyle(key),
+            linewidth=2.2, markersize=5.5, label=srv["display_name"], color=_srv_color(key),
+        )
 
     ax1.set_yscale("log")
     ax1.set_xticks(xs)
@@ -716,10 +773,13 @@ def plot_memory_and_cpu_over_time(servers: dict[str, Any], out_dir: Path, tr: di
         for key in names:
             srv = servers[key]
             c = _srv_color(key)
+            ls = _srv_linestyle(key)
+            mk = _srv_marker(key)
             hot = srv.get("hot", {})
             rss_tl = hot.get("rss_timeline") or []
             cpu_tl = hot.get("cpu_timeline") or []
             load_dur = float(hot.get("load_duration_s", 0.0))
+            valid_pct = float(hot.get("valid_success_pct", 100.0))
             if load_dur > max_load_t:
                 max_load_t = load_dur
 
@@ -728,7 +788,10 @@ def plot_memory_and_cpu_over_time(servers: dict[str, Any], out_dir: Path, tr: di
                 max_t_all = max(max_t_all, float(ts[-1]))
                 mean_r = np.array([p[1] for p in rss_tl], dtype=float)
                 std_r = np.array([p[2] if len(p) > 2 else 0.0 for p in rss_tl], dtype=float)
-                ax1.plot(ts, mean_r, linewidth=2.3, color=c, label=srv["display_name"])
+                ax1.plot(
+                    ts, mean_r, linestyle=ls, marker=mk, markevery=6, markersize=5,
+                    linewidth=2.3, color=c, label=srv["display_name"],
+                )
                 if np.any(std_r > 0):
                     ax1.fill_between(ts, np.maximum(0, mean_r - std_r), mean_r + std_r, color=c, alpha=0.14)
 
@@ -737,11 +800,35 @@ def plot_memory_and_cpu_over_time(servers: dict[str, Any], out_dir: Path, tr: di
                 max_t_all = max(max_t_all, float(ts_c[-1]))
                 mean_c = np.array([p[1] for p in cpu_tl], dtype=float)
                 std_c = np.array([p[2] if len(p) > 2 else 0.0 for p in cpu_tl], dtype=float)
-                ax2.plot(ts_c, mean_c, linewidth=2.2, color=c, label=srv["display_name"])
+                ax2.plot(
+                    ts_c, mean_c, linestyle=ls, marker=mk, markevery=6, markersize=5,
+                    linewidth=2.2, color=c, label=srv["display_name"],
+                )
                 if np.any(std_c > 0):
                     ax2.fill_between(ts_c, np.maximum(0, mean_c - std_c), mean_c + std_c, color=c, alpha=0.14)
 
         if max_load_t > 0:
+            for key in names:
+                srv = servers[key]
+                c = _srv_color(key)
+                hot = srv.get("hot", {})
+                rss_tl = hot.get("rss_timeline") or []
+                cpu_tl = hot.get("cpu_timeline") or []
+                valid_pct = float(hot.get("valid_success_pct", 100.0))
+                if rss_tl and float(rss_tl[-1][0]) < max_load_t * 0.78:
+                    tx_end, ry_end = float(rss_tl[-1][0]), float(rss_tl[-1][1])
+                    ax1.scatter([tx_end], [ry_end], marker="X", s=90, color=c, edgecolor="#0F172A", linewidth=1.0, zorder=8)
+                    ax1.annotate(
+                        tr["c5_stopped"].format(t=tx_end, ok=valid_pct),
+                        xy=(tx_end, ry_end),
+                        xytext=(8, 12), textcoords="offset points",
+                        fontsize=8, fontweight="bold", color=c,
+                        bbox={"boxstyle": "round,pad=0.2", "facecolor": "#FFFFFF", "edgecolor": c, "alpha": 0.9},
+                    )
+                if cpu_tl and float(cpu_tl[-1][0]) < max_load_t * 0.78:
+                    tx_end, cy_end = float(cpu_tl[-1][0]), float(cpu_tl[-1][1])
+                    ax2.scatter([tx_end], [cy_end], marker="X", s=90, color=c, edgecolor="#0F172A", linewidth=1.0, zorder=8)
+
             for ax in (ax1, ax2):
                 ax.axvline(max_load_t, color="#475569", linestyle=":", linewidth=1.4)
             y0, y1 = ax1.get_ylim()
@@ -1436,21 +1523,22 @@ def render_language_bundle(summary: dict[str, Any], lang: str, target_dir: Path,
     servers = summary.get("servers", {})
     meta = summary.get("meta", {})
 
-    ramp_qps_img, ramp_res_img = plot_ramp(servers, meta, target_dir, tr)
+    ramp_qps_img, ramp_log_img, ramp_res_img = plot_ramp(servers, meta, target_dir, tr)
     chart_entries: list[tuple[Path, str]] = [
         (plot_cold_vs_hot(servers, target_dir, tr), caps[0]),
         (ramp_qps_img, caps[1]),
-        (ramp_res_img, caps[2]),
-        (plot_transports(servers, target_dir, tr), caps[3]),
-        (plot_detailed_percentiles(servers, target_dir, tr), caps[4]),
-        (plot_memory_and_cpu_over_time(servers, target_dir, tr), caps[5]),
-        (plot_cpu_per_core_and_split(servers, meta, target_dir, tr), caps[6]),
-        (plot_memory_alloc_and_cleanup(servers, target_dir, tr), caps[7]),
+        (ramp_log_img, caps[2]),
+        (ramp_res_img, caps[3]),
+        (plot_transports(servers, target_dir, tr), caps[4]),
+        (plot_detailed_percentiles(servers, target_dir, tr), caps[5]),
+        (plot_memory_and_cpu_over_time(servers, target_dir, tr), caps[6]),
+        (plot_cpu_per_core_and_split(servers, meta, target_dir, tr), caps[7]),
+        (plot_memory_alloc_and_cleanup(servers, target_dir, tr), caps[8]),
     ]
     gc_img = plot_mendako_dotnet_gc(servers, target_dir, tr)
     if gc_img is not None:
-        chart_entries.append((gc_img, caps[8]))
-    chart_entries.append((plot_radar_and_pareto(servers, target_dir, tr), caps[9]))
+        chart_entries.append((gc_img, caps[9]))
+    chart_entries.append((plot_radar_and_pareto(servers, target_dir, tr), caps[10]))
 
     md_path = target_dir / f"REPORT_{lang}.md"
     pdf_path = target_dir / f"REPORT_{lang}.pdf"
