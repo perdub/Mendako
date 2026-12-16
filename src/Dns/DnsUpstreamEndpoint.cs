@@ -144,7 +144,7 @@ namespace Mendako.Dns
 
         private sealed class FastUdpUpstreamPool : IDisposable
         {
-            private const int ChannelCount = 4;
+            private const int ChannelCount = 8;
             private readonly FastUdpChannel[] _channels;
             private int _nextIndex;
 
@@ -174,21 +174,25 @@ namespace Mendako.Dns
 
         private sealed class FastUdpChannel : IDisposable
         {
+            private readonly record struct PendingQuery(TaskCompletionSource<byte[]> Tcs, long DeadlineTickMs);
+
             private readonly Socket _socket;
             private readonly int _timeoutMs;
-            private readonly ConcurrentDictionary<ushort, TaskCompletionSource<byte[]>> _inflight = new();
+            private readonly ConcurrentDictionary<ushort, PendingQuery> _inflight = new();
             private readonly CancellationTokenSource _disposeCts = new();
             private readonly Task _receiveLoopTask;
+            private readonly Task _timeoutSweepTask;
             private int _nextTxId;
 
             public FastUdpChannel(IPEndPoint remoteEndPoint, int timeoutMs)
             {
                 _timeoutMs = timeoutMs;
                 _socket = new Socket(remoteEndPoint.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-                _socket.ReceiveBufferSize = 1024 * 1024;
-                _socket.SendBufferSize = 1024 * 1024;
+                _socket.ReceiveBufferSize = 2 * 1024 * 1024;
+                _socket.SendBufferSize = 2 * 1024 * 1024;
                 _socket.Connect(remoteEndPoint);
                 _receiveLoopTask = Task.Run(ReceiveLoopAsync);
+                _timeoutSweepTask = Task.Run(TimeoutSweepLoopAsync);
             }
 
             public async Task<DnsMessage?> TrySendAsync(DnsMessage request, CancellationToken cancellationToken)
@@ -209,7 +213,19 @@ namespace Mendako.Dns
                         return null;
                     }
 
-                    await _socket.SendAsync(rented.AsMemory(0, length), SocketFlags.None, cancellationToken).ConfigureAwait(false);
+                    var sent = _socket.Send(rented.AsSpan(0, length), SocketFlags.None, out var socketError);
+                    if (socketError != SocketError.Success || sent != length)
+                    {
+                        if (socketError == SocketError.WouldBlock)
+                        {
+                            await _socket.SendAsync(rented.AsMemory(0, length), SocketFlags.None, cancellationToken).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            _inflight.TryRemove(txid, out _);
+                            return null;
+                        }
+                    }
                 }
                 catch
                 {
@@ -221,11 +237,22 @@ namespace Mendako.Dns
                     ArrayPool<byte>.Shared.Return(rented);
                 }
 
+                CancellationTokenRegistration ctReg = default;
+                if (cancellationToken.CanBeCanceled)
+                {
+                    ctReg = cancellationToken.Register(static state =>
+                    {
+                        var (channel, id) = ((FastUdpChannel, ushort))state!;
+                        if (channel._inflight.TryRemove(id, out var entry))
+                        {
+                            entry.Tcs.TrySetCanceled();
+                        }
+                    }, (this, txid));
+                }
+
                 try
                 {
-                    var responseBytes = await tcs.Task
-                        .WaitAsync(TimeSpan.FromMilliseconds(_timeoutMs), cancellationToken)
-                        .ConfigureAwait(false);
+                    var responseBytes = await tcs.Task.ConfigureAwait(false);
 
                     // Fall back to TCP transport if upstream truncated the UDP response (TC=1).
                     if (responseBytes.Length >= 4 && (responseBytes[2] & 0x02) != 0)
@@ -247,18 +274,52 @@ namespace Mendako.Dns
                     _inflight.TryRemove(txid, out _);
                     return null;
                 }
+                finally
+                {
+                    ctReg.Dispose();
+                }
             }
 
             private ushort AllocateTxId(out TaskCompletionSource<byte[]> tcs)
             {
                 tcs = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var deadline = Environment.TickCount64 + _timeoutMs;
+                var pending = new PendingQuery(tcs, deadline);
                 while (true)
                 {
                     var candidate = unchecked((ushort)Interlocked.Increment(ref _nextTxId));
-                    if (_inflight.TryAdd(candidate, tcs))
+                    if (_inflight.TryAdd(candidate, pending))
                     {
                         return candidate;
                     }
+                }
+            }
+
+            private async Task TimeoutSweepLoopAsync()
+            {
+                using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(200));
+                try
+                {
+                    while (await timer.WaitForNextTickAsync(_disposeCts.Token).ConfigureAwait(false))
+                    {
+                        if (_inflight.IsEmpty)
+                        {
+                            continue;
+                        }
+
+                        var now = Environment.TickCount64;
+                        foreach (var kvp in _inflight)
+                        {
+                            if (now >= kvp.Value.DeadlineTickMs && _inflight.TryRemove(kvp.Key, out var expired))
+                            {
+                                expired.Tcs.TrySetException(new TimeoutException("Upstream UDP query timed out."));
+                            }
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (_disposeCts.IsCancellationRequested)
+                {
+                    // Expected on dispose
                 }
             }
 
@@ -365,11 +426,11 @@ namespace Mendako.Dns
                         }
 
                         var txid = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(0, 2));
-                        if (_inflight.TryRemove(txid, out var tcs))
+                        if (_inflight.TryRemove(txid, out var pending))
                         {
                             var copy = GC.AllocateUninitializedArray<byte>(received);
                             Buffer.BlockCopy(buffer, 0, copy, 0, received);
-                            tcs.TrySetResult(copy);
+                            pending.Tcs.TrySetResult(copy);
                         }
                     }
                 }
@@ -387,7 +448,7 @@ namespace Mendako.Dns
                     {
                         if (_inflight.TryRemove(kvp.Key, out var pending))
                         {
-                            pending.TrySetCanceled();
+                            pending.Tcs.TrySetCanceled();
                         }
                     }
                 }
