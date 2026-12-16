@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Генерация графиков в светлой (белой) теме, Markdown-сводки и PDF-отчёта (REPORT.pdf) на русском языке."""
+"""Генерация графиков в светлой (белой) теме, Markdown-сводки и PDF-отчёта (RU / EN)."""
 
 from __future__ import annotations
 
@@ -15,12 +15,12 @@ import numpy as np
 import seaborn as sns
 
 PALETTE = {
-    "mendako": "#16A34A",     # Изумрудный
-    "adguard": "#2563EB",     # Синий
-    "technitium": "#7C3AED",  # Фиолетовый
-    "pihole": "#DC2626",      # Красный
-    "coredns": "#D97706",     # Янтарный
-    "unbound": "#0D9488",     # Бирюзовый
+    "mendako": "#16A34A",     # Emerald
+    "adguard": "#2563EB",     # Royal Blue
+    "technitium": "#7C3AED",  # Violet
+    "pihole": "#DC2626",      # Crimson
+    "coredns": "#D97706",     # Amber
+    "unbound": "#0D9488",     # Teal
 }
 
 TRANSPORT_ORDER = ["udp", "tcp", "dot", "doh", "doq"]
@@ -30,6 +30,257 @@ TRANSPORT_LABELS = {
     "dot": "DoT",
     "doh": "DoH",
     "doq": "DoQ",
+}
+
+TEXTS: dict[str, dict[str, Any]] = {
+    "ru": {
+        "ms": "мс",
+        "mb": "МБ",
+        "mb_s": "МБ/с",
+        "rps": "RPS",
+        "sec": "с",
+        "no_ramp": "Нет данных ступенчатой нагрузки",
+        # 01
+        "c1_cold": "Холодный кэш (Cold UDP)",
+        "c1_hot": "Горячий кэш (Hot Zipf UDP)",
+        "c1_title": "Пропускная способность: Холодный vs Горячий кэш (среднее ± σ)",
+        "c1_ylabel": "Запросов в секунду (RPS)",
+        "c1_hit": "Попадания в кэш (Hot Hit %)",
+        "c1_valid": "Успешные ответы (Valid %)",
+        "c1_xlabel2": "Доля (%)",
+        "c1_title2": "Эффективность кэша и доля валидных ответов",
+        # 02
+        "c2_title1": "Кривые насыщения: Задержка (p99 сплошная / p50 пунктир) vs RPS",
+        "c2_xlabel1": "Достигнутая пропускная способность (RPS)",
+        "c2_ylabel1": "Задержка, мс (лог. шкала)",
+        "c2_title2": "Стабильность хвоста задержек (индекс джиттера p99 / p50)",
+        "c2_xlabel2": "Целевая нагрузка (RPS)",
+        "c2_ylabel2": "Коэффициент p99 / p50 (лог. шкала)",
+        # 03
+        "c3_cbar": "Относительно лидера в транспорте (%)",
+        "c3_title1": "Тепловая карта транспортов: RPS и задержка p99",
+        "c3_ylabel2": "Запросов в секунду (RPS, лог. шкала)",
+        "c3_title2": "Сравнение пропускной способности по протоколам",
+        # 04
+        "c4_ylabel1": "Задержка, мс (лог. шкала)",
+        "c4_xlabel1": "Процентиль распределения",
+        "c4_title1": "Профиль задержек p10 → p99.9 (Горячий кэш UDP)",
+        "c4_xlabel2": "Задержка, мс (лог. шкала) — интервал [min | p25..p75 | p99], медиана ▌, среднее ◇",
+        "c4_title2": "Размах и межквартильный диапазон задержек (Hot UDP)",
+        # 05
+        "c5_cooldown": "↓ Спад нагрузки / очистка памяти",
+        "c5_title1_hr": "Динамика потребления физической памяти (RSS) во времени (Hot Cache + Settle)",
+        "c5_ylabel1": "Память процесса RSS (МБ)",
+        "c5_title2_hr": "Динамика загрузки процессора (CPU) во времени",
+        "c5_ylabel2_hr": "Суммарная загрузка CPU (%)",
+        "c5_xlabel_hr": "Время от старта теста (сек)",
+        "c5_idle": "Простой",
+        "c5_settled": "Охлаждение",
+        "c5_title1_fb": "Эволюция потребления памяти (RSS) по этапам прогона",
+        "c5_title2_fb": "Эволюция загрузки CPU по этапам прогона",
+        "c5_ylabel2_fb": "Средняя загрузка CPU (%)",
+        "c5_xlabel_fb": "Хронологические этапы тестирования",
+        # 06
+        "c6_core": "Ядро",
+        "c6_ylabel1": "Загрузка ядра (%)",
+        "c6_title1": "Загрузка по ядрам CPU",
+        "c6_user": "User space (код сервера)",
+        "c6_sys": "Kernel space (сокеты / ядро)",
+        "c6_ylabel2": "Процессорное время (%)",
+        "c6_title2": "User vs Kernel Space (Hot UDP)",
+        "c6_xlabel3": "Максимум потоков ОС (Threads)",
+        "c6_ylabel3": "Переключения контекста / сек (symlog)",
+        "c6_title3": "Цена конкурентности (размер = RPS)",
+        # 07
+        "c7_idle": "Простой (Idle)",
+        "c7_peak": "Пик под нагрузкой",
+        "c7_settled": "После спада (Settled)",
+        "c7_xlabel1": "Физическая память RSS (МБ)",
+        "c7_title1": "Жизненный цикл RSS памяти",
+        "c7_alloc": "Рост RSS (+МБ/с)",
+        "c7_clean": "Очистка RSS (-МБ/с)",
+        "c7_ylabel2": "Скорость изменения (МБ/с)",
+        "c7_title2": "Интенсивность роста vs очистки RSS",
+        "c7_ylabel3": "Страничных ошибок / сек",
+        "c7_title3": "Частота Minor Page Faults (ОС)",
+        # 08
+        "c8_alloc": "Аллокация .NET (МБ/с)",
+        "c8_clean": "Очистка GC (МБ/с)",
+        "c8_ylabel1": "Скорость (МБ/с)",
+        "c8_title1": "Mendako .NET: Скорость аллокаций vs Очистка GC",
+        "c8_heap": "GC Куча (Heap МБ)",
+        "c8_loh": "Большие объекты (LOH МБ)",
+        "c8_gen": "с",
+        "c8_ylabel2r": "Частота сборок GC (сборок / сек)",
+        "c8_ylabel2": "Размер управляемой памяти (МБ)",
+        "c8_title2": "Mendako .NET: Куча (Heap/LOH) и поколения GC",
+        # 09
+        "c9_cats": ["Холодный\nRPS", "Горячий\nRPS", "Низкая p99\nзадержка", "Экономия\nпамяти", "Эффективность\nCPU"],
+        "c9_title1": "Интегральный профиль серверов (больше = лучше)",
+        "c9_xlabel2": "Пиковое потребление памяти RSS (МБ) — меньше лучше ←",
+        "c9_ylabel2": "Затраты CPU (%) на 10 000 RPS — меньше лучше ↓",
+        "c9_title2": "Баланс Парето: Память vs Стоимость CPU под нагрузкой",
+        # Captions & report
+        "captions": [
+            "Сравнение пропускной способности Холодного vs Горячего кэша (UDP) и доли попаданий в кэш.",
+            "Кривые насыщения задержек (p50/p99) и индекс джиттера (p99/p50) при росте нагрузки.",
+            "Тепловая карта и сравнение пропускной способности по транспортным протоколам (UDP, TCP, DoT, DoH, DoQ).",
+            "Детальный профиль процентилей задержек p10–p99.9 и размах распределения (Hot UDP).",
+            "Динамика потребления физической памяти (RSS) и загрузки процессора (CPU) во времени.",
+            "Загрузка по ядрам CPU, разделение User/Kernel space и переключения контекста ОС.",
+            "Жизненный цикл RSS, интенсивность роста/очистки памяти и частота Minor Page Faults.",
+            "Профиль .NET GC сервера Mendako: аллокация/очистка управляемой кучи и поколения Gen0–Gen2.",
+            "Интегральная лепестковая диаграмма и граница Парето (Память vs Стоимость CPU).",
+        ],
+        "host_hdr": "Хост",
+        "host_ram": "ГБ RAM",
+        "host_os": "ОС",
+        "host_kernel": "ядро",
+        "pdf_header": "Сравнительный анализ производительности DNS-серверов (Mendako Benchmark Suite)",
+        "pdf_page": "Страница {n} из {nb}",
+        "pdf_title": "Отчёт по нагрузочному тестированию DNS-серверов",
+        "pdf_subtitle": "Сравнительный анализ пропускной способности, задержек, потребления CPU и памяти ОС / GC",
+        "meta_line1": "Пресет: {preset}   |   Повторов: {repeats}   |   Пауза охлаждения: {cool} с   |   Задержка апстрима: {delay} мс",
+        "meta_line2": "CPU сервера: {scpu}   |   CPU генератора нагрузки (dnspyre): {lcpu}   |   Дата (UTC): {ts}",
+        "md_title": "# Результаты бенчмарков DNS-серверов",
+        "md_meta1": "- **Пресет**: `{preset}` | **Повторы**: `{repeats}` | **Пауза охлаждения**: `{cool}с` | **Задержка апстрима**: `{delay} мс`",
+        "md_meta2": "- **Привязка ядер**: сервер `{scpu}`, генератор нагрузки `{lcpu}` | **Дата (UTC)**: `{ts}`",
+        "s1": "1. Пропускная способность и эффективность кэширования (UDP)",
+        "h1": ["Сервер", "Cold RPS ± σ", "Cold Valid", "Hot RPS ± σ", "Hot Valid", "Кэш-хиты", "Ускорение"],
+        "s2": "2. Процентили задержек (Hot Zipf UDP, мс)",
+        "h2": ["Сервер", "p50", "p75", "p95", "p99", "p99.9", "Среднее ± σ", "Ошибки"],
+        "s3": "3. Сравнение протоколов (Hot Zipf RPS / задержка p99 мс)",
+        "s4": "4. Потребление CPU и памяти ОС (Hot Zipf UDP)",
+        "h4": ["Сервер", "CPU Ср/Пик", "User/Sys", "RSS Прост/Пик/Спад", "RSS +/- (МБ/с)", "MinFlt/с", "Потоки"],
+        "s5": "5. Телеметрия сборщика мусора .NET GC (Mendako)",
+        "h5": ["Режим", "Аллок. МБ/с", "Очистка МБ/с", "Heap МБ", "LOH МБ", "Gen0/1/2 (/с)", "% в GC"],
+        "s6": "6. Графики результатов измерений",
+        "fig_prefix": "Рисунок {idx} — {cap}",
+    },
+    "en": {
+        "ms": "ms",
+        "mb": "MB",
+        "mb_s": "MB/s",
+        "rps": "RPS",
+        "sec": "s",
+        "no_ramp": "No ramp-up data",
+        # 01
+        "c1_cold": "Cold Cache (UDP)",
+        "c1_hot": "Hot Cache (Zipf UDP)",
+        "c1_title": "Throughput: Cold vs Hot Cache (mean ± σ)",
+        "c1_ylabel": "Requests / sec (RPS)",
+        "c1_hit": "Cache Hit Ratio (Hot %)",
+        "c1_valid": "Valid Responses (%)",
+        "c1_xlabel2": "Share (%)",
+        "c1_title2": "Cache Efficiency & Valid Answer Rate",
+        # 02
+        "c2_title1": "Saturation Curves: Latency (p99 solid / p50 dashed) vs RPS",
+        "c2_xlabel1": "Achieved Throughput (RPS)",
+        "c2_ylabel1": "Latency, ms (log scale)",
+        "c2_title2": "Tail Latency Stability (Jitter Index p99 / p50)",
+        "c2_xlabel2": "Target Load (RPS)",
+        "c2_ylabel2": "p99 / p50 Ratio (log scale)",
+        # 03
+        "c3_cbar": "Relative to Transport Leader (%)",
+        "c3_title1": "Transport Matrix: RPS and p99 Latency Heatmap",
+        "c3_ylabel2": "Requests / sec (RPS, log scale)",
+        "c3_title2": "Throughput Comparison Across Protocols",
+        # 04
+        "c4_ylabel1": "Latency, ms (log scale)",
+        "c4_xlabel1": "Latency Percentile",
+        "c4_title1": "Latency Profile p10 → p99.9 (Hot Cache UDP)",
+        "c4_xlabel2": "Latency, ms (log scale) — range [min | p25..p75 | p99], median ▌, mean ◇",
+        "c4_title2": "Latency Spread & IQR Distribution (Hot UDP)",
+        # 05
+        "c5_cooldown": "↓ Load end / cooldown phase",
+        "c5_title1_hr": "Memory Consumption (RSS) Over Time (Hot Cache + Settle)",
+        "c5_ylabel1": "Process RSS Memory (MB)",
+        "c5_title2_hr": "CPU Utilization Over Time",
+        "c5_ylabel2_hr": "Total CPU Utilization (%)",
+        "c5_xlabel_hr": "Elapsed Time (seconds)",
+        "c5_idle": "Idle",
+        "c5_settled": "Cooldown",
+        "c5_title1_fb": "Memory Consumption (RSS) Across Benchmark Stages",
+        "c5_title2_fb": "CPU Utilization Across Benchmark Stages",
+        "c5_ylabel2_fb": "Average CPU Utilization (%)",
+        "c5_xlabel_fb": "Chronological Benchmark Stages",
+        # 06
+        "c6_core": "Core",
+        "c6_ylabel1": "Core Utilization (%)",
+        "c6_title1": "Per-Core CPU Utilization",
+        "c6_user": "User space (server logic)",
+        "c6_sys": "Kernel space (sockets / kernel)",
+        "c6_ylabel2": "CPU Time (%)",
+        "c6_title2": "User vs Kernel Space Split (Hot UDP)",
+        "c6_xlabel3": "Peak OS Threads",
+        "c6_ylabel3": "Context Switches / sec (symlog)",
+        "c6_title3": "Concurrency Overhead (bubble size = RPS)",
+        # 07
+        "c7_idle": "Idle",
+        "c7_peak": "Peak Under Load",
+        "c7_settled": "Settled (Post-Burst)",
+        "c7_xlabel1": "Physical Memory RSS (MB)",
+        "c7_title1": "Process RSS Lifecycle",
+        "c7_alloc": "RSS Growth (+MB/s)",
+        "c7_clean": "RSS Reclamation (-MB/s)",
+        "c7_ylabel2": "Rate of Change (MB/s)",
+        "c7_title2": "RSS Allocation vs Reclamation Rate",
+        "c7_ylabel3": "Minor Page Faults / sec",
+        "c7_title3": "OS Minor Page Fault Rate",
+        # 08
+        "c8_alloc": ".NET Alloc Rate (MB/s)",
+        "c8_clean": "GC Cleanup Rate (MB/s)",
+        "c8_ylabel1": "Throughput (MB/s)",
+        "c8_title1": "Mendako .NET: Managed Alloc vs GC Cleanup Rate",
+        "c8_heap": "GC Heap (MB)",
+        "c8_loh": "Large Object Heap (LOH MB)",
+        "c8_gen": "s",
+        "c8_ylabel2r": "GC Collections / sec",
+        "c8_ylabel2": "Managed Memory Size (MB)",
+        "c8_title2": "Mendako .NET: Heap / LOH & GC Generations",
+        # 09
+        "c9_cats": ["Cold\nRPS", "Hot\nRPS", "Low p99\nLatency", "Memory\nEfficiency", "CPU\nEfficiency"],
+        "c9_title1": "Normalized Server Profile (higher = better)",
+        "c9_xlabel2": "Peak RSS Memory (MB) — lower is better ←",
+        "c9_ylabel2": "CPU Cost (%) per 10,000 RPS — lower is better ↓",
+        "c9_title2": "Pareto Efficiency: Memory vs CPU Cost Under Load",
+        # Captions & report
+        "captions": [
+            "Cold vs Hot cache throughput (UDP) and cache hit / valid response percentages.",
+            "Latency saturation curves (p50/p99) and tail jitter index (p99/p50) under ramp-up load.",
+            "Transport protocol comparison heatmap (RPS & p99 latency) and log-scale throughput across UDP, TCP, DoT, DoH, DoQ.",
+            "Detailed latency percentile profile p10–p99.9 and IQR spread (Hot Cache UDP).",
+            "Physical memory (RSS) and CPU utilization trajectories over time.",
+            "Per-core CPU load, User vs Kernel space split, and OS context switches vs threads.",
+            "OS memory lifecycle (Idle -> Peak -> Settled), RSS alloc/cleanup rates, and minor page faults.",
+            "Mendako .NET GC telemetry: managed allocation/cleanup rates, Heap/LOH size, and Gen0-Gen2 collection rates.",
+            "Multi-axis normalized server radar profile and Memory vs CPU Pareto frontier.",
+        ],
+        "host_hdr": "Host",
+        "host_ram": "GB RAM",
+        "host_os": "OS",
+        "host_kernel": "kernel",
+        "pdf_header": "DNS Server Performance & Resource Benchmark Report (Mendako Benchmark Suite)",
+        "pdf_page": "Page {n} of {nb}",
+        "pdf_title": "DNS Server Load & Resource Benchmark Report",
+        "pdf_subtitle": "Comparative analysis of throughput, tail latency, CPU utilization, OS memory, and .NET GC",
+        "meta_line1": "Preset: {preset}   |   Repeats: {repeats}   |   Cooldown: {cool} s   |   Upstream delay: {delay} ms",
+        "meta_line2": "Server CPUs: {scpu}   |   Load generator CPUs (dnspyre): {lcpu}   |   Timestamp (UTC): {ts}",
+        "md_title": "# DNS Server Benchmark Results",
+        "md_meta1": "- **Preset**: `{preset}` | **Repeats**: `{repeats}` | **Cooldown**: `{cool}s` | **Upstream Delay**: `{delay} ms`",
+        "md_meta2": "- **CPU Pinning**: server `{scpu}`, load generator `{lcpu}` | **Timestamp (UTC)**: `{ts}`",
+        "s1": "1. Throughput & Caching Efficiency (UDP)",
+        "h1": ["Server", "Cold RPS ± σ", "Cold Valid", "Hot RPS ± σ", "Hot Valid", "Cache Hit", "Speedup"],
+        "s2": "2. Latency Percentiles (Hot Zipf UDP, ms)",
+        "h2": ["Server", "p50", "p75", "p95", "p99", "p99.9", "Mean ± σ", "Error %"],
+        "s3": "3. Transport Comparison (Hot Zipf RPS / p99 ms)",
+        "s4": "4. CPU & OS Memory Consumption (Hot Zipf UDP)",
+        "h4": ["Server", "CPU Avg/Peak", "User/Sys", "RSS Idle/Peak/Set", "RSS +/- (MB/s)", "MinFlt/s", "Threads"],
+        "s5": "5. .NET Runtime & GC Telemetry (Mendako)",
+        "h5": ["Phase", "Alloc MB/s", "Cleanup MB/s", "Heap MB", "LOH MB", "Gen0/1/2 (/s)", "% in GC"],
+        "s6": "6. Benchmark Charts",
+        "fig_prefix": "Figure {idx} — {cap}",
+    },
 }
 
 
@@ -69,7 +320,7 @@ def _fmt_int(val: float) -> str:
     return f"{val:,.0f}".replace(",", " ")
 
 
-def plot_cold_vs_hot(servers: dict[str, Any], out_dir: Path) -> Path:
+def plot_cold_vs_hot(servers: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> Path:
     names = list(servers.keys())
     labels = [servers[s]["display_name"] for s in names]
     cold_qps = [float(servers[s].get("cold", {}).get("qps", 0)) for s in names]
@@ -81,16 +332,15 @@ def plot_cold_vs_hot(servers: dict[str, Any], out_dir: Path) -> Path:
 
     x = np.arange(len(names))
     width = 0.36
-
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.5, 5.8), gridspec_kw={"width_ratios": [1.55, 1.0]})
 
     bars1 = ax1.bar(
         x - width / 2, cold_qps, width, yerr=cold_err, capsize=4,
-        label="Холодный кэш (Cold UDP)", color="#60A5FA", edgecolor="#1D4ED8", linewidth=0.7, alpha=0.92,
+        label=tr["c1_cold"], color="#60A5FA", edgecolor="#1D4ED8", linewidth=0.7, alpha=0.92,
     )
     bars2 = ax1.bar(
         x + width / 2, hot_qps, width, yerr=hot_err, capsize=4,
-        label="Горячий кэш (Hot Zipf UDP)", color="#22C55E", edgecolor="#15803D", linewidth=0.7, alpha=0.92,
+        label=tr["c1_hot"], color="#22C55E", edgecolor="#15803D", linewidth=0.7, alpha=0.92,
     )
 
     max_y = max(hot_qps + cold_qps + [1.0])
@@ -117,23 +367,22 @@ def plot_cold_vs_hot(servers: dict[str, Any], out_dir: Path) -> Path:
                 ha="center", va="bottom", fontsize=8, color="#14532D", fontweight="bold",
             )
 
-    ax1.set_title("Пропускная способность: Холодный vs Горячий кэш (среднее ± σ)", pad=10, fontweight="bold")
-    ax1.set_ylabel("Запросов в секунду (RPS)")
+    ax1.set_title(tr["c1_title"], pad=10, fontweight="bold")
+    ax1.set_ylabel(tr["c1_ylabel"])
     ax1.set_xticks(x)
     ax1.set_xticklabels(labels, rotation=15, ha="right")
     ax1.legend(loc="upper left")
 
-    # Right panel: Cache hit % + Valid answer %
     y_pos = np.arange(len(names))
     h_bar = 0.34
-    ax2.barh(y_pos - h_bar / 2, hot_hits, h_bar, label="Попадания в кэш (Hot Hit %)", color="#0EA5E9", edgecolor="#0369A1", linewidth=0.7)
-    ax2.barh(y_pos + h_bar / 2, hot_valid, h_bar, label="Успешные ответы (Valid %)", color="#10B981", edgecolor="#047857", linewidth=0.7)
+    ax2.barh(y_pos - h_bar / 2, hot_hits, h_bar, label=tr["c1_hit"], color="#0EA5E9", edgecolor="#0369A1", linewidth=0.7)
+    ax2.barh(y_pos + h_bar / 2, hot_valid, h_bar, label=tr["c1_valid"], color="#10B981", edgecolor="#047857", linewidth=0.7)
     ax2.set_xlim(0, 118)
     ax2.set_yticks(y_pos)
     ax2.set_yticklabels(labels)
     ax2.invert_yaxis()
-    ax2.set_xlabel("Доля (%)")
-    ax2.set_title("Эффективность кэша и доля валидных ответов", pad=10, fontweight="bold")
+    ax2.set_xlabel(tr["c1_xlabel2"])
+    ax2.set_title(tr["c1_title2"], pad=10, fontweight="bold")
     for idx in range(len(names)):
         ax2.text(hot_hits[idx] + 1.5, idx - h_bar / 2, f"{hot_hits[idx]:.1f}%", va="center", fontsize=8, color="#0369A1")
         ax2.text(hot_valid[idx] + 1.5, idx + h_bar / 2, f"{hot_valid[idx]:.1f}%", va="center", fontsize=8, color="#047857")
@@ -146,9 +395,8 @@ def plot_cold_vs_hot(servers: dict[str, Any], out_dir: Path) -> Path:
     return out
 
 
-def plot_ramp(servers: dict[str, Any], out_dir: Path) -> Path:
+def plot_ramp(servers: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> Path:
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.5, 5.8))
-
     any_ramp = False
     for key, srv in servers.items():
         ramp = srv.get("ramp", [])
@@ -164,24 +412,23 @@ def plot_ramp(servers: dict[str, Any], out_dir: Path) -> Path:
         color = _srv_color(key)
         ax1.plot(rps, p99, marker="o", linewidth=2.3, markersize=6, color=color, label=f"{srv['display_name']} (p99)")
         ax1.plot(rps, p50, linestyle="--", marker=".", linewidth=1.3, alpha=0.65, color=color)
-
         ax2.plot(target_rps, jitter_ratio, marker="s", linewidth=2.2, markersize=5.5, color=color, label=srv["display_name"])
 
     if any_ramp:
         ax1.set_yscale("log")
-        ax1.set_title("Кривые насыщения: Задержка (p99 сплошная / p50 пунктир) vs RPS", pad=10, fontweight="bold")
-        ax1.set_xlabel("Достигнутая пропускная способность (RPS)")
-        ax1.set_ylabel("Задержка, мс (лог. шкала)")
+        ax1.set_title(tr["c2_title1"], pad=10, fontweight="bold")
+        ax1.set_xlabel(tr["c2_xlabel1"])
+        ax1.set_ylabel(tr["c2_ylabel1"])
         ax1.legend(loc="upper left", fontsize=8.5)
 
         ax2.set_yscale("log")
-        ax2.set_title("Стабильность хвоста задержек (индекс джиттера p99 / p50)", pad=10, fontweight="bold")
-        ax2.set_xlabel("Целевая нагрузка (RPS)")
-        ax2.set_ylabel("Коэффициент p99 / p50 (лог. шкала)")
+        ax2.set_title(tr["c2_title2"], pad=10, fontweight="bold")
+        ax2.set_xlabel(tr["c2_xlabel2"])
+        ax2.set_ylabel(tr["c2_ylabel2"])
         ax2.legend(loc="upper left", fontsize=8.5)
     else:
-        ax1.text(0.5, 0.5, "Нет данных ступенчатой нагрузки", ha="center", va="center", transform=ax1.transAxes)
-        ax2.text(0.5, 0.5, "Нет данных ступенчатой нагрузки", ha="center", va="center", transform=ax2.transAxes)
+        ax1.text(0.5, 0.5, tr["no_ramp"], ha="center", va="center", transform=ax1.transAxes)
+        ax2.text(0.5, 0.5, tr["no_ramp"], ha="center", va="center", transform=ax2.transAxes)
 
     fig.tight_layout()
     out = out_dir / "02_ramp_latency_vs_rps.png"
@@ -190,7 +437,7 @@ def plot_ramp(servers: dict[str, Any], out_dir: Path) -> Path:
     return out
 
 
-def plot_transports(servers: dict[str, Any], out_dir: Path) -> Path:
+def plot_transports(servers: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> Path:
     names = list(servers.keys())
     labels = [servers[s]["display_name"] for s in names]
     present = [p for p in TRANSPORT_ORDER if any(p in servers[s].get("transports", {}) for s in names)]
@@ -198,8 +445,6 @@ def plot_transports(servers: dict[str, Any], out_dir: Path) -> Path:
         present = TRANSPORT_ORDER
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15.0, 5.8), gridspec_kw={"width_ratios": [1.15, 1.25]})
-
-    # Left: Normalized heatmap of RPS + exact RPS / p50 label inside each cell
     mat_norm = np.zeros((len(names), len(present)))
     annot = np.empty((len(names), len(present)), dtype=object)
 
@@ -207,12 +452,12 @@ def plot_transports(servers: dict[str, Any], out_dir: Path) -> Path:
         col_vals = [float(servers[s].get("transports", {}).get(proto, {}).get("qps", 0.0)) for s in names]
         col_max = max(col_vals) if max(col_vals) > 0 else 1.0
         for i, s in enumerate(names):
-            tr = servers[s].get("transports", {}).get(proto)
-            if tr and tr.get("qps", 0) > 0:
-                qps = float(tr["qps"])
-                p99_ms = float(tr.get("p99_ms", 0))
+            t_data = servers[s].get("transports", {}).get(proto)
+            if t_data and t_data.get("qps", 0) > 0:
+                qps = float(t_data["qps"])
+                p99_ms = float(t_data.get("p99_ms", 0))
                 mat_norm[i, j] = (qps / col_max) * 100.0
-                annot[i, j] = f"{_fmt_int(qps)}\n(p99: {p99_ms:.1f} мс)"
+                annot[i, j] = f"{_fmt_int(qps)}\n(p99: {p99_ms:.1f} {tr['ms']})"
             else:
                 mat_norm[i, j] = np.nan
                 annot[i, j] = "—"
@@ -221,32 +466,19 @@ def plot_transports(servers: dict[str, Any], out_dir: Path) -> Path:
     cmap = sns.color_palette("YlGn", as_cmap=True)
     cmap.set_bad("#F1F5F9")
     sns.heatmap(
-        mat_norm,
-        mask=mask,
-        annot=annot,
-        fmt="",
-        cmap=cmap,
-        vmin=0,
-        vmax=100,
-        linewidths=1.0,
-        linecolor="#FFFFFF",
-        cbar_kws={"label": "Относительно лидера в транспорте (%)"},
-        ax=ax1,
-        annot_kws={"fontsize": 8.5, "fontweight": "bold"},
+        mat_norm, mask=mask, annot=annot, fmt="", cmap=cmap, vmin=0, vmax=100,
+        linewidths=1.0, linecolor="#FFFFFF", cbar_kws={"label": tr["c3_cbar"]},
+        ax=ax1, annot_kws={"fontsize": 8.5, "fontweight": "bold"},
     )
     ax1.set_xticklabels([TRANSPORT_LABELS[p] for p in present], fontweight="bold")
     ax1.set_yticklabels(labels, rotation=0)
-    ax1.set_title("Тепловая карта транспортов: RPS и задержка p99", pad=10, fontweight="bold")
+    ax1.set_title(tr["c3_title1"], pad=10, fontweight="bold")
 
-    # Right: Grouped log-scale bar comparison
     x = np.arange(len(present))
     n = len(names)
     width = 0.78 / max(1, n)
     for i, key in enumerate(names):
-        vals = []
-        for proto in present:
-            tr = servers[key].get("transports", {}).get(proto, {})
-            vals.append(max(0.0, float(tr.get("qps", 0.0))))
+        vals = [max(0.0, float(servers[key].get("transports", {}).get(proto, {}).get("qps", 0.0))) for proto in present]
         offset = (i - (n - 1) / 2) * width
         bars = ax2.bar(
             x + offset, vals, width * 0.92,
@@ -257,8 +489,7 @@ def plot_transports(servers: dict[str, Any], out_dir: Path) -> Path:
             if h > 0:
                 lbl = f"{h/1000:.1f}k" if h >= 1000 else f"{h:.0f}"
                 ax2.annotate(
-                    lbl,
-                    xy=(b.get_x() + b.get_width() / 2, h),
+                    lbl, xy=(b.get_x() + b.get_width() / 2, h),
                     xytext=(0, 3), textcoords="offset points",
                     ha="center", va="bottom", fontsize=6.5, color="#334155", rotation=75,
                 )
@@ -270,8 +501,8 @@ def plot_transports(servers: dict[str, Any], out_dir: Path) -> Path:
     ) * 3.0))
     ax2.set_xticks(x)
     ax2.set_xticklabels([TRANSPORT_LABELS[p] for p in present], fontweight="bold")
-    ax2.set_ylabel("Запросов в секунду (RPS, лог. шкала)")
-    ax2.set_title("Сравнение пропускной способности по протоколам", pad=10, fontweight="bold")
+    ax2.set_ylabel(tr["c3_ylabel2"])
+    ax2.set_title(tr["c3_title2"], pad=10, fontweight="bold")
     ax2.legend(loc="upper right", ncol=2, fontsize=8)
 
     fig.tight_layout()
@@ -281,14 +512,12 @@ def plot_transports(servers: dict[str, Any], out_dir: Path) -> Path:
     return out
 
 
-def plot_detailed_percentiles(servers: dict[str, Any], out_dir: Path) -> Path:
+def plot_detailed_percentiles(servers: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> Path:
     pct_keys = ["p10_ms", "p25_ms", "p50_ms", "p75_ms", "p90_ms", "p95_ms", "p99_ms", "p999_ms"]
     pct_labels = ["p10", "p25", "p50", "p75", "p90", "p95", "p99", "p99.9"]
     xs = np.arange(len(pct_keys))
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.5, 5.8))
-
-    # Left: Percentile profile curve (Hot Cache) + shaded min-max band? Curve across percentiles
     for key, srv in servers.items():
         hot = srv.get("hot", {})
         if not hot:
@@ -299,12 +528,11 @@ def plot_detailed_percentiles(servers: dict[str, Any], out_dir: Path) -> Path:
     ax1.set_yscale("log")
     ax1.set_xticks(xs)
     ax1.set_xticklabels(pct_labels)
-    ax1.set_ylabel("Задержка, мс (лог. шкала)")
-    ax1.set_xlabel("Процентиль распределения")
-    ax1.set_title("Профиль задержек p10 → p99.9 (Горячий кэш UDP)", pad=10, fontweight="bold")
+    ax1.set_ylabel(tr["c4_ylabel1"])
+    ax1.set_xlabel(tr["c4_xlabel1"])
+    ax1.set_title(tr["c4_title1"], pad=10, fontweight="bold")
     ax1.legend(loc="upper left", fontsize=8.5)
 
-    # Right: Box/whisker range chart [min .. p25 .. p50 .. p75 .. p99] + mean diamond (Hot Cache)
     names = list(servers.keys())
     y_pos = np.arange(len(names))
     for i, key in enumerate(names):
@@ -319,17 +547,13 @@ def plot_detailed_percentiles(servers: dict[str, Any], out_dir: Path) -> Path:
         p99 = max(0.01, float(hot.get("p99_ms", 1.0)))
         mean = max(0.01, float(hot.get("mean_ms", p50)))
 
-        # Whisker min..p99
         ax2.plot([vmin, p99], [i, i], color=c, linewidth=2.0, alpha=0.65)
         ax2.plot([vmin, vmin], [i - 0.15, i + 0.15], color=c, linewidth=1.8, alpha=0.8)
         ax2.plot([p99, p99], [i - 0.15, i + 0.15], color=c, linewidth=1.8, alpha=0.8)
-        # IQR bar p25..p75
         ax2.barh(i, p75 - p25, left=p25, height=0.42, color=c, alpha=0.35, edgecolor=c, linewidth=1.5)
-        # Median line
         ax2.plot([p50, p50], [i - 0.21, i + 0.21], color="#0F172A", linewidth=2.5, zorder=5)
-        # Mean diamond
         ax2.scatter([mean], [i], marker="D", s=38, color="#FFFFFF", edgecolor="#0F172A", linewidth=1.2, zorder=6)
-        ax2.text(p99 * 1.12, i, f"p50={p50:.2f} / p99={p99:.2f} мс", va="center", fontsize=8, color="#334155")
+        ax2.text(p99 * 1.12, i, f"p50={p50:.2f} / p99={p99:.2f} {tr['ms']}", va="center", fontsize=8, color="#334155")
 
     ax2.set_xscale("log")
     max_p99 = max((float(servers[k].get("hot", {}).get("p99_ms", 1.0)) for k in names), default=10.0)
@@ -337,8 +561,8 @@ def plot_detailed_percentiles(servers: dict[str, Any], out_dir: Path) -> Path:
     ax2.set_yticks(y_pos)
     ax2.set_yticklabels([servers[k]["display_name"] for k in names])
     ax2.invert_yaxis()
-    ax2.set_xlabel("Задержка, мс (лог. шкала) — интервал [min | p25..p75 | p99], медиана ▌, среднее ◇")
-    ax2.set_title("Размах и межквартильный диапазон задержек (Hot UDP)", pad=10, fontweight="bold")
+    ax2.set_xlabel(tr["c4_xlabel2"])
+    ax2.set_title(tr["c4_title2"], pad=10, fontweight="bold")
 
     fig.tight_layout()
     out = out_dir / "04_latency_percentiles_detailed.png"
@@ -347,11 +571,8 @@ def plot_detailed_percentiles(servers: dict[str, Any], out_dir: Path) -> Path:
     return out
 
 
-def plot_memory_and_cpu_over_time(servers: dict[str, Any], out_dir: Path) -> Path:
-    """Динамика потребления памяти (RSS) и загрузки CPU во времени."""
+def plot_memory_and_cpu_over_time(servers: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> Path:
     names = list(servers.keys())
-
-    # Check if high-res per-second timelines exist in hot or cold
     has_hires = any(
         isinstance(servers[s].get("hot", {}).get("rss_timeline"), list)
         and len(servers[s].get("hot", {}).get("rss_timeline", [])) >= 3
@@ -362,6 +583,7 @@ def plot_memory_and_cpu_over_time(servers: dict[str, Any], out_dir: Path) -> Pat
 
     if has_hires:
         max_load_t = 0.0
+        max_t_all = 0.0
         for key in names:
             srv = servers[key]
             c = _srv_color(key)
@@ -374,6 +596,7 @@ def plot_memory_and_cpu_over_time(servers: dict[str, Any], out_dir: Path) -> Pat
 
             if rss_tl:
                 ts = np.array([p[0] for p in rss_tl], dtype=float)
+                max_t_all = max(max_t_all, float(ts[-1]))
                 mean_r = np.array([p[1] for p in rss_tl], dtype=float)
                 std_r = np.array([p[2] if len(p) > 2 else 0.0 for p in rss_tl], dtype=float)
                 ax1.plot(ts, mean_r, linewidth=2.3, color=c, label=srv["display_name"])
@@ -382,6 +605,7 @@ def plot_memory_and_cpu_over_time(servers: dict[str, Any], out_dir: Path) -> Pat
 
             if cpu_tl:
                 ts_c = np.array([p[0] for p in cpu_tl], dtype=float)
+                max_t_all = max(max_t_all, float(ts_c[-1]))
                 mean_c = np.array([p[1] for p in cpu_tl], dtype=float)
                 std_c = np.array([p[2] if len(p) > 2 else 0.0 for p in cpu_tl], dtype=float)
                 ax2.plot(ts_c, mean_c, linewidth=2.2, color=c, label=srv["display_name"])
@@ -392,31 +616,32 @@ def plot_memory_and_cpu_over_time(servers: dict[str, Any], out_dir: Path) -> Pat
             for ax in (ax1, ax2):
                 ax.axvline(max_load_t, color="#475569", linestyle=":", linewidth=1.4)
             y0, y1 = ax1.get_ylim()
+            place_left = max_t_all > 0 and max_load_t > 0.72 * max_t_all
             ax1.annotate(
-                "↓ Спад нагрузки / очистка памяти",
+                tr["c5_cooldown"],
                 xy=(max_load_t, y0 + 0.14 * (y1 - y0)),
-                xytext=(8, 0), textcoords="offset points",
+                xytext=(-8 if place_left else 8, 0), textcoords="offset points",
+                ha="right" if place_left else "left",
                 fontsize=8.5, color="#334155", fontweight="bold",
                 bbox={"boxstyle": "round,pad=0.25", "facecolor": "#F8FAFC", "edgecolor": "#CBD5E1"},
             )
 
-        ax1.set_title("Динамика потребления физической памяти (RSS) во времени (Hot Cache + Settle)", pad=28, fontweight="bold")
-        ax1.set_ylabel("Память процесса RSS (МБ)")
+        ax1.set_title(tr["c5_title1_hr"], pad=28, fontweight="bold")
+        ax1.set_ylabel(tr["c5_ylabel1"])
         ax1.legend(bbox_to_anchor=(0.5, 1.01), loc="lower center", ncol=6, fontsize=8.5)
 
-        ax2.set_title("Динамика загрузки процессора (CPU) во времени", pad=28, fontweight="bold")
-        ax2.set_ylabel("Суммарная загрузка CPU (%)")
-        ax2.set_xlabel("Время от старта теста (сек)")
+        ax2.set_title(tr["c5_title2_hr"], pad=28, fontweight="bold")
+        ax2.set_ylabel(tr["c5_ylabel2_hr"])
+        ax2.set_xlabel(tr["c5_xlabel_hr"])
         ax2.legend(bbox_to_anchor=(0.5, 1.01), loc="lower center", ncol=6, fontsize=8.5)
     else:
-        # Graceful chronological lifecycle fallback across all benchmark stages (works with existing summary.json)
         max_ramp = max((len(servers[s].get("ramp", [])) for s in names), default=0)
         present_tr = [p for p in TRANSPORT_ORDER if any(p in servers[s].get("transports", {}) for s in names)]
 
-        stage_labels = ["Простой", "Cold UDP", "Hot UDP"]
+        stage_labels = [tr["c5_idle"], "Cold UDP", "Hot UDP"]
         stage_labels += [f"Ramp #{i+1}" for i in range(max_ramp)]
         stage_labels += [TRANSPORT_LABELS[p] for p in present_tr]
-        stage_labels.append("Охлаждение")
+        stage_labels.append(tr["c5_settled"])
 
         xs = np.arange(len(stage_labels))
         for key in names:
@@ -426,18 +651,10 @@ def plot_memory_and_cpu_over_time(servers: dict[str, Any], out_dir: Path) -> Pat
             cold = srv.get("cold", {})
             hot = srv.get("hot", {})
             ramp = srv.get("ramp", [])
-            tr = srv.get("transports", {})
+            tr_map = srv.get("transports", {})
 
-            rss_pts: list[float] = [
-                idle,
-                float(cold.get("avg_rss_mb", idle)),
-                float(hot.get("avg_rss_mb", idle)),
-            ]
-            cpu_pts: list[float] = [
-                0.0,
-                float(cold.get("avg_cpu_pct", 0.0)),
-                float(hot.get("avg_cpu_pct", 0.0)),
-            ]
+            rss_pts: list[float] = [idle, float(cold.get("avg_rss_mb", idle)), float(hot.get("avg_rss_mb", idle))]
+            cpu_pts: list[float] = [0.0, float(cold.get("avg_cpu_pct", 0.0)), float(hot.get("avg_cpu_pct", 0.0))]
             for i in range(max_ramp):
                 if i < len(ramp):
                     rss_pts.append(float(ramp[i].get("avg_rss_mb", np.nan)))
@@ -446,9 +663,9 @@ def plot_memory_and_cpu_over_time(servers: dict[str, Any], out_dir: Path) -> Pat
                     rss_pts.append(np.nan)
                     cpu_pts.append(np.nan)
             for proto in present_tr:
-                if proto in tr:
-                    rss_pts.append(float(tr[proto].get("avg_rss_mb", np.nan)))
-                    cpu_pts.append(float(tr[proto].get("avg_cpu_pct", np.nan)))
+                if proto in tr_map:
+                    rss_pts.append(float(tr_map[proto].get("avg_rss_mb", np.nan)))
+                    cpu_pts.append(float(tr_map[proto].get("avg_cpu_pct", np.nan)))
                 else:
                     rss_pts.append(np.nan)
                     cpu_pts.append(np.nan)
@@ -460,15 +677,15 @@ def plot_memory_and_cpu_over_time(servers: dict[str, Any], out_dir: Path) -> Pat
 
         ax1.set_xticks(xs)
         ax1.set_xticklabels(stage_labels, rotation=22, ha="right", fontsize=8.5)
-        ax1.set_ylabel("Память процесса RSS (МБ)")
-        ax1.set_title("Эволюция потребления памяти (RSS) по этапам прогона", pad=28, fontweight="bold")
+        ax1.set_ylabel(tr["c5_ylabel1"])
+        ax1.set_title(tr["c5_title1_fb"], pad=28, fontweight="bold")
         ax1.legend(bbox_to_anchor=(0.5, 1.01), loc="lower center", ncol=6, fontsize=8.5)
 
         ax2.set_xticks(xs)
         ax2.set_xticklabels(stage_labels, rotation=22, ha="right", fontsize=8.5)
-        ax2.set_ylabel("Средняя загрузка CPU (%)")
-        ax2.set_xlabel("Хронологические этапы тестирования")
-        ax2.set_title("Эволюция загрузки CPU по этапам прогона", pad=28, fontweight="bold")
+        ax2.set_ylabel(tr["c5_ylabel2_fb"])
+        ax2.set_xlabel(tr["c5_xlabel_fb"])
+        ax2.set_title(tr["c5_title2_fb"], pad=28, fontweight="bold")
         ax2.legend(bbox_to_anchor=(0.5, 1.01), loc="lower center", ncol=6, fontsize=8.5)
 
     fig.tight_layout()
@@ -478,7 +695,7 @@ def plot_memory_and_cpu_over_time(servers: dict[str, Any], out_dir: Path) -> Pat
     return out
 
 
-def plot_cpu_per_core_and_split(servers: dict[str, Any], meta: dict[str, Any], out_dir: Path) -> Path:
+def plot_cpu_per_core_and_split(servers: dict[str, Any], meta: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> Path:
     names = list(servers.keys())
     labels = [servers[s]["display_name"] for s in names]
 
@@ -489,26 +706,24 @@ def plot_cpu_per_core_and_split(servers: dict[str, Any], meta: dict[str, Any], o
 
     fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(16.5, 5.5))
 
-    # 1. Per-core bars
     x = np.arange(len(names))
     w = 0.72 / max(1, len(core_list))
     core_colors = ["#2563EB", "#0EA5E9", "#0D9488", "#8B5CF6", "#D97706", "#DC2626"]
     for idx, cid in enumerate(core_list):
         vals = [float(servers[s].get("hot", {}).get("per_core_cpu_pct", {}).get(cid, 0)) for s in names]
         offset = (idx - (len(core_list) - 1) / 2) * w
-        ax1.bar(x + offset, vals, w * 0.92, label=f"Ядро {cid}", color=core_colors[idx % len(core_colors)], alpha=0.9)
+        ax1.bar(x + offset, vals, w * 0.92, label=f"{tr['c6_core']} {cid}", color=core_colors[idx % len(core_colors)], alpha=0.9)
     ax1.set_xticks(x)
     ax1.set_xticklabels(labels, rotation=18, ha="right")
-    ax1.set_ylabel("Загрузка ядра (%)")
+    ax1.set_ylabel(tr["c6_ylabel1"])
     ax1.set_ylim(0, 112)
-    ax1.set_title(f"Загрузка по ядрам CPU ({meta.get('server_cpus', '?')})", pad=10, fontweight="bold")
+    ax1.set_title(f"{tr['c6_title1']} ({meta.get('server_cpus', '?')})", pad=10, fontweight="bold")
     ax1.legend(loc="upper right", fontsize=8)
 
-    # 2. User vs Kernel space
     user_vals = [float(servers[s].get("hot", {}).get("cpu_user_pct", 0)) for s in names]
     sys_vals = [float(servers[s].get("hot", {}).get("cpu_sys_pct", 0)) for s in names]
-    ax2.bar(x, user_vals, 0.56, label="User space (код сервера)", color="#3B82F6", alpha=0.9)
-    ax2.bar(x, sys_vals, 0.56, bottom=user_vals, label="Kernel space (сокеты / ядро)", color="#F97316", alpha=0.9)
+    ax2.bar(x, user_vals, 0.56, label=tr["c6_user"], color="#3B82F6", alpha=0.9)
+    ax2.bar(x, sys_vals, 0.56, bottom=user_vals, label=tr["c6_sys"], color="#F97316", alpha=0.9)
     for i in range(len(names)):
         tot = user_vals[i] + sys_vals[i]
         if tot > 0:
@@ -516,11 +731,10 @@ def plot_cpu_per_core_and_split(servers: dict[str, Any], meta: dict[str, Any], o
     ax2.set_xticks(x)
     ax2.set_xticklabels(labels, rotation=18, ha="right")
     ax2.set_ylim(0, max((u + s for u, s in zip(user_vals, sys_vals)), default=100.0) * 1.25)
-    ax2.set_ylabel("Процессорное время (%)")
-    ax2.set_title("User vs Kernel Space (Hot UDP)", pad=10, fontweight="bold")
+    ax2.set_ylabel(tr["c6_ylabel2"])
+    ax2.set_title(tr["c6_title2"], pad=10, fontweight="bold")
     ax2.legend(loc="upper right", fontsize=8)
 
-    # 3. Context switches vs OS threads scatter (size proportional to RPS)
     label_offsets = {
         "unbound": (10, -4),
         "coredns": (8, 12),
@@ -537,23 +751,19 @@ def plot_cpu_per_core_and_split(servers: dict[str, Any], meta: dict[str, Any], o
         qps = max(1000.0, float(h.get("qps", 1000.0)))
         max_thr = max(max_thr, threads)
         c = _srv_color(s)
-        ax3.scatter(
-            [threads], [ctx_s], s=max(90, qps / 160.0),
-            color=c, alpha=0.82, edgecolor="#0F172A", linewidth=1.2,
-        )
+        ax3.scatter([threads], [ctx_s], s=max(90, qps / 160.0), color=c, alpha=0.82, edgecolor="#0F172A", linewidth=1.2)
         dx, dy = label_offsets.get(s, (6, 4))
         ax3.annotate(
             f"{servers[s]['display_name']}\n({_fmt_int(qps)} rps)",
-            xy=(threads, ctx_s), xytext=(dx, dy), textcoords="offset points",
-            fontsize=7.6, color="#1E293B",
+            xy=(threads, ctx_s), xytext=(dx, dy), textcoords="offset points", fontsize=7.6, color="#1E293B",
         )
     ax3.set_yscale("symlog", linthresh=300)
     ax3.set_xlim(0, max(20.0, max_thr * 1.18))
     _, cur_y_top = ax3.get_ylim()
     ax3.set_ylim(-50, max(2000.0, cur_y_top * 2.2))
-    ax3.set_xlabel("Максимум потоков ОС (Threads)")
-    ax3.set_ylabel("Переключения контекста / сек (symlog)")
-    ax3.set_title("Цена конкурентности (размер = RPS)", pad=10, fontweight="bold")
+    ax3.set_xlabel(tr["c6_xlabel3"])
+    ax3.set_ylabel(tr["c6_ylabel3"])
+    ax3.set_title(tr["c6_title3"], pad=10, fontweight="bold")
 
     fig.tight_layout()
     out = out_dir / "06_cpu_per_core_and_split.png"
@@ -562,7 +772,7 @@ def plot_cpu_per_core_and_split(servers: dict[str, Any], meta: dict[str, Any], o
     return out
 
 
-def plot_memory_alloc_and_cleanup(servers: dict[str, Any], out_dir: Path) -> Path:
+def plot_memory_alloc_and_cleanup(servers: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> Path:
     names = list(servers.keys())
     labels = [servers[s]["display_name"] for s in names]
 
@@ -575,46 +785,43 @@ def plot_memory_alloc_and_cleanup(servers: dict[str, Any], out_dir: Path) -> Pat
 
     fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(16.5, 5.5))
 
-    # 1. Dumbbell trajectory: Idle -> Peak -> Settled
     y = np.arange(len(names))
     for i in range(len(names)):
         lo = min(idle_rss[i], peak_rss[i], settled_rss[i])
         hi = max(idle_rss[i], peak_rss[i], settled_rss[i])
         ax1.plot([lo, hi], [i, i], color="#94A3B8", linewidth=2.2, zorder=1)
-    ax1.scatter(idle_rss, y, s=70, color="#64748B", label="Простой (Idle)", zorder=3)
-    ax1.scatter(peak_rss, y, s=90, marker="^", color="#DC2626", label="Пик под нагрузкой", zorder=4)
-    ax1.scatter(settled_rss, y, s=75, marker="s", color="#16A34A", label="После спада (Settled)", zorder=5)
+    ax1.scatter(idle_rss, y, s=70, color="#64748B", label=tr["c7_idle"], zorder=3)
+    ax1.scatter(peak_rss, y, s=90, marker="^", color="#DC2626", label=tr["c7_peak"], zorder=4)
+    ax1.scatter(settled_rss, y, s=75, marker="s", color="#16A34A", label=tr["c7_settled"], zorder=5)
     for i in range(len(names)):
         recl = max(0.0, peak_rss[i] - settled_rss[i])
-        ax1.text(peak_rss[i] + 3, i, f"{peak_rss[i]:.0f} МБ (-{recl:.1f})", va="center", fontsize=8, color="#334155")
+        ax1.text(peak_rss[i] + 3, i, f"{peak_rss[i]:.0f} {tr['mb']} (-{recl:.1f})", va="center", fontsize=8, color="#334155")
     ax1.set_yticks(y)
     ax1.set_yticklabels(labels)
     ax1.invert_yaxis()
-    ax1.set_xlim(0, max(peak_rss + [50.0]) * 1.28)
-    ax1.set_xlabel("Физическая память RSS (МБ)")
-    ax1.set_title("Жизненный цикл RSS памяти", pad=10, fontweight="bold")
+    ax1.set_xlim(0, max(peak_rss + [50.0]) * 1.32)
+    ax1.set_xlabel(tr["c7_xlabel1"])
+    ax1.set_title(tr["c7_title1"], pad=10, fontweight="bold")
     ax1.legend(loc="lower right", fontsize=8)
 
-    # 2. RSS Alloc vs Cleanup rates
     x = np.arange(len(names))
     w = 0.36
-    ax2.bar(x - w / 2, alloc_rate, w, label="Рост RSS (+МБ/с)", color="#EF4444", alpha=0.88)
-    ax2.bar(x + w / 2, cleanup_rate, w, label="Очистка RSS (-МБ/с)", color="#10B981", alpha=0.88)
+    ax2.bar(x - w / 2, alloc_rate, w, label=tr["c7_alloc"], color="#EF4444", alpha=0.88)
+    ax2.bar(x + w / 2, cleanup_rate, w, label=tr["c7_clean"], color="#10B981", alpha=0.88)
     ax2.set_xticks(x)
     ax2.set_xticklabels(labels, rotation=18, ha="right")
-    ax2.set_ylabel("Скорость изменения (МБ/с)")
-    ax2.set_title("Интенсивность роста vs очистки RSS", pad=10, fontweight="bold")
+    ax2.set_ylabel(tr["c7_ylabel2"])
+    ax2.set_title(tr["c7_title2"], pad=10, fontweight="bold")
     ax2.legend(loc="upper right", fontsize=8)
 
-    # 3. Minor Page Faults / s
     bars3 = ax3.bar(x, minflt, 0.56, color=[_srv_color(s) for s in names], alpha=0.9)
     for b in bars3:
         h = b.get_height()
-        ax3.annotate(f"{h:,.0f}", xy=(b.get_x() + b.get_width() / 2, h), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=8)
+        ax3.annotate(_fmt_int(h), xy=(b.get_x() + b.get_width() / 2, h), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=8)
     ax3.set_xticks(x)
     ax3.set_xticklabels(labels, rotation=18, ha="right")
-    ax3.set_ylabel("Страничных ошибок / сек")
-    ax3.set_title("Частота Minor Page Faults (ОС)", pad=10, fontweight="bold")
+    ax3.set_ylabel(tr["c7_ylabel3"])
+    ax3.set_title(tr["c7_title3"], pad=10, fontweight="bold")
 
     fig.tight_layout()
     out = out_dir / "07_memory_alloc_and_cleanup.png"
@@ -623,7 +830,7 @@ def plot_memory_alloc_and_cleanup(servers: dict[str, Any], out_dir: Path) -> Pat
     return out
 
 
-def plot_mendako_dotnet_gc(servers: dict[str, Any], out_dir: Path) -> Path | None:
+def plot_mendako_dotnet_gc(servers: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> Path | None:
     mendako = servers.get("mendako")
     if not mendako:
         return None
@@ -634,9 +841,9 @@ def plot_mendako_dotnet_gc(servers: dict[str, Any], out_dir: Path) -> Path | Non
             phases.append(mendako[k])
             phase_labels.append(lbl)
     for proto in TRANSPORT_ORDER:
-        tr = mendako.get("transports", {}).get(proto, {})
-        if "dotnet_alloc_rate_mb_s" in tr:
-            phases.append(tr)
+        t_data = mendako.get("transports", {}).get(proto, {})
+        if "dotnet_alloc_rate_mb_s" in t_data:
+            phases.append(t_data)
             phase_labels.append(TRANSPORT_LABELS[proto])
     if not phases:
         return None
@@ -654,8 +861,8 @@ def plot_mendako_dotnet_gc(servers: dict[str, Any], out_dir: Path) -> Path | Non
     x = np.arange(len(phases))
     w = 0.36
 
-    b1 = ax1.bar(x - w / 2, alloc, w, label="Аллокация .NET (МБ/с)", color="#F59E0B", alpha=0.92)
-    b2 = ax1.bar(x + w / 2, cleanup, w, label="Очистка GC (МБ/с)", color="#16A34A", alpha=0.92)
+    b1 = ax1.bar(x - w / 2, alloc, w, label=tr["c8_alloc"], color="#F59E0B", alpha=0.92)
+    b2 = ax1.bar(x + w / 2, cleanup, w, label=tr["c8_clean"], color="#16A34A", alpha=0.92)
     for i, b in enumerate(b1):
         h = b.get_height()
         ax1.annotate(f"{h:.1f}\n(GC {gc_pct[i]:.1f}%)", xy=(b.get_x() + b.get_width() / 2, h), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=7.5)
@@ -665,22 +872,23 @@ def plot_mendako_dotnet_gc(servers: dict[str, Any], out_dir: Path) -> Path | Non
     ax1.set_xticks(x)
     ax1.set_xticklabels(phase_labels)
     ax1.set_ylim(0, max(alloc + cleanup + [1.0]) * 1.25)
-    ax1.set_ylabel("Скорость (МБ/с)")
-    ax1.set_title("Mendako .NET: Скорость аллокаций vs Очистка GC", pad=10, fontweight="bold")
+    ax1.set_ylabel(tr["c8_ylabel1"])
+    ax1.set_title(tr["c8_title1"], pad=10, fontweight="bold")
     ax1.legend(loc="upper right", fontsize=8.5)
 
-    ax2.bar(x - w / 2, heap, w, label="GC Куча (Heap МБ)", color="#2563EB", alpha=0.88)
-    ax2.bar(x + w / 2, loh, w, label="Большие объекты (LOH МБ)", color="#8B5CF6", alpha=0.88)
+    ax2.bar(x - w / 2, heap, w, label=tr["c8_heap"], color="#2563EB", alpha=0.88)
+    ax2.bar(x + w / 2, loh, w, label=tr["c8_loh"], color="#8B5CF6", alpha=0.88)
     ax2_r = ax2.twinx()
-    ax2_r.plot(x, gen0, marker="o", color="#DC2626", linewidth=2.0, label="Gen0 / с")
-    ax2_r.plot(x, gen1, marker="s", color="#D97706", linewidth=1.6, linestyle="--", label="Gen1 / с")
-    ax2_r.plot(x, gen2, marker="^", color="#0F172A", linewidth=1.5, linestyle=":", label="Gen2 / с")
+    gunit = tr["c8_gen"]
+    ax2_r.plot(x, gen0, marker="o", color="#DC2626", linewidth=2.0, label=f"Gen0 / {gunit}")
+    ax2_r.plot(x, gen1, marker="s", color="#D97706", linewidth=1.6, linestyle="--", label=f"Gen1 / {gunit}")
+    ax2_r.plot(x, gen2, marker="^", color="#0F172A", linewidth=1.5, linestyle=":", label=f"Gen2 / {gunit}")
     ax2_r.spines["top"].set_visible(False)
-    ax2_r.set_ylabel("Частота сборок GC (сборок / сек)")
+    ax2_r.set_ylabel(tr["c8_ylabel2r"])
     ax2.set_xticks(x)
     ax2.set_xticklabels(phase_labels)
-    ax2.set_ylabel("Размер управляемой памяти (МБ)")
-    ax2.set_title("Mendako .NET: Куча (Heap/LOH) и поколения GC", pad=10, fontweight="bold")
+    ax2.set_ylabel(tr["c8_ylabel2"])
+    ax2.set_title(tr["c8_title2"], pad=10, fontweight="bold")
 
     h1, l1 = ax2.get_legend_handles_labels()
     h2, l2 = ax2_r.get_legend_handles_labels()
@@ -693,10 +901,8 @@ def plot_mendako_dotnet_gc(servers: dict[str, Any], out_dir: Path) -> Path | Non
     return out
 
 
-def plot_radar_and_pareto(servers: dict[str, Any], out_dir: Path) -> Path:
+def plot_radar_and_pareto(servers: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> Path:
     names = list(servers.keys())
-
-    # 5 normalized axes (higher = better)
     metrics_raw = {
         "cold_qps": [max(0.0, float(servers[s].get("cold", {}).get("qps", 0))) for s in names],
         "hot_qps": [max(0.0, float(servers[s].get("hot", {}).get("qps", 0))) for s in names],
@@ -707,20 +913,10 @@ def plot_radar_and_pareto(servers: dict[str, Any], out_dir: Path) -> Path:
             for s in names
         ],
     }
-    norm = {}
-    for k, arr in metrics_raw.items():
-        mx = max(arr) if max(arr) > 0 else 1.0
-        norm[k] = [v / mx for v in arr]
+    norm = {k: [v / (max(arr) if max(arr) > 0 else 1.0) for v in arr] for k, arr in metrics_raw.items()}
 
-    categories = [
-        "Холодный\nRPS",
-        "Горячий\nRPS",
-        "Низкая p99\nзадержка",
-        "Экономия\nпамяти",
-        "Эффективность\nCPU",
-    ]
-    n_cats = len(categories)
-    angles = np.linspace(0, 2 * np.pi, n_cats, endpoint=False).tolist()
+    categories = tr["c9_cats"]
+    angles = np.linspace(0, 2 * np.pi, len(categories), endpoint=False).tolist()
     angles += angles[:1]
 
     fig = plt.figure(figsize=(15.0, 6.2))
@@ -745,10 +941,9 @@ def plot_radar_and_pareto(servers: dict[str, Any], out_dir: Path) -> Path:
     ax1.set_ylim(0, 1.08)
     ax1.set_yticks([0.25, 0.5, 0.75, 1.0])
     ax1.set_yticklabels(["25%", "50%", "75%", "100%"], fontsize=7.5, color="#64748B")
-    ax1.set_title("Интегральный профиль серверов (больше = лучше)", pad=18, fontweight="bold")
+    ax1.set_title(tr["c9_title1"], pad=18, fontweight="bold")
     ax1.legend(loc="upper center", bbox_to_anchor=(0.5, -0.14), ncol=3, fontsize=8)
 
-    # Right: Pareto scatter — Peak RSS (MB) vs CPU cost per 10k req/s
     ax2 = fig.add_subplot(122)
     max_rss_val = 0.0
     max_cpu_cost = 0.0
@@ -766,9 +961,9 @@ def plot_radar_and_pareto(servers: dict[str, Any], out_dir: Path) -> Path:
             f"{servers[key]['display_name']}\n({_fmt_int(qps)} rps)",
             xy=(rss, cpu_per_10k), xytext=(8, 4), textcoords="offset points", fontsize=8.5, color="#1E293B",
         )
-    ax2.set_xlabel("Пиковое потребление памяти RSS (МБ) — меньше лучше ←")
-    ax2.set_ylabel("Затраты CPU (%) на 10 000 RPS — меньше лучше ↓")
-    ax2.set_title("Баланс Парето: Память vs Стоимость CPU под нагрузкой", pad=10, fontweight="bold")
+    ax2.set_xlabel(tr["c9_xlabel2"])
+    ax2.set_ylabel(tr["c9_ylabel2"])
+    ax2.set_title(tr["c9_title2"], pad=10, fontweight="bold")
     ax2.set_xlim(0, max(50.0, max_rss_val * 1.24))
     ax2.set_ylim(0, max(10.0, max_cpu_cost * 1.20))
 
@@ -779,124 +974,99 @@ def plot_radar_and_pareto(servers: dict[str, Any], out_dir: Path) -> Path:
     return out
 
 
-def _format_host_lines(meta: dict[str, Any]) -> list[str]:
+def _format_host_lines(meta: dict[str, Any], tr: dict[str, Any]) -> list[str]:
     host = meta.get("host") or {}
     if not host:
         return []
     cpu_model = str(host.get("cpu_model") or "—")
     cores = host.get("cpu_cores_total") or "?"
     ram = host.get("ram_total_gb")
-    ram_str = f"{ram:.1f} ГБ RAM" if ram else "RAM —"
+    ram_str = f"{ram:.1f} {tr['host_ram']}" if ram else "RAM —"
     os_name = str(host.get("os") or "—")
     kernel = str(host.get("kernel") or "—")
     arch = str(host.get("arch") or "—")
     dotnet = str(host.get("dotnet_version") or "").strip()
-    line1 = f"Хост ({arch}): CPU {cpu_model} ({cores} vCPU), {ram_str}"
-    line2 = f"ОС: {os_name} (ядро {kernel})" + (f"   |   .NET SDK/Runtime: {dotnet}" if dotnet else "")
+    line1 = f"{tr['host_hdr']} ({arch}): CPU {cpu_model} ({cores} vCPU), {ram_str}"
+    line2 = f"{tr['host_os']}: {os_name} ({tr['host_kernel']} {kernel})" + (f"   |   .NET: {dotnet}" if dotnet else "")
     return [line1, line2]
 
 
-def write_markdown_report(summary: dict[str, Any], out_dir: Path) -> None:
+def write_markdown_report(summary: dict[str, Any], out_path: Path, tr: dict[str, Any]) -> None:
     meta = summary.get("meta", {})
     servers = summary.get("servers", {})
-    host_lines = _format_host_lines(meta)
+    host_lines = _format_host_lines(meta, tr)
     lines = [
-        "# Результаты бенчмарков DNS-серверов",
+        tr["md_title"],
         "",
-        (
-            f"- **Пресет**: `{meta.get('preset', '?')}` | **Повторы**: `{meta.get('repeats', '?')}` "
-            f"| **Пауза охлаждения**: `{meta.get('cooldown_secs', '?')}с` "
-            f"| **Задержка апстрима**: `{meta.get('upstream_delay_ms', '?')} мс`"
+        tr["md_meta1"].format(
+            preset=meta.get("preset", "?"), repeats=meta.get("repeats", "?"),
+            cool=meta.get("cooldown_secs", "?"), delay=meta.get("upstream_delay_ms", "?"),
         ),
-        (
-            f"- **Привязка ядер**: сервер `{meta.get('server_cpus', '?')}`, генератор нагрузки `{meta.get('load_cpus', '?')}` "
-            f"| **Дата (UTC)**: `{meta.get('timestamp_utc', '?')}`"
+        tr["md_meta2"].format(
+            scpu=meta.get("server_cpus", "?"), lcpu=meta.get("load_cpus", "?"),
+            ts=meta.get("timestamp_utc", "?"),
         ),
     ]
     for hl in host_lines:
         lines.append(f"- **{hl.split(':', 1)[0]}**: {hl.split(':', 1)[1].strip()}")
-    lines.extend([
-        "",
-        "## 1. Пропускная способность и надёжность (UDP, среднее ± σ)",
-        "",
-        "| Сервер | Cold RPS (mean ± σ) | Cold Valid % | Hot RPS (mean ± σ) | Hot Valid % | Hit % | Ускорение кэша |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ])
+    lines.extend(["", f"## {tr['s1']}", "", "| " + " | ".join(tr["h1"]) + " |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"])
     for srv in servers.values():
-        c = srv.get("cold", {})
-        h = srv.get("hot", {})
-        cq = float(c.get("qps", 0))
-        hq = float(h.get("qps", 0))
-        speedup = (hq / cq) if cq > 0 else 0.0
+        c, h = srv.get("cold", {}), srv.get("hot", {})
+        cq, hq = float(c.get("qps", 0)), float(h.get("qps", 0))
+        sp = (hq / cq) if cq > 0 else 0.0
         lines.append(
-            f"| {srv['display_name']} "
-            f"| {cq:,.0f} ± {c.get('qps_std', 0):,.0f} | {c.get('valid_success_pct', 0):.1f}% "
+            f"| {srv['display_name']} | {cq:,.0f} ± {c.get('qps_std', 0):,.0f} | {c.get('valid_success_pct', 0):.1f}% "
             f"| {hq:,.0f} ± {h.get('qps_std', 0):,.0f} | {h.get('valid_success_pct', 0):.1f}% "
-            f"| {h.get('cache_hit_ratio_pct', 0):.1f}% | ×{speedup:.2f} |"
+            f"| {h.get('cache_hit_ratio_pct', 0):.1f}% | ×{sp:.2f} |"
         )
 
-    lines.extend(["", "## 2. Задержки (Hot Zipf UDP, мс)", "", "| Сервер | p50 | p95 | p99 | p99.9 | Средняя ± σ | Ошибки % |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"])
+    lines.extend(["", f"## {tr['s2']}", "", "| " + " | ".join(tr["h2"]) + " |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
     for srv in servers.values():
         h = srv.get("hot", {})
         lines.append(
-            f"| {srv['display_name']} "
-            f"| {h.get('p50_ms', 0):.2f} | {h.get('p95_ms', 0):.2f} | {h.get('p99_ms', 0):.2f} | {h.get('p999_ms', 0):.2f} "
+            f"| {srv['display_name']} | {h.get('p50_ms', 0):.2f} | {h.get('p75_ms', 0):.2f} "
+            f"| {h.get('p95_ms', 0):.2f} | {h.get('p99_ms', 0):.2f} | {h.get('p999_ms', 0):.2f} "
             f"| {h.get('mean_ms', 0):.2f} ± {h.get('std_ms', 0):.2f} | {h.get('error_rate_pct', 0):.2f}% |"
         )
 
-    lines.extend([
-        "",
-        "## 3. Процессор, память и ОС (Hot Zipf UDP)",
-        "",
-        "| Сервер | Avg CPU | Peak CPU | User / Sys | RSS Простой/Ср/Пик/Спад (МБ) | Рост / Очистка (МБ/с) | MinFlt / с | Потоки |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ])
+    lines.extend(["", f"## {tr['s4']}", "", "| " + " | ".join(tr["h4"]) + " |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"])
     for srv in servers.values():
         h = srv.get("hot", {})
         lines.append(
-            f"| {srv['display_name']} "
-            f"| {h.get('avg_cpu_pct', 0):.1f}% | {h.get('peak_cpu_pct', 0):.1f}% "
+            f"| {srv['display_name']} | {h.get('avg_cpu_pct', 0):.1f}% / {h.get('peak_cpu_pct', 0):.1f}% "
             f"| {h.get('cpu_user_pct', 0):.0f}% / {h.get('cpu_sys_pct', 0):.0f}% "
-            f"| {srv.get('idle_rss_mb', 0):.1f} / {h.get('avg_rss_mb', 0):.1f} / {h.get('peak_rss_mb', 0):.1f} / {h.get('settled_rss_mb', 0):.1f} "
+            f"| {srv.get('idle_rss_mb', 0):.1f} / {h.get('peak_rss_mb', 0):.1f} / {h.get('settled_rss_mb', 0):.1f} "
             f"| {h.get('rss_alloc_rate_mb_s', 0):.2f} / {h.get('rss_cleanup_rate_mb_s', 0):.2f} "
             f"| {h.get('minflt_per_s', 0):,.0f} | {h.get('max_threads', 0):.0f} |"
         )
 
     mendako = servers.get("mendako")
     if mendako and "dotnet_alloc_rate_mb_s" in mendako.get("hot", {}):
-        lines.extend([
-            "",
-            "## 4. Телеметрия .NET GC (Mendako)",
-            "",
-            "| Этап | Аллокация (МБ/с) | Очистка GC (МБ/с) | GC Heap (МБ) | LOH (МБ) | Gen0/с | Gen1/с | Gen2/с | % в GC |",
-            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-        ])
-        rows = [("Cold UDP", mendako.get("cold", {})), ("Hot UDP", mendako.get("hot", {}))]
+        lines.extend(["", f"## {tr['s5']}", "", "| " + " | ".join(tr["h5"]) + " |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"])
+        rows_src = [("Cold UDP", mendako.get("cold", {})), ("Hot UDP", mendako.get("hot", {}))]
         for proto in TRANSPORT_ORDER:
             if proto in mendako.get("transports", {}):
-                rows.append((TRANSPORT_LABELS[proto], mendako["transports"][proto]))
-        for label, d in rows:
+                rows_src.append((TRANSPORT_LABELS[proto], mendako["transports"][proto]))
+        for label, d in rows_src:
             if "dotnet_alloc_rate_mb_s" not in d:
                 continue
             lines.append(
                 f"| {label} | {d.get('dotnet_alloc_rate_mb_s', 0):.2f} | {d.get('dotnet_gc_cleanup_rate_mb_s', 0):.2f} "
                 f"| {d.get('dotnet_gc_heap_mb', 0):.1f} | {d.get('dotnet_loh_mb', 0):.1f} "
-                f"| {d.get('dotnet_gen0_gc_per_s', 0):.2f} | {d.get('dotnet_gen1_gc_per_s', 0):.2f} "
-                f"| {d.get('dotnet_gen2_gc_per_s', 0):.2f} | {d.get('dotnet_time_in_gc_pct', 0):.2f}% |"
+                f"| {d.get('dotnet_gen0_gc_per_s', 0):.1f} / {d.get('dotnet_gen1_gc_per_s', 0):.1f} / {d.get('dotnet_gen2_gc_per_s', 0):.1f} "
+                f"| {d.get('dotnet_time_in_gc_pct', 0):.2f}% |"
             )
 
-    lines.extend(["", "## 5. Сравнение транспортов (Hot Zipf RPS / p95 мс)", "", "| Сервер | UDP | TCP | DoT | DoH | DoQ |", "| --- | ---: | ---: | ---: | ---: | ---: |"])
+    lines.extend(["", f"## {tr['s3']}", "", "| Server | UDP | TCP | DoT | DoH | DoQ |", "| --- | ---: | ---: | ---: | ---: | ---: |"])
     for srv in servers.values():
-        tr = srv.get("transports", {})
-        cells = []
-        for proto in TRANSPORT_ORDER:
-            if proto in tr:
-                cells.append(f"{tr[proto].get('qps', 0):,.0f} / {tr[proto].get('p95_ms', 0):.1f} мс")
-            else:
-                cells.append("—")
+        t_map = srv.get("transports", {})
+        cells = [
+            f"{t_map[p].get('qps', 0):,.0f} / {t_map[p].get('p99_ms', 0):.1f} {tr['ms']}" if p in t_map else "—"
+            for p in TRANSPORT_ORDER
+        ]
         lines.append(f"| {srv['display_name']} | " + " | ".join(cells) + " |")
 
-    (out_dir / "REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _find_dejavu_fonts() -> tuple[Path, Path, Path]:
@@ -907,28 +1077,34 @@ def _find_dejavu_fonts() -> tuple[Path, Path, Path]:
     return reg, (bold if bold.exists() else reg), (ital if ital.exists() else reg)
 
 
-def write_pdf_report(summary: dict[str, Any], chart_entries: list[tuple[Path, str]], out_dir: Path) -> Path | None:
+def write_pdf_report(
+    summary: dict[str, Any],
+    chart_entries: list[tuple[Path, str]],
+    out_path: Path,
+    tr: dict[str, Any],
+) -> Path | None:
     try:
         from fpdf import FPDF
+        from PIL import Image
     except ImportError:
-        print("fpdf2 is not installed; skipping REPORT.pdf")
+        print("fpdf2 or Pillow missing; skipping PDF generation")
         return None
 
     reg_ttf, bold_ttf, ital_ttf = _find_dejavu_fonts()
     if not reg_ttf.exists():
-        print(f"DejaVuSans.ttf not found at {reg_ttf}; skipping REPORT.pdf")
+        print(f"DejaVuSans.ttf not found at {reg_ttf}; skipping PDF generation")
         return None
 
     meta = summary.get("meta", {})
     servers = summary.get("servers", {})
 
-    class RussianReportPDF(FPDF):
+    class BenchmarkReportPDF(FPDF):
         def header(self) -> None:
             if self.page_no() == 1:
                 return
             self.set_font("DejaVu", "", 8)
             self.set_text_color(100, 116, 139)
-            self.cell(0, 6, "Сравнительный анализ производительности DNS-серверов (Mendako Benchmark Suite)", align="L")
+            self.cell(0, 6, tr["pdf_header"], align="L")
             self.ln(4)
             self.set_draw_color(226, 232, 240)
             self.line(12, self.get_y(), 198, self.get_y())
@@ -938,9 +1114,9 @@ def write_pdf_report(summary: dict[str, Any], chart_entries: list[tuple[Path, st
             self.set_y(-12)
             self.set_font("DejaVu", "", 8)
             self.set_text_color(100, 116, 139)
-            self.cell(0, 8, f"Страница {self.page_no()} из {{nb}}", align="C")
+            self.cell(0, 8, tr["pdf_page"].format(n=self.page_no(), nb="{nb}"), align="C")
 
-    pdf = RussianReportPDF(orientation="P", unit="mm", format="A4")
+    pdf = BenchmarkReportPDF(orientation="P", unit="mm", format="A4")
     pdf.set_margins(12, 12, 12)
     pdf.set_auto_page_break(auto=True, margin=15)
     pdf.alias_nb_pages()
@@ -964,8 +1140,6 @@ def write_pdf_report(summary: dict[str, Any], chart_entries: list[tuple[Path, st
         line_h = 6.2
         if pdf.get_y() + line_h * (len(rows) + 2) > 280:
             pdf.add_page()
-
-        # Header
         pdf.set_fill_color(241, 245, 249)
         pdf.set_draw_color(203, 213, 225)
         pdf.set_text_color(15, 23, 42)
@@ -974,7 +1148,6 @@ def write_pdf_report(summary: dict[str, Any], chart_entries: list[tuple[Path, st
             pdf.cell(cw, 7.0, h_txt, border=1, align=al, fill=True)
         pdf.ln()
 
-        # Body rows
         pdf.set_font("DejaVu", "", 7.8)
         for r_idx, row in enumerate(rows):
             if pdf.get_y() + line_h > 280:
@@ -985,7 +1158,6 @@ def write_pdf_report(summary: dict[str, Any], chart_entries: list[tuple[Path, st
                     pdf.cell(cw, 7.0, h_txt, border=1, align=al, fill=True)
                 pdf.ln()
                 pdf.set_font("DejaVu", "", 7.8)
-
             fill = r_idx % 2 == 1
             pdf.set_fill_color(248, 250, 252) if fill else pdf.set_fill_color(255, 255, 255)
             pdf.set_text_color(30, 41, 59)
@@ -994,37 +1166,38 @@ def write_pdf_report(summary: dict[str, Any], chart_entries: list[tuple[Path, st
             pdf.ln()
         pdf.ln(2)
 
-    # Page 1: Title + Metadata + Tables 1..4
     pdf.add_page()
     pdf.set_font("DejaVu", "B", 16)
     pdf.set_text_color(15, 23, 42)
-    pdf.cell(0, 9, "Отчёт по нагрузочному тестированию DNS-серверов", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 9, tr["pdf_title"], new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("DejaVu", "", 9.5)
     pdf.set_text_color(71, 85, 105)
-    pdf.cell(0, 6, "Сравнительный анализ пропускной способности, задержек, потребления CPU и памяти ОС / GC", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 6, tr["pdf_subtitle"], new_x="LMARGIN", new_y="NEXT")
     pdf.ln(2)
 
-    # Metadata summary card
     pdf.set_fill_color(248, 250, 252)
     pdf.set_draw_color(203, 213, 225)
     meta_lines = [
-        f"Пресет: {meta.get('preset', '?')}   |   Повторов: {meta.get('repeats', '?')}   |   Пауза охлаждения: {meta.get('cooldown_secs', '?')} с   |   Задержка апстрима: {meta.get('upstream_delay_ms', '?')} мс",
-        f"CPU сервера: {meta.get('server_cpus', '?')}   |   CPU генератора нагрузки (dnspyre): {meta.get('load_cpus', '?')}   |   Дата (UTC): {meta.get('timestamp_utc', '?')}",
-    ] + _format_host_lines(meta)
+        tr["meta_line1"].format(
+            preset=meta.get("preset", "?"), repeats=meta.get("repeats", "?"),
+            cool=meta.get("cooldown_secs", "?"), delay=meta.get("upstream_delay_ms", "?"),
+        ),
+        tr["meta_line2"].format(
+            scpu=meta.get("server_cpus", "?"), lcpu=meta.get("load_cpus", "?"),
+            ts=meta.get("timestamp_utc", "?"),
+        ),
+    ] + _format_host_lines(meta, tr)
     pdf.set_font("DejaVu", "", 8.0)
     pdf.set_text_color(30, 41, 59)
     for ml in meta_lines:
         pdf.multi_cell(0, 5.2, ml, border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
     pdf.ln(2)
 
-    # Table 1: Throughput
-    section_title("1. Пропускная способность и эффективность кэширования (UDP)")
+    section_title(tr["s1"])
     t1_rows = []
     for srv in servers.values():
-        c = srv.get("cold", {})
-        h = srv.get("hot", {})
-        cq = float(c.get("qps", 0))
-        hq = float(h.get("qps", 0))
+        c, h = srv.get("cold", {}), srv.get("hot", {})
+        cq, hq = float(c.get("qps", 0)), float(h.get("qps", 0))
         sp = hq / cq if cq > 0 else 0.0
         t1_rows.append([
             srv["display_name"],
@@ -1035,56 +1208,32 @@ def write_pdf_report(summary: dict[str, Any], chart_entries: list[tuple[Path, st
             f"{h.get('cache_hit_ratio_pct', 0):.1f}%",
             f"×{sp:.2f}",
         ])
-    draw_table(
-        ["Сервер", "Cold RPS ± σ", "Cold Valid", "Hot RPS ± σ", "Hot Valid", "Кэш-хиты", "Ускорение"],
-        t1_rows,
-        [32, 34, 21, 36, 21, 22, 20],
-        ["L", "R", "R", "R", "R", "R", "R"],
-    )
+    draw_table(tr["h1"], t1_rows, [32, 34, 21, 36, 21, 22, 20], ["L", "R", "R", "R", "R", "R", "R"])
 
-    # Table 2: Latencies
-    section_title("2. Процентили задержек (Hot Zipf UDP, мс)")
+    section_title(tr["s2"])
     t2_rows = []
     for srv in servers.values():
         h = srv.get("hot", {})
         t2_rows.append([
             srv["display_name"],
-            f"{h.get('p50_ms', 0):.2f}",
-            f"{h.get('p75_ms', 0):.2f}",
-            f"{h.get('p95_ms', 0):.2f}",
-            f"{h.get('p99_ms', 0):.2f}",
-            f"{h.get('p999_ms', 0):.2f}",
-            f"{h.get('mean_ms', 0):.2f} ± {h.get('std_ms', 0):.2f}",
-            f"{h.get('error_rate_pct', 0):.2f}%",
+            f"{h.get('p50_ms', 0):.2f}", f"{h.get('p75_ms', 0):.2f}", f"{h.get('p95_ms', 0):.2f}",
+            f"{h.get('p99_ms', 0):.2f}", f"{h.get('p999_ms', 0):.2f}",
+            f"{h.get('mean_ms', 0):.2f} ± {h.get('std_ms', 0):.2f}", f"{h.get('error_rate_pct', 0):.2f}%",
         ])
-    draw_table(
-        ["Сервер", "p50", "p75", "p95", "p99", "p99.9", "Среднее ± σ", "Ошибки"],
-        t2_rows,
-        [34, 18, 18, 18, 18, 20, 40, 20],
-        ["L", "R", "R", "R", "R", "R", "R", "R"],
-    )
+    draw_table(tr["h2"], t2_rows, [34, 18, 18, 18, 18, 20, 40, 20], ["L", "R", "R", "R", "R", "R", "R", "R"])
 
-    # Table 3: Transports
-    section_title("3. Сравнение протоколов (Hot Zipf RPS / задержка p99 мс)")
+    section_title(tr["s3"])
     t3_rows = []
     for srv in servers.values():
-        tr = srv.get("transports", {})
-        row = [srv["display_name"]]
-        for proto in TRANSPORT_ORDER:
-            if proto in tr:
-                row.append(f"{_fmt_int(tr[proto].get('qps', 0))} / {tr[proto].get('p99_ms', 0):.1f}")
-            else:
-                row.append("—")
+        t_map = srv.get("transports", {})
+        row = [srv["display_name"]] + [
+            f"{_fmt_int(t_map[p].get('qps', 0))} / {t_map[p].get('p99_ms', 0):.1f}" if p in t_map else "—"
+            for p in TRANSPORT_ORDER
+        ]
         t3_rows.append(row)
-    draw_table(
-        ["Сервер", "UDP", "TCP", "DoT", "DoH", "DoQ"],
-        t3_rows,
-        [36, 30, 30, 30, 30, 30],
-        ["L", "R", "R", "R", "R", "R"],
-    )
+    draw_table([tr["h1"][0], "UDP", "TCP", "DoT", "DoH", "DoQ"], t3_rows, [36, 30, 30, 30, 30, 30], ["L", "R", "R", "R", "R", "R"])
 
-    # Table 4: OS Resources
-    section_title("4. Потребление CPU и памяти ОС (Hot Zipf UDP)")
+    section_title(tr["s4"])
     t4_rows = []
     for srv in servers.values():
         h = srv.get("hot", {})
@@ -1094,20 +1243,14 @@ def write_pdf_report(summary: dict[str, Any], chart_entries: list[tuple[Path, st
             f"{h.get('cpu_user_pct', 0):.0f}% / {h.get('cpu_sys_pct', 0):.0f}%",
             f"{srv.get('idle_rss_mb', 0):.0f} / {h.get('peak_rss_mb', 0):.0f} / {h.get('settled_rss_mb', 0):.0f}",
             f"{h.get('rss_alloc_rate_mb_s', 0):.2f} / {h.get('rss_cleanup_rate_mb_s', 0):.2f}",
-            f"{h.get('minflt_per_s', 0):,.0f}".replace(",", " "),
+            _fmt_int(h.get("minflt_per_s", 0)),
             f"{h.get('max_threads', 0):.0f}",
         ])
-    draw_table(
-        ["Сервер", "CPU Ср/Пик", "User/Sys", "RSS Прост/Пик/Спад", "RSS +/- (МБ/с)", "MinFlt/с", "Потоки"],
-        t4_rows,
-        [30, 27, 25, 38, 30, 20, 16],
-        ["L", "R", "R", "R", "R", "R", "R"],
-    )
+    draw_table(tr["h4"], t4_rows, [30, 27, 25, 38, 30, 20, 16], ["L", "R", "R", "R", "R", "R", "R"])
 
-    # Table 5: Mendako GC if present
     mendako = servers.get("mendako")
     if mendako and "dotnet_alloc_rate_mb_s" in mendako.get("hot", {}):
-        section_title("5. Телеметрия сборщика мусора .NET GC (Mendako)")
+        section_title(tr["s5"])
         t5_rows = []
         rows_src = [("Cold UDP", mendako.get("cold", {})), ("Hot UDP", mendako.get("hot", {}))]
         for proto in TRANSPORT_ORDER:
@@ -1125,18 +1268,10 @@ def write_pdf_report(summary: dict[str, Any], chart_entries: list[tuple[Path, st
                 f"{d.get('dotnet_gen0_gc_per_s', 0):.1f} / {d.get('dotnet_gen1_gc_per_s', 0):.1f} / {d.get('dotnet_gen2_gc_per_s', 0):.1f}",
                 f"{d.get('dotnet_time_in_gc_pct', 0):.2f}%",
             ])
-        draw_table(
-            ["Режим", "Аллок. МБ/с", "Очистка МБ/с", "Heap МБ", "LOH МБ", "Gen0/1/2 (/с)", "% в GC"],
-            t5_rows,
-            [26, 26, 28, 22, 22, 40, 22],
-            ["L", "R", "R", "R", "R", "R", "R"],
-        )
-
-    # Embedded Figures
-    from PIL import Image
+        draw_table(tr["h5"], t5_rows, [26, 26, 28, 22, 22, 40, 22], ["L", "R", "R", "R", "R", "R", "R"])
 
     pdf.add_page()
-    section_title("6. Графики результатов измерений")
+    section_title(tr["s6"])
     usable_w = 186.0
     for idx, (img_path, caption) in enumerate(chart_entries, start=1):
         if not img_path.exists():
@@ -1150,8 +1285,7 @@ def write_pdf_report(summary: dict[str, Any], chart_entries: list[tuple[Path, st
             disp_h = max_h
             disp_w = disp_h * (iw / max(1, ih))
 
-        needed_h = disp_h + 12.0
-        if pdf.get_y() + needed_h > 280.0:
+        if pdf.get_y() + disp_h + 12.0 > 280.0:
             pdf.add_page()
 
         x_left = (210.0 - disp_w) / 2.0
@@ -1159,46 +1293,71 @@ def write_pdf_report(summary: dict[str, Any], chart_entries: list[tuple[Path, st
         pdf.ln(1.5)
         pdf.set_font("DejaVu", "I", 8.8)
         pdf.set_text_color(51, 65, 85)
-        pdf.cell(0, 6, f"Рисунок {idx} — {caption}", align="C", new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(0, 6, tr["fig_prefix"].format(idx=idx, cap=caption), align="C", new_x="LMARGIN", new_y="NEXT")
         pdf.ln(3)
 
-    pdf_path = out_dir / "REPORT.pdf"
-    pdf.output(str(pdf_path))
-    return pdf_path
+    pdf.output(str(out_path))
+    return out_path
+
+
+def render_language_bundle(summary: dict[str, Any], lang: str, target_dir: Path, suffix_in_root: Path | None = None) -> int:
+    tr = TEXTS[lang]
+    caps = tr["captions"]
+    target_dir.mkdir(parents=True, exist_ok=True)
+    servers = summary.get("servers", {})
+    meta = summary.get("meta", {})
+
+    chart_entries: list[tuple[Path, str]] = [
+        (plot_cold_vs_hot(servers, target_dir, tr), caps[0]),
+        (plot_ramp(servers, target_dir, tr), caps[1]),
+        (plot_transports(servers, target_dir, tr), caps[2]),
+        (plot_detailed_percentiles(servers, target_dir, tr), caps[3]),
+        (plot_memory_and_cpu_over_time(servers, target_dir, tr), caps[4]),
+        (plot_cpu_per_core_and_split(servers, meta, target_dir, tr), caps[5]),
+        (plot_memory_alloc_and_cleanup(servers, target_dir, tr), caps[6]),
+    ]
+    gc_img = plot_mendako_dotnet_gc(servers, target_dir, tr)
+    if gc_img is not None:
+        chart_entries.append((gc_img, caps[7]))
+    chart_entries.append((plot_radar_and_pareto(servers, target_dir, tr), caps[8]))
+
+    md_path = target_dir / f"REPORT_{lang}.md"
+    pdf_path = target_dir / f"REPORT_{lang}.pdf"
+    write_markdown_report(summary, md_path, tr)
+    write_pdf_report(summary, chart_entries, pdf_path, tr)
+
+    if suffix_in_root is not None:
+        (suffix_in_root / f"REPORT_{lang}.md").write_text(md_path.read_text(encoding="utf-8"), encoding="utf-8")
+        if pdf_path.exists():
+            (suffix_in_root / f"REPORT_{lang}.pdf").write_bytes(pdf_path.read_bytes())
+        if lang == "ru":
+            (suffix_in_root / "REPORT.md").write_text(md_path.read_text(encoding="utf-8"), encoding="utf-8")
+
+    return len(chart_entries)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Построение графиков и отчёта DNS-бенчмарков")
+    parser = argparse.ArgumentParser(description="Generate benchmark charts and reports (RU / EN)")
     parser.add_argument("--results-dir", type=Path, default=Path("benchmarks/results"))
+    parser.add_argument("--lang", choices=["ru", "en", "both"], default="both")
     args = parser.parse_args()
 
     results_dir = args.results_dir.resolve()
     summary_path = results_dir / "summary.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
-    servers = summary.get("servers", {})
-    meta = summary.get("meta", {})
-    if not servers:
-        print("В summary.json не найдены результаты серверов.")
+    if not summary.get("servers"):
+        print("No server results found in summary.json")
         return
 
     setup_theme()
-    chart_entries: list[tuple[Path, str]] = [
-        (plot_cold_vs_hot(servers, results_dir), "Сравнение пропускной способности Холодного vs Горячего кэша (UDP) и доли попаданий в кэш."),
-        (plot_ramp(servers, results_dir), "Кривые насыщения задержек (p50/p99) и индекс джиттера (p99/p50) при росте нагрузки."),
-        (plot_transports(servers, results_dir), "Тепловая карта и сравнение пропускной способности по транспортным протоколам (UDP, TCP, DoT, DoH, DoQ)."),
-        (plot_detailed_percentiles(servers, results_dir), "Детальный профиль процентилей задержек p10–p99.9 и размах распределения (Hot UDP)."),
-        (plot_memory_and_cpu_over_time(servers, results_dir), "Динамика потребления физической памяти (RSS) и загрузки процессора (CPU) во времени."),
-        (plot_cpu_per_core_and_split(servers, meta, results_dir), "Загрузка по ядрам CPU, разделение User/Kernel space и переключения контекста ОС."),
-        (plot_memory_alloc_and_cleanup(servers, results_dir), "Жизненный цикл RSS, интенсивность роста/очистки памяти и частота Minor Page Faults."),
-    ]
-    gc_img = plot_mendako_dotnet_gc(servers, results_dir)
-    if gc_img is not None:
-        chart_entries.append((gc_img, "Профиль .NET GC сервера Mendako: аллокация/очистка управляемой кучи и поколения Gen0–Gen2."))
-    chart_entries.append((plot_radar_and_pareto(servers, results_dir), "Интегральная лепестковая диаграмма и граница Парето (Память vs Стоимость CPU)."))
-
-    write_markdown_report(summary, results_dir)
-    pdf_path = write_pdf_report(summary, chart_entries, results_dir)
-    print(f"Сгенерировано графиков: {len(chart_entries)}, REPORT.md" + (f" и {pdf_path.name}" if pdf_path else "") + f" в {results_dir}")
+    langs = ["ru", "en"] if args.lang == "both" else [args.lang]
+    if len(langs) == 1:
+        cnt = render_language_bundle(summary, langs[0], results_dir)
+        print(f"Generated {cnt} charts + REPORT_{langs[0]}.md + REPORT_{langs[0]}.pdf in {results_dir}")
+    else:
+        for lg in langs:
+            cnt = render_language_bundle(summary, lg, results_dir / lg, suffix_in_root=results_dir)
+            print(f"[{lg.upper()}] Generated {cnt} charts + REPORT_{lg}.pdf in {results_dir / lg}")
 
 
 if __name__ == "__main__":
