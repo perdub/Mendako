@@ -155,7 +155,7 @@ export const NODE_CATALOG: NodeDocEntry[] = [
       { name: 'Proactive Hot Refresh', defaultVal: 'true', details: 'Keep top hot domains fresh automatically before expiry.' },
       { name: 'Cache Negative Responses', defaultVal: 'true', details: 'Cache NXDOMAIN / NODATA for Negative TTL.' },
     ],
-    tip: 'Place AFTER client/filter checks and BEFORE Upstream Resolvers so blocked or private policies are never bypassed.',
+    tip: 'Place after client/filter checks and before Upstream Resolvers so blocked or private policies are not bypassed.',
   },
   {
     fullName: 'Mendako.Scripts.Default.Dns.DnsMultiUpstream',
@@ -175,7 +175,7 @@ export const NODE_CATALOG: NodeDocEntry[] = [
     fullName: 'Mendako.Scripts.Default.Dns.DnsSimpleUpstream',
     displayName: 'Simple Upstream (1 IP)',
     category: 'Resolvers',
-    summary: 'Lightweight forwarder to a single plain UDP/TCP DNS IP address (ideal for LAN/corporate/Docker internal resolvers).',
+    summary: 'Lightweight forwarder to a single plain UDP/TCP DNS IP address (for LAN, corporate, or Docker internal resolvers).',
     outputs: ['Next'],
     properties: [
       { name: 'Upstream IP', defaultVal: '1.1.1.1', details: 'Target DNS IPv4/IPv6 address (port 53).' },
@@ -216,7 +216,7 @@ export const NODE_CATALOG: NodeDocEntry[] = [
     fullName: 'Mendako.Scripts.Default.Dns.DnsInterfaceIpSelector',
     displayName: 'Interface / Manual IP',
     category: 'Responses',
-    summary: 'Reads live host network interface IPs (AutoPrimary or ByInterfaceName) or Manual IPs and optionally writes A/AAAA records.',
+    summary: 'Reads live host network interface IPs (AutoPrimary or ByInterfaceName) or Manual IPs and writes A/AAAA records.',
     outputs: ['Next'],
     properties: [
       { name: 'Selection Mode', defaultVal: 'AutoPrimary', details: 'AutoPrimary | ByInterfaceName | Manual.' },
@@ -225,7 +225,7 @@ export const NODE_CATALOG: NodeDocEntry[] = [
       { name: 'Address Scope', defaultVal: 'PublicOnly', details: 'AllNonLoopback | PublicOnly | PrivateOnly.' },
       { name: 'Write Response', defaultVal: 'true', details: 'Write A/AAAA records directly on DnsContext.' },
     ],
-    tip: 'Ideal for dynamic VPS deployments where the public IP can change or is bound to a specific interface.',
+    tip: 'Use this on a VPS where the public IP changes dynamically or belongs to a secondary NIC.',
   },
   {
     fullName: 'Mendako.Scripts.Default.Dns.DnsTtlManager',

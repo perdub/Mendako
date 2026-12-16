@@ -349,7 +349,7 @@ export default function App() {
               />
             }
           />
-          <Route path="/wiki" element={<WikiPage serviceStatus={status} />} />
+          <Route path="/wiki" element={<WikiPage serviceStatus={status} settings={settings} />} />
           {isDebug && (
             <Route
               path="/database"

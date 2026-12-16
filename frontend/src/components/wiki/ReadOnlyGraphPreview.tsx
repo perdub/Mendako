@@ -1,15 +1,18 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Background,
+  BackgroundVariant,
   Controls,
   MarkerType,
   ReactFlow,
   ReactFlowProvider,
+  useReactFlow,
   type Edge,
   type Node,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import type { PipelineNode } from '../../api/client';
+import type { FrontendSettings } from '../../settings/storage';
 import { PipelineEdge, type PipelineEdgeData } from '../pipeline/PipelineEdge';
 import { PipelineNodeCard, type PipelineNodeCardData } from '../pipeline/PipelineNodeCard';
 
@@ -25,6 +28,7 @@ interface ReadOnlyGraphPreviewProps {
   title: string;
   subtitle?: string;
   nodes: PipelineNode[];
+  settings?: FrontendSettings;
   heightClass?: string;
 }
 
@@ -32,9 +36,30 @@ function ReadOnlyGraphCanvas({
   title,
   subtitle,
   nodes,
-  heightClass = 'h-[320px]',
+  settings,
+  heightClass = 'h-[340px]',
 }: ReadOnlyGraphPreviewProps) {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const { fitView } = useReactFlow();
+  const edgeKind = settings?.edgeType ?? 'smoothstep';
+  const animated = settings?.animatedEdges ?? true;
+  const defaultEdgeColor = settings?.edgeColor ?? '#64748b';
+
+  useEffect(() => {
+    setSelectedNodeId(null);
+    let cancelled = false;
+    const rafId = requestAnimationFrame(() => {
+      if (!cancelled) void fitView({ padding: 0.14, duration: 0 });
+    });
+    const timerId = window.setTimeout(() => {
+      if (!cancelled) void fitView({ padding: 0.14, duration: 0 });
+    }, 80);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+    };
+  }, [nodes, fitView]);
 
   const flowNodes: Node<PipelineNodeCardData>[] = useMemo(
     () =>
@@ -72,16 +97,17 @@ function ReadOnlyGraphCanvas({
                 ? '#22c55e'
                 : link.key === 'Fallback' || link.key === 'OnBlocked' || link.key === 'OnUnidentified'
                   ? '#f59e0b'
-                  : '#64748b';
+                  : defaultEdgeColor;
             list.push({
               id: `${node.id}:${link.key}->${link.targetId}`,
               source: node.id,
               sourceHandle: link.key,
               target: link.targetId,
               type: 'pipelineEdge',
+              animated,
               markerEnd: { type: MarkerType.ArrowClosed, color },
               data: {
-                edgeKind: 'smoothstep',
+                edgeKind,
                 edgeColor: color,
                 linkLabel: hasMultiLinks ? link.label : undefined,
               },
@@ -100,9 +126,10 @@ function ReadOnlyGraphCanvas({
             sourceHandle: `${link.key}:${idx}`,
             target: targetId,
             type: 'pipelineEdge',
+            animated,
             markerEnd: { type: MarkerType.ArrowClosed, color },
             data: {
-              edgeKind: 'smoothstep',
+              edgeKind,
               edgeColor: color,
               linkLabel: `${link.label} #${idx + 1}`,
             },
@@ -112,7 +139,7 @@ function ReadOnlyGraphCanvas({
     }
 
     return list;
-  }, [nodes]);
+  }, [nodes, edgeKind, animated, defaultEdgeColor]);
 
   const selectedNode = useMemo(
     () => nodes.find((n) => n.id === selectedNodeId) ?? null,
@@ -131,25 +158,42 @@ function ReadOnlyGraphCanvas({
         </span>
       </div>
 
-      <div className={`w-full ${heightClass}`}>
+      <div className={`w-full bg-[#1e1e1e] ${heightClass}`}>
         <ReactFlow
           nodes={flowNodes}
           edges={flowEdges}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
+          minZoom={0.15}
+          maxZoom={3}
           nodesDraggable={false}
           nodesConnectable={false}
           edgesReconnectable={false}
           elementsSelectable={true}
           panOnDrag={true}
-          zoomOnScroll={false}
           onNodeClick={(_, n) => setSelectedNodeId((prev) => (prev === n.id ? null : n.id))}
           onPaneClick={() => setSelectedNodeId(null)}
+          onInit={(instance) => {
+            requestAnimationFrame(() => void instance.fitView({ padding: 0.14, duration: 0 }));
+          }}
           fitView
-          fitViewOptions={{ padding: 0.16 }}
+          fitViewOptions={{ padding: 0.14 }}
           proOptions={{ hideAttribution: true }}
         >
-          <Background color="#262626" gap={18} size={1} />
+          <Background
+            id="wiki-grid-minor"
+            variant={BackgroundVariant.Lines}
+            gap={20}
+            color="#242424"
+            lineWidth={1}
+          />
+          <Background
+            id="wiki-grid-major"
+            variant={BackgroundVariant.Lines}
+            gap={100}
+            color="#2f2f2f"
+            lineWidth={1}
+          />
           <Controls showInteractive={false} position="bottom-right" />
         </ReactFlow>
       </div>
