@@ -236,6 +236,35 @@ namespace tests.Dns
             Assert.Equal("DNs.KURSOvaYa.cV.", resp.AnswerRecords[0].Name.ToString());
         }
 
+        [Fact]
+        public async Task RecursiveResolver_InitializesPlainAndDnsSecModes_AndInvokesFallbackOnFailure()
+        {
+            var fallback = new StubUpstreamScript { Ttl = 120 };
+            var recursive = new DnsRecursiveResolver(Microsoft.Extensions.Logging.Abstractions.NullLogger<DnsRecursiveResolver>.Instance)
+            {
+                ValidateDnsSec = false,
+                QueryTimeoutMs = 200,
+                MaxReferrals = 4,
+                CustomRootHints = ["127.0.0.1"],
+                Fallback = fallback,
+            };
+
+            await recursive.Init();
+            var ctxPlain = CreateContext("example.com", RecordType.A);
+            await recursive.Process(ctxPlain);
+
+            Assert.Equal(1, fallback.Calls);
+            Assert.Equal(ReturnCode.NoError, ctxPlain.Response?.ReturnCode);
+
+            recursive.ValidateDnsSec = true;
+            await recursive.Init();
+            recursive.Fallback = null;
+
+            var ctxSecFail = CreateContext("example.com", RecordType.A);
+            await recursive.Process(ctxSecFail);
+            Assert.Equal(ReturnCode.ServerFailure, ctxSecFail.Response?.ReturnCode);
+        }
+
         private static DnsContext CreateContext(string domain, RecordType type)
         {
             var msg = new DnsMessage { TransactionID = 77 };

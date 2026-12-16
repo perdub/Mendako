@@ -183,6 +183,21 @@ export const NODE_CATALOG: NodeDocEntry[] = [
     tip: 'Prefer tls://1.1.1.1:853#one.one.one.one or persistent udp:// upstreams (uses pooled sockets).',
   },
   {
+    fullName: 'Mendako.Scripts.Default.Dns.DnsRecursiveResolver',
+    displayName: 'Recursive Resolver (Root Hints)',
+    category: 'Resolvers',
+    summary: 'Performs standalone iterative resolution starting from IANA Root Hints (or custom root IPs) with optional DNSSEC validation and 0x20 checks.',
+    outputs: ['Next', 'Fallback'],
+    properties: [
+      { name: 'Validate DNSSEC', defaultVal: 'false', details: 'Validate cryptographic signatures from root DS trust anchors.' },
+      { name: 'Query Timeout (ms)', defaultVal: '3000', details: 'Timeout per referral query.' },
+      { name: 'Max Referrals', defaultVal: '20', details: 'Maximum iterative delegation hops allowed per query.' },
+      { name: 'Enable 0x20 Validation', defaultVal: 'false', details: 'Verify authoritative NS replies echo mixed-case query labels.' },
+      { name: 'Custom Root Hints', defaultVal: '[]', details: 'Optional override IPs for root servers (empty = built-in IANA root hints).' },
+    ],
+    tip: 'Place behind DNS Cache (FusionCache) and optionally wire Fallback to Multi Upstream Resolver.',
+  },
+  {
     fullName: 'Mendako.Scripts.Default.Dns.DnsSimpleUpstream',
     displayName: 'Simple Upstream (1 IP)',
     category: 'Resolvers',
