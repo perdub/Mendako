@@ -27,7 +27,7 @@ namespace Mendako.Services
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         };
 
-        private static readonly TimeSpan AutoRetryCooldown = TimeSpan.FromHours(1);
+        private static readonly TimeSpan AutoRetryCooldown = TimeSpan.FromMinutes(15);
 
         private readonly ConcurrentDictionary<string, string> _httpChallenges = new(StringComparer.Ordinal);
         private readonly SemaphoreSlim _issueLock = new(1, 1);
@@ -92,6 +92,7 @@ namespace Mendako.Services
             await using var scope = serviceProvider.CreateAsyncScope();
             var settings = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
             await settings.Write(AcmeSettingsKey, JsonSerializer.Serialize(normalized, JsonOptions)).ConfigureAwait(false);
+            await settings.Write(AcmeLastErrorKey, string.Empty).ConfigureAwait(false);
             return normalized;
         }
 
@@ -162,7 +163,49 @@ namespace Mendako.Services
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                logger.LogWarning(ex, "Automatic ACME certificate issuance failed; keeping current certificate.");
+                logger.LogWarning(ex, "Automatic ACME certificate issuance failed for [{Targets}].", string.Join(", ", targets));
+
+                // If combined dual-stack / multi-IP order failed (e.g. one family blocked on port 80),
+                // try issuing each public IP individually (IPv4 first) so reachable IPs still get a cert.
+                if (targets.Count > 1 && string.Equals(config.TargetMode, "auto", StringComparison.OrdinalIgnoreCase))
+                {
+                    var orderedTargets = targets
+                        .OrderBy(t => t.Contains(':', StringComparison.Ordinal) ? 1 : 0)
+                        .ToList();
+
+                    foreach (var singleTarget in orderedTargets)
+                    {
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            break;
+                        }
+
+                        if (await HasValidCertForTargetsAsync([singleTarget], cancellationToken).ConfigureAwait(false))
+                        {
+                            continue;
+                        }
+
+                        try
+                        {
+                            var setAsAdmin = !certificateService.IsAcmeCertificate;
+                            await IssueCertificateAsync(
+                                certificateService,
+                                new IssueCertificateRequest(
+                                    Domain: singleTarget,
+                                    Environment: config.Environment,
+                                    ChallengeType: config.ChallengeType,
+                                    Email: config.Email,
+                                    AutoRenew: true,
+                                    SetAsAdmin: setAsAdmin),
+                                renewCertificateId: null,
+                                cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (Exception singleEx) when (singleEx is not OperationCanceledException)
+                        {
+                            logger.LogWarning(singleEx, "Automatic per-IP ACME fallback failed for '{Target}'.", singleTarget);
+                        }
+                    }
+                }
             }
         }
 
@@ -310,7 +353,41 @@ namespace Mendako.Services
                 c.ExpiresAtUtc > now
                 && (string.Equals(c.ChallengeType, "http-01", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(c.ChallengeType, "dns-01", StringComparison.OrdinalIgnoreCase))
-                && targets.All(t => c.Domain.Contains(t, StringComparison.OrdinalIgnoreCase)));
+                && targets.All(t => DomainListContainsTarget(c.Domain, t)));
+        }
+
+        private static bool DomainListContainsTarget(string domainField, string target)
+        {
+            var isTargetIp = IPAddress.TryParse(target.Trim(), out var targetIp);
+            if (isTargetIp && targetIp is not null && targetIp.IsIPv4MappedToIPv6)
+            {
+                targetIp = targetIp.MapToIPv4();
+            }
+
+            foreach (var token in domainField.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (isTargetIp)
+                {
+                    if (IPAddress.TryParse(token, out var tokenIp))
+                    {
+                        if (tokenIp.IsIPv4MappedToIPv6)
+                        {
+                            tokenIp = tokenIp.MapToIPv4();
+                        }
+
+                        if (tokenIp.Equals(targetIp))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                else if (string.Equals(token.TrimEnd('.'), target.Trim().TrimEnd('.'), StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static bool IsRenewalDue(TlsCertificate cert)

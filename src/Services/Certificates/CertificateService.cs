@@ -281,7 +281,7 @@ namespace Mendako.Services
                 while (!stoppingToken.IsCancellationRequested)
                 {
                     await acmeService.ProcessStartupAndRenewalsAsync(this, stoppingToken).ConfigureAwait(false);
-                    await Task.Delay(TimeSpan.FromHours(6), stoppingToken).ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromMinutes(30), stoppingToken).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException ex) when (stoppingToken.IsCancellationRequested)

@@ -32,6 +32,9 @@ namespace tests.Services
                 var defaults = await repo.GetSettingsAsync();
                 Assert.Equal("kestrel", defaults.DefaultPolicy);
                 Assert.Equal("kestrel", defaults.EmptySniAction);
+                Assert.Equal("[::]:80", defaults.HttpListen);
+                Assert.Equal("[::]:443", defaults.TlsListen);
+                Assert.Equal("[::]:443", defaults.QuicListen);
 
                 await repo.UpdateSettingsAsync(new UpdateIngressSettingsRequest(
                     Enabled: true,

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
+  ExternalLink,
   Pause,
   Play,
   RefreshCw,
@@ -11,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, type DnsQueryLogEntry } from '../api/client';
+import { buildIpLookupUrl, extractCleanIp } from '../utils/ipLookup';
 
 const MAX_DISPLAY_ENTRIES = 500;
 
@@ -392,6 +394,8 @@ export function DnsQueryLogsPage() {
                   const selected = selectedEntry?.id === entry.id;
                   const answerSummary =
                     entry.answers.length > 0 ? entry.answers.slice(0, 2).join(', ') : entry.responseCode;
+                  const clientLookupIp = extractCleanIp(entry.clientIp);
+                  const firstAnswerIp = entry.answers.map(extractCleanIp).find((ip): ip is string => Boolean(ip));
                   return (
                     <tr
                       key={entry.id}
@@ -430,6 +434,19 @@ export function DnsQueryLogsPage() {
                           <span className="truncate font-mono text-[11px] text-zinc-300" title={answerSummary}>
                             {answerSummary}
                           </span>
+                          {firstAnswerIp && (
+                            <a
+                              href={buildIpLookupUrl(firstAnswerIp)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              title={`Inspect ${firstAnswerIp} on 2ip.io`}
+                              className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[#323232] bg-[#1a1a1a] px-1.5 py-0.5 text-[10px] text-zinc-400 transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                            >
+                              <ExternalLink className="h-2.5 w-2.5" />
+                              2ip
+                            </a>
+                          )}
                         </div>
                       </td>
 
@@ -445,6 +462,19 @@ export function DnsQueryLogsPage() {
                             <span className="font-mono text-[11px] text-zinc-500">
                               {entry.clientIp}
                             </span>
+                          )}
+                          {clientLookupIp && (
+                            <a
+                              href={buildIpLookupUrl(clientLookupIp)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              title={`Lookup ${clientLookupIp} on 2ip.io`}
+                              className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[#323232] bg-[#1a1a1a] px-1.5 py-0.5 text-[10px] text-zinc-400 transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                            >
+                              <ExternalLink className="h-2.5 w-2.5" />
+                              2ip
+                            </a>
                           )}
                         </div>
                       </td>
@@ -495,7 +525,19 @@ export function DnsQueryLogsPage() {
                 <div className="text-[11px] text-zinc-500">Client</div>
                 <div className="mt-1 rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-2 font-mono text-[11px] text-zinc-200">
                   {selectedEntry.clientName && <div>Name: {selectedEntry.clientName}</div>}
-                  <div>IP: {selectedEntry.clientIp}</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span>IP: {selectedEntry.clientIp}</span>
+                    {extractCleanIp(selectedEntry.clientIp) && (
+                      <a
+                        href={buildIpLookupUrl(extractCleanIp(selectedEntry.clientIp)!)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[10px] text-[var(--accent)] hover:underline"
+                      >
+                        2ip.io <ExternalLink className="h-2.5 w-2.5" />
+                      </a>
+                    )}
+                  </div>
                   {selectedEntry.requestHost && <div>SNI / Host: {selectedEntry.requestHost}</div>}
                 </div>
               </div>
@@ -517,14 +559,28 @@ export function DnsQueryLogsPage() {
                   <div className="mt-1 text-[11px] text-zinc-500">No answer records</div>
                 ) : (
                   <ul className="mt-1 space-y-1">
-                    {selectedEntry.answers.map((ans, idx) => (
-                      <li
-                        key={`${idx}-${ans}`}
-                        className="break-all rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200"
-                      >
-                        {ans}
-                      </li>
-                    ))}
+                    {selectedEntry.answers.map((ans, idx) => {
+                      const ansIp = extractCleanIp(ans);
+                      return (
+                        <li
+                          key={`${idx}-${ans}`}
+                          className="flex items-center justify-between gap-2 break-all rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200"
+                        >
+                          <span>{ans}</span>
+                          {ansIp && (
+                            <a
+                              href={buildIpLookupUrl(ansIp)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={`Lookup ${ansIp} on 2ip.io`}
+                              className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--accent)] hover:underline"
+                            >
+                              2ip.io <ExternalLink className="h-2.5 w-2.5" />
+                            </a>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>

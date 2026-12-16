@@ -8,7 +8,7 @@ namespace Mendako.Models
 
         public string Protocol { get; set; } = "both";
 
-        public string ListenAddress { get; set; } = "0.0.0.0";
+        public string ListenAddress { get; set; } = "::";
 
         public int ListenPort { get; set; }
 

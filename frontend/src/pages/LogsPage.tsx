@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RefreshCw, Search, Trash2 } from 'lucide-react';
+import { ExternalLink, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { api, type LogEntry } from '../api/client';
 import { loadLogsPreferences, saveLogsPreferences } from '../settings/storage';
+import { buildIpLookupUrl, splitTextWithIps } from '../utils/ipLookup';
 
 const LOG_LEVELS = ['Trace', 'Debug', 'Information', 'Warning', 'Error', 'Critical'] as const;
 const MAX_DISPLAY_ENTRIES = 1000;
@@ -297,7 +298,23 @@ export function LogsPage() {
                     {entry.category}
                   </span>
                   <span className="min-w-0 break-words text-zinc-100">
-                    {entry.message}
+                    {splitTextWithIps(entry.message).map((seg, idx) =>
+                      seg.ip ? (
+                        <a
+                          key={`${entry.id}-${idx}-${seg.ip}`}
+                          href={buildIpLookupUrl(seg.ip)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`Lookup ${seg.ip} on 2ip.io`}
+                          className="inline-flex items-center gap-0.5 rounded bg-[#2a2d2e] px-1 text-sky-300 underline decoration-sky-500/50 underline-offset-2 transition hover:bg-[#33383a] hover:text-white"
+                        >
+                          {seg.text}
+                          <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-75" />
+                        </a>
+                      ) : (
+                        <span key={`${entry.id}-${idx}`}>{seg.text}</span>
+                      ),
+                    )}
                   </span>
                 </div>
                 {entry.exception && (

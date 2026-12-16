@@ -98,9 +98,9 @@ pub struct ListenersConfig {
 impl Default for ListenersConfig {
     fn default() -> Self {
         Self {
-            http_listen: Some("0.0.0.0:80".to_string()),
-            tls_listen: Some("0.0.0.0:443".to_string()),
-            quic_listen: Some("0.0.0.0:443".to_string()),
+            http_listen: Some("[::]:80".to_string()),
+            tls_listen: Some("[::]:443".to_string()),
+            quic_listen: Some("[::]:443".to_string()),
             alt_tls_listen: None,
             alt_quic_listen: None,
             kestrel_http: "127.0.0.1:5080".to_string(),

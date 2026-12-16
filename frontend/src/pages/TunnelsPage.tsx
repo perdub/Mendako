@@ -22,7 +22,7 @@ export function TunnelsPage({ serviceStatus }: TunnelsPageProps) {
   const [name, setName] = useState('');
   const [enabled, setEnabled] = useState(true);
   const [protocol, setProtocol] = useState('both');
-  const [listenAddress, setListenAddress] = useState('0.0.0.0');
+  const [listenAddress, setListenAddress] = useState('::');
   const [listenPort, setListenPort] = useState(9339);
   const [target, setTarget] = useState('');
   const [outboundBind, setOutboundBind] = useState('');
@@ -74,7 +74,7 @@ export function TunnelsPage({ serviceStatus }: TunnelsPageProps) {
     setName('');
     setEnabled(true);
     setProtocol('both');
-    setListenAddress('0.0.0.0');
+    setListenAddress('::');
     setListenPort(9339);
     setTarget('');
     setOutboundBind('');
@@ -110,7 +110,7 @@ export function TunnelsPage({ serviceStatus }: TunnelsPageProps) {
         name: name.trim() || `${listenAddress}:${listenPort} -> ${target.trim()}`,
         enabled,
         protocol,
-        listenAddress: listenAddress.trim() || '0.0.0.0',
+        listenAddress: listenAddress.trim() || '::',
         listenPort,
         target: target.trim(),
         outboundBind: outboundBind.trim() || null,
@@ -243,8 +243,8 @@ export function TunnelsPage({ serviceStatus }: TunnelsPageProps) {
               onChange={(e) => setListenAddress(e.target.value)}
               className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
             >
-              <option value="0.0.0.0">0.0.0.0 (All IPv4)</option>
               <option value="::">:: (Dual-Stack / All)</option>
+              <option value="0.0.0.0">0.0.0.0 (All IPv4)</option>
               {interfaceIps.map((opt) => (
                 <option key={`in-${opt.ip}`} value={opt.ip}>
                   {opt.label}

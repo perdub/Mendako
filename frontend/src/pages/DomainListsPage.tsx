@@ -520,7 +520,7 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
               </p>
               <pre className="mt-3 rounded border border-[#2b2b2b] bg-[#141414] p-3 font-mono text-[11px] text-zinc-300">
 {`# [External Lists]
-https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.mini.txt
+https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.mini.txt
 
 # [Custom Domains]
 *.doubleclick.net

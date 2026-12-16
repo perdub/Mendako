@@ -554,7 +554,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                       type="text"
                       value={settings.altTlsListen ?? ''}
                       onChange={(e) => setSettings({ ...settings, altTlsListen: e.target.value })}
-                      placeholder="0.0.0.0:23443"
+                      placeholder="[::]:23443"
                       className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
                     />
                   </div>
@@ -564,7 +564,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                       type="text"
                       value={settings.altQuicListen ?? ''}
                       onChange={(e) => setSettings({ ...settings, altQuicListen: e.target.value })}
-                      placeholder="0.0.0.0:23443"
+                      placeholder="[::]:23443"
                       className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-white transition focus:border-[var(--accent)] focus:outline-none"
                     />
                   </div>

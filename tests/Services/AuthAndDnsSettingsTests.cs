@@ -7,11 +7,14 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using ARSoft.Tools.Net;
 using ARSoft.Tools.Net.Dns;
+using Mendako.Endpoints;
 using Mendako.Models;
 using Mendako.Repositories;
 using Mendako.Scripts;
 using Mendako.Scripts.Interfaces;
 using Mendako.Services;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -298,6 +301,85 @@ namespace tests.Services
         {
             using var client = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
             return ((IPEndPoint)client.Client.LocalEndPoint!).Port;
+        }
+
+        [Fact]
+        public async Task DnsOverHttpsEndpoints_ServesDnsJsonQueries_AndRecordsQueryLog()
+        {
+            var tempDbPath = Path.Combine(Path.GetTempPath(), $"mendako-doh-json-{Guid.NewGuid():N}.db");
+
+            try
+            {
+                var port = GetFreeTcpPort();
+                var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+                {
+                    EnvironmentName = "Production",
+                });
+                builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
+                builder.Services.AddDbContext<AppContext>(o => o.UseSqlite($"Data Source={tempDbPath}"));
+                builder.Services.AddScoped<SettingsRepository>();
+                builder.Services.AddSingleton<ScriptCompiler>();
+                builder.Services.AddSingleton<ScriptManager<DnsScript>>();
+                builder.Services.AddSingleton<GraphManager<DnsScript>>();
+                builder.Services.AddSingleton<DnsQueryLogStore>();
+                builder.Services.AddSingleton<DnsListenService>();
+
+                await using var app = builder.Build();
+                await using (var scope = app.Services.CreateAsyncScope())
+                {
+                    var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                    await db.Database.EnsureCreatedAsync();
+                    var settings = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
+                    await settings.Write("dns_plain_enabled", "false");
+                    await settings.Write("dns_dot_enabled", "false");
+                    await settings.Write("dns_doq_enabled", "false");
+                    await settings.Write("doh_enabled", "true");
+                    await settings.Write("dns_query_logging", "true");
+                }
+
+                app.Services.GetRequiredService<ScriptManager<DnsScript>>().FindAllPlugins();
+                await app.Services.GetRequiredService<GraphManager<DnsScript>>().LoadFromDb();
+                await app.Services.GetRequiredService<DnsListenService>().ReloadConfigurationAsync();
+
+                app.UseRouting();
+                app.MapDoH();
+                await app.StartAsync();
+
+                try
+                {
+                    using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+                    using var req = new HttpRequestMessage(HttpMethod.Get, "/dns-query?name=cloudflare.com&type=A");
+                    req.Headers.Add("Accept", "application/dns-json");
+
+                    using var resp = await http.SendAsync(req);
+                    Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+                    Assert.Equal("application/dns-json", resp.Content.Headers.ContentType?.MediaType);
+
+                    var json = await resp.Content.ReadAsStringAsync();
+                    using var doc = System.Text.Json.JsonDocument.Parse(json);
+                    Assert.True(doc.RootElement.TryGetProperty("Status", out _));
+                    Assert.True(doc.RootElement.TryGetProperty("Question", out var qArr));
+                    Assert.Equal(1, qArr.GetArrayLength());
+                    Assert.Equal("cloudflare.com.", qArr[0].GetProperty("name").GetString());
+
+                    var store = app.Services.GetRequiredService<DnsQueryLogStore>();
+                    var snap = store.Query(limit: 10);
+                    Assert.Contains(snap.Entries, e => e.Domain == "cloudflare.com" && e.Protocol == "DoH");
+                }
+                finally
+                {
+                    await app.Services.GetRequiredService<DnsListenService>().StopAsync(CancellationToken.None);
+                    await app.StopAsync();
+                }
+            }
+            finally
+            {
+                SqliteConnection.ClearAllPools();
+                if (File.Exists(tempDbPath))
+                {
+                    File.Delete(tempDbPath);
+                }
+            }
         }
     }
 }

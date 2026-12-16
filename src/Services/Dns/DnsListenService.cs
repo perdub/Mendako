@@ -247,7 +247,7 @@ namespace Mendako.Services
 
                 var addrRaw = await settings.Read("dns_listen_address").ConfigureAwait(false)
                     ?? configuration?["Dns:ListenAddress"];
-                var listenIp = IPAddress.TryParse(addrRaw?.Trim(), out var parsedIp) ? parsedIp : IPAddress.Any;
+                var listenIp = IPAddress.TryParse(addrRaw?.Trim(), out var parsedIp) ? parsedIp : IPAddress.IPv6Any;
 
                 var plainPort = ParsePort(
                     await settings.Read("dns_port").ConfigureAwait(false) ?? configuration?["Dns:Port"],

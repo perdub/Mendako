@@ -258,7 +258,7 @@ export function SettingsPage({
 
   // Plain DNS state
   const [plainDnsEnabled, setPlainDnsEnabled] = useState(true);
-  const [dnsListenAddress, setDnsListenAddress] = useState('0.0.0.0');
+  const [dnsListenAddress, setDnsListenAddress] = useState('::');
   const [dnsPort, setDnsPort] = useState('53');
   const [plainSaving, setPlainSaving] = useState(false);
   const [plainStatus, setPlainStatus] = useState<{ ok: boolean; text: string } | null>(null);
@@ -314,7 +314,7 @@ export function SettingsPage({
         ? readBool(map, 'dns_plain_enabled', true)
         : readBool(map, 'dns_udp_enabled', true) || readBool(map, 'dns_tcp_enabled', true),
     );
-    setDnsListenAddress(readStr(map, 'dns_listen_address', '0.0.0.0'));
+    setDnsListenAddress(readStr(map, 'dns_listen_address', '::'));
     setDnsPort(readStr(map, 'dns_port', '53'));
     setDotEnabled(readBool(map, 'dns_dot_enabled', true));
     setDotPort(readStr(map, 'dns_dot_port', '853'));
@@ -408,7 +408,7 @@ export function SettingsPage({
     try {
       await Promise.all([
         api.setServerSetting('dns_plain_enabled', String(plainDnsEnabled)),
-        api.setServerSetting('dns_listen_address', dnsListenAddress.trim() || '0.0.0.0'),
+        api.setServerSetting('dns_listen_address', dnsListenAddress.trim() || '::'),
         api.setServerSetting('dns_port', dnsPort.trim() || '53'),
       ]);
       await api.reloadDns();
@@ -853,7 +853,7 @@ export function SettingsPage({
                 <div>
                   <label className="block text-xs font-medium text-zinc-200">Listen address</label>
                   <p className="mt-0.5 text-xs text-zinc-400">
-                    IP address to bind Plain DNS, DoT, and DoQ listeners on.
+                    IP address to bind Plain DNS, DoT, and DoQ listeners on (use <code className="text-zinc-200">::</code> for dual-stack IPv4 + IPv6).
                   </p>
                   <input
                     type="text"
@@ -861,6 +861,30 @@ export function SettingsPage({
                     onChange={(e) => setDnsListenAddress(e.target.value)}
                     className="mt-2 w-full max-w-md rounded border border-[#363636] bg-[#1e1e1e] px-3 py-2 font-mono text-xs text-white focus:border-[var(--accent)] focus:outline-none"
                   />
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDnsListenAddress('::')}
+                      className={`rounded border px-2 py-1 font-mono text-[11px] transition ${
+                        dnsListenAddress.trim() === '::'
+                          ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-white'
+                          : 'border-[#333] bg-[#181818] text-zinc-300 hover:border-zinc-500'
+                      }`}
+                    >
+                      :: (Dual-stack)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDnsListenAddress('0.0.0.0')}
+                      className={`rounded border px-2 py-1 font-mono text-[11px] transition ${
+                        dnsListenAddress.trim() === '0.0.0.0'
+                          ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-white'
+                          : 'border-[#333] bg-[#181818] text-zinc-300 hover:border-zinc-500'
+                      }`}
+                    >
+                      0.0.0.0 (IPv4 only)
+                    </button>
+                  </div>
                 </div>
 
                 <div>

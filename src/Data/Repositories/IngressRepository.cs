@@ -239,9 +239,9 @@ namespace Mendako.Repositories
 
             return new IngressSettingsDto(
                 Enabled: ReadBool(map, EnabledKey, true),
-                HttpListen: ReadStr(map, HttpListenKey, "0.0.0.0:80"),
-                TlsListen: ReadStr(map, TlsListenKey, "0.0.0.0:443"),
-                QuicListen: ReadStr(map, QuicListenKey, "0.0.0.0:443"),
+                HttpListen: ReadStr(map, HttpListenKey, "[::]:80"),
+                TlsListen: ReadStr(map, TlsListenKey, "[::]:443"),
+                QuicListen: ReadStr(map, QuicListenKey, "[::]:443"),
                 EmptySniAction: ReadStr(map, EmptySniActionKey, "kestrel"),
                 EmptySniTarget: map.TryGetValue(EmptySniTargetKey, out var est) && !string.IsNullOrWhiteSpace(est) ? est.Trim() : null,
                 DefaultPolicy: ReadStr(map, DefaultPolicyKey, "kestrel"),
@@ -613,7 +613,7 @@ namespace Mendako.Repositories
             };
 
         private static string NormalizeListenAddress(string? addr) =>
-            string.IsNullOrWhiteSpace(addr) ? "0.0.0.0" : addr.Trim();
+            string.IsNullOrWhiteSpace(addr) ? "::" : addr.Trim();
 
         private static string NormalizeEmptyAction(string? action) =>
             action?.Trim().ToLowerInvariant() switch
