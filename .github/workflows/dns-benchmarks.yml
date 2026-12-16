@@ -247,6 +247,10 @@ jobs:
           python3 -m pip install -r bench-work/scripts/requirements.txt
           if [ -f bench-results/summary.json ]; then
             python3 bench-work/scripts/plot_results.py --results-dir bench-results --lang both
+            {
+              echo "> **PDF-отчёты и графики (RU + EN)** сохранены в артефакте **\`dns-benchmark-results-${{ inputs.preset }}-${{ github.run_id }}\`** внизу страницы этого запуска (блок **Artifacts**)."
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
             if [ -f bench-results/REPORT.md ]; then
               cat bench-results/REPORT.md >> "$GITHUB_STEP_SUMMARY"
             fi

@@ -1,12 +1,26 @@
+using System.Diagnostics;
 using System.Reflection;
 
 namespace Mendako.Utils
 {
     public sealed class AppRuntimeInfo(IConfiguration configuration)
     {
-        private static readonly DateTime ProcessStartedAtUtc = DateTime.UtcNow;
+        private static readonly DateTime ProcessStartedAtUtc = ResolveProcessStartUtc();
 
         public DateTime StartedAtUtc => ProcessStartedAtUtc;
+
+        private static DateTime ResolveProcessStartUtc()
+        {
+            try
+            {
+                using var proc = Process.GetCurrentProcess();
+                return proc.StartTime.ToUniversalTime();
+            }
+            catch
+            {
+                return DateTime.UtcNow;
+            }
+        }
 
         public (string Version, string? Commit) GetVersionInfo()
         {
