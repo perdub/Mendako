@@ -128,6 +128,24 @@ namespace tests.Services
                 Assert.True(dnsService.IsDohEnabled);
                 Assert.True(dnsService.IsQueryLoggingEnabled);
                 Assert.True(dnsService.IsConsoleQueryLoggingEnabled);
+
+                var queryLogStore = new DnsQueryLogStore();
+                var loggedDnsService = new DnsListenService(
+                    provider,
+                    provider.GetRequiredService<Mendako.Scripts.GraphManager<Mendako.Scripts.Interfaces.DnsScript>>(),
+                    Microsoft.Extensions.Logging.Abstractions.NullLogger<DnsListenService>.Instance,
+                    queryLogStore: queryLogStore);
+                var qMsg = new ARSoft.Tools.Net.Dns.DnsMessage { IsRecursionDesired = true };
+                qMsg.Questions.Add(new ARSoft.Tools.Net.Dns.DnsQuestion(
+                    ARSoft.Tools.Net.DomainName.Parse("lazy-log.example.com"),
+                    ARSoft.Tools.Net.Dns.RecordType.A,
+                    ARSoft.Tools.Net.Dns.RecordClass.INet));
+                await loggedDnsService.ProcessMessage(qMsg, new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 12345));
+                var snapshot = queryLogStore.Query(limit: 10);
+                Assert.Equal(1, snapshot.TotalCount);
+                Assert.Equal("lazy-log.example.com", snapshot.Entries[0].Domain);
+                Assert.Equal("DoH", snapshot.Entries[0].Protocol);
+                Assert.Equal("A", snapshot.Entries[0].QueryType);
             }
             finally
             {

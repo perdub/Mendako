@@ -82,6 +82,13 @@ jobs:
           go mod tidy
           go build -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/_bundle/bin/mock-upstream" .
 
+      - name: Log in to Docker Hub
+        if: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Build Mendako Docker image for benchmarks
         env:
           DOCKER_BUILDKIT: "1"
@@ -162,6 +169,13 @@ jobs:
           if [[ "$SERVERS" == *",mendako,"* ]] && [ -f bench-work/mendako-image.tar.gz ]; then
             gunzip -c bench-work/mendako-image.tar.gz | docker load
           fi
+
+      - name: Log in to Docker Hub
+        if: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Pre-pull selected competitor Docker images
         run: |

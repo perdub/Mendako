@@ -1,4 +1,7 @@
+using System.Net;
 using System.Threading.Channels;
+using ARSoft.Tools.Net;
+using ARSoft.Tools.Net.Dns;
 using Mendako.DTOs;
 
 namespace Mendako.Services
@@ -7,7 +10,7 @@ namespace Mendako.Services
     {
         public const int MaxEntries = 32_768;
 
-        private readonly DnsQueryLogEntryDto[] _buffer = new DnsQueryLogEntryDto[MaxEntries];
+        private readonly DnsQueryLogItem[] _buffer = new DnsQueryLogItem[MaxEntries];
         private readonly Lock _lock = new();
         private readonly Dictionary<long, Channel<DnsQueryStreamEvent>> _subscribers = [];
         private long _nextSubscriberId;
@@ -20,40 +23,46 @@ namespace Mendako.Services
         private double _elapsedSumMs;
 
         public void Add(
-            string protocol,
-            string clientIp,
+            TransportProtocol protocol,
+            IPAddress? clientIp,
             string? clientName,
             string? requestHost,
-            string domain,
-            string queryType,
-            string responseCode,
+            DomainName? questionName,
+            RecordType? queryType,
+            ReturnCode? responseCode,
+            bool isTruncated,
             string status,
             string? rule,
             double elapsedMs,
-            IReadOnlyList<string> answers)
+            DnsRecordBase[]? answers)
         {
+            DnsQueryLogItem item;
+            int totalInBuffer;
+            bool hasSubscribers;
+
             lock (_lock)
             {
                 var id = ++_nextId;
                 var roundedMs = Math.Round(Math.Max(0, elapsedMs), 2);
-                var entry = new DnsQueryLogEntryDto(
+                item = new DnsQueryLogItem(
                     Id: id,
                     TimestampUtc: DateTime.UtcNow,
-                    Protocol: protocol,
-                    ClientIp: clientIp,
+                    ProtocolCode: protocol,
+                    ClientIpAddress: clientIp,
                     ClientName: clientName,
                     RequestHost: requestHost,
-                    Domain: domain,
-                    QueryType: queryType,
-                    ResponseCode: responseCode,
+                    QuestionName: questionName,
+                    QueryTypeCode: queryType,
+                    ResponseReturnCode: responseCode,
+                    IsTruncated: isTruncated,
                     Status: status,
                     Rule: rule,
                     ElapsedMs: roundedMs,
-                    Answers: answers);
+                    RawAnswers: answers);
 
                 var writeIndex = (_head + _count) % MaxEntries;
                 var overwritten = _count == MaxEntries ? _buffer[writeIndex] : null;
-                _buffer[writeIndex] = entry;
+                _buffer[writeIndex] = item;
 
                 if (_count < MaxEntries)
                 {
@@ -80,10 +89,21 @@ namespace Mendako.Services
                     _elapsedSumMs = Math.Max(0, _elapsedSumMs - overwritten.ElapsedMs);
                 }
 
-                var streamEvent = new DnsQueryStreamEvent(false, entry, _count);
-                foreach (var channel in _subscribers.Values)
+                totalInBuffer = _count;
+                hasSubscribers = _subscribers.Count > 0;
+            }
+
+            // Format strings outside the lock and only when a WebSocket client is watching live.
+            if (hasSubscribers)
+            {
+                var dto = MaterializeDto(item);
+                var streamEvent = new DnsQueryStreamEvent(false, dto, totalInBuffer);
+                lock (_lock)
                 {
-                    channel.Writer.TryWrite(streamEvent);
+                    foreach (var channel in _subscribers.Values)
+                    {
+                        channel.Writer.TryWrite(streamEvent);
+                    }
                 }
             }
         }
@@ -122,16 +142,7 @@ namespace Mendako.Services
             string? protocol,
             string? search)
         {
-            if (!string.IsNullOrWhiteSpace(status)
-                && !string.Equals(status, "all", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(entry.Status, status.Trim(), StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            if (!string.IsNullOrWhiteSpace(protocol)
-                && !string.Equals(protocol, "all", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(entry.Protocol, protocol.Trim(), StringComparison.OrdinalIgnoreCase))
+            if (!MatchesBasicFilter(entry.Status, entry.Protocol, status, protocol))
             {
                 return false;
             }
@@ -152,45 +163,74 @@ namespace Mendako.Services
             long? afterId = null)
         {
             var clampedLimit = Math.Clamp(limit, 1, MaxEntries);
+            var trimmedSearch = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+            var collected = new List<DnsQueryLogItem>(Math.Min(clampedLimit, 512));
+
+            int countSnapshot;
+            long latestIdSnapshot;
+            long totalLoggedSnapshot;
+            long blockedLoggedSnapshot;
+            long cachedLoggedSnapshot;
+            double avgMsSnapshot;
 
             lock (_lock)
             {
-                var matches = new List<DnsQueryLogEntryDto>(Math.Min(clampedLimit, _count));
-
                 for (var i = _count - 1; i >= 0; i--)
                 {
                     var index = (_head + i) % MaxEntries;
-                    var entry = _buffer[index];
+                    var item = _buffer[index];
 
-                    if (afterId.HasValue && entry.Id <= afterId.Value)
+                    if (afterId.HasValue && item.Id <= afterId.Value)
                     {
                         break;
                     }
 
-                    if (!MatchesFilter(entry, status, protocol, search))
+                    if (!MatchesBasicFilter(item.Status, FormatProtocol(item.ProtocolCode), status, protocol))
                     {
                         continue;
                     }
 
-                    matches.Add(entry);
-                    if (matches.Count >= clampedLimit)
+                    collected.Add(item);
+                    if (trimmedSearch is null && collected.Count >= clampedLimit)
                     {
                         break;
                     }
                 }
 
-                var avgMs = _count > 0 ? Math.Round(_elapsedSumMs / _count, 2) : 0;
-
-                return new DnsQueryLogsResponseDto(
-                    Capacity: MaxEntries,
-                    TotalCount: _count,
-                    LatestId: _nextId,
-                    TotalQueries: _totalLogged,
-                    BlockedQueries: _blockedLogged,
-                    CachedQueries: _cachedLogged,
-                    AvgElapsedMs: avgMs,
-                    Entries: matches);
+                countSnapshot = _count;
+                latestIdSnapshot = _nextId;
+                totalLoggedSnapshot = _totalLogged;
+                blockedLoggedSnapshot = _blockedLogged;
+                cachedLoggedSnapshot = _cachedLogged;
+                avgMsSnapshot = _count > 0 ? Math.Round(_elapsedSumMs / _count, 2) : 0;
             }
+
+            // Format strings lazily outside the lock only for matching items.
+            var matches = new List<DnsQueryLogEntryDto>(Math.Min(clampedLimit, collected.Count));
+            foreach (var item in collected)
+            {
+                var dto = MaterializeDto(item);
+                if (trimmedSearch is not null && !MatchesSearch(dto, trimmedSearch))
+                {
+                    continue;
+                }
+
+                matches.Add(dto);
+                if (matches.Count >= clampedLimit)
+                {
+                    break;
+                }
+            }
+
+            return new DnsQueryLogsResponseDto(
+                Capacity: MaxEntries,
+                TotalCount: countSnapshot,
+                LatestId: latestIdSnapshot,
+                TotalQueries: totalLoggedSnapshot,
+                BlockedQueries: blockedLoggedSnapshot,
+                CachedQueries: cachedLoggedSnapshot,
+                AvgElapsedMs: avgMsSnapshot,
+                Entries: matches);
         }
 
         public void Clear()
@@ -213,6 +253,108 @@ namespace Mendako.Services
             }
         }
 
+        private static bool MatchesBasicFilter(
+            string entryStatus,
+            string entryProtocol,
+            string? status,
+            string? protocol)
+        {
+            if (!string.IsNullOrWhiteSpace(status)
+                && !string.Equals(status, "all", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(entryStatus, status.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(protocol)
+                && !string.Equals(protocol, "all", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(entryProtocol, protocol.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static DnsQueryLogEntryDto MaterializeDto(DnsQueryLogItem item)
+        {
+            var domain = item.QuestionName?.ToString().TrimEnd('.') ?? string.Empty;
+            if (string.IsNullOrEmpty(domain))
+            {
+                domain = "<root>";
+            }
+
+            var queryType = item.QueryTypeCode?.ToString().ToUpperInvariant() ?? "NONE";
+            var responseCode = !item.ResponseReturnCode.HasValue
+                ? "DROP"
+                : item.IsTruncated
+                    ? "TC=1"
+                    : item.ResponseReturnCode.Value.ToString();
+
+            var clientIp = item.ClientIpAddress?.ToString() ?? "unknown";
+            var answers = FormatAnswers(item.RawAnswers);
+
+            return new DnsQueryLogEntryDto(
+                Id: item.Id,
+                TimestampUtc: item.TimestampUtc,
+                Protocol: FormatProtocol(item.ProtocolCode),
+                ClientIp: clientIp,
+                ClientName: item.ClientName,
+                RequestHost: item.RequestHost,
+                Domain: domain,
+                QueryType: queryType,
+                ResponseCode: responseCode,
+                Status: item.Status,
+                Rule: item.Rule,
+                ElapsedMs: item.ElapsedMs,
+                Answers: answers);
+        }
+
+        private static string FormatProtocol(TransportProtocol protocol) => protocol switch
+        {
+            TransportProtocol.Udp => "UDP",
+            TransportProtocol.Tcp => "TCP",
+            TransportProtocol.Tls => "DoT",
+            TransportProtocol.Quic => "DoQ",
+            TransportProtocol.Https => "DoH",
+            _ => protocol.ToString(),
+        };
+
+        private static IReadOnlyList<string> FormatAnswers(DnsRecordBase[]? records)
+        {
+            if (records is null || records.Length == 0)
+            {
+                return [];
+            }
+
+            var count = Math.Min(8, records.Length);
+            var hasMore = records.Length > 8;
+            var list = new List<string>(count + (hasMore ? 1 : 0));
+            for (var i = 0; i < count; i++)
+            {
+                var record = records[i];
+                var formatted = record switch
+                {
+                    ARSoft.Tools.Net.Dns.ARecord a => $"A {a.Address}",
+                    ARSoft.Tools.Net.Dns.AaaaRecord aaaa => $"AAAA {aaaa.Address}",
+                    ARSoft.Tools.Net.Dns.CNameRecord cname => $"CNAME {cname.CanonicalName.ToString().TrimEnd('.')}",
+                    ARSoft.Tools.Net.Dns.TxtRecord txt => $"TXT {txt.TextData}",
+                    ARSoft.Tools.Net.Dns.MxRecord mx => $"MX {mx.Preference} {mx.ExchangeDomainName.ToString().TrimEnd('.')}",
+                    ARSoft.Tools.Net.Dns.NsRecord ns => $"NS {ns.NameServer.ToString().TrimEnd('.')}",
+                    ARSoft.Tools.Net.Dns.PtrRecord ptr => $"PTR {ptr.PointerDomainName.ToString().TrimEnd('.')}",
+                    _ => $"{record.RecordType} (ttl {record.TimeToLive}s)",
+                };
+                list.Add(formatted);
+            }
+
+            if (hasMore)
+            {
+                list.Add($"+{records.Length - count} more");
+            }
+
+            return list;
+        }
+
         private static bool MatchesSearch(DnsQueryLogEntryDto entry, string needle)
         {
             return entry.Domain.Contains(needle, StringComparison.OrdinalIgnoreCase)
@@ -225,6 +367,22 @@ namespace Mendako.Services
                 || (entry.RequestHost is not null && entry.RequestHost.Contains(needle, StringComparison.OrdinalIgnoreCase))
                 || entry.Answers.Any(a => a.Contains(needle, StringComparison.OrdinalIgnoreCase));
         }
+
+        private sealed record DnsQueryLogItem(
+            long Id,
+            DateTime TimestampUtc,
+            TransportProtocol ProtocolCode,
+            IPAddress? ClientIpAddress,
+            string? ClientName,
+            string? RequestHost,
+            DomainName? QuestionName,
+            RecordType? QueryTypeCode,
+            ReturnCode? ResponseReturnCode,
+            bool IsTruncated,
+            string Status,
+            string? Rule,
+            double ElapsedMs,
+            DnsRecordBase[]? RawAnswers);
 
         public sealed record DnsQueryStreamEvent(bool Cleared, DnsQueryLogEntryDto? Entry, int TotalCount);
     }

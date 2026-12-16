@@ -400,29 +400,7 @@ namespace Mendako.Services
             double elapsedMs)
         {
             var question = dnsContext.Request?.Questions.FirstOrDefault();
-            var domain = question?.Name.ToString().TrimEnd('.') ?? string.Empty;
-            if (string.IsNullOrEmpty(domain))
-            {
-                domain = "<root>";
-            }
-
-            var queryType = question?.RecordType.ToString().ToUpperInvariant() ?? "NONE";
-            var protocol = eventArgs.TransportProtocol switch
-            {
-                TransportProtocol.Udp => "UDP",
-                TransportProtocol.Tcp => "TCP",
-                TransportProtocol.Tls => "DoT",
-                TransportProtocol.Quic => "DoQ",
-                TransportProtocol.Https => "DoH",
-                _ => eventArgs.TransportProtocol.ToString(),
-            };
-
             var response = dnsContext.Response;
-            var responseCode = response is null
-                ? "DROP"
-                : response.IsTruncated
-                    ? "TC=1"
-                    : response.ReturnCode.ToString();
 
             var status = dnsContext.Verdict.IsBlocked
                 ? "Blocked"
@@ -446,54 +424,30 @@ namespace Mendako.Services
                 remoteIp = remoteIp.MapToIPv4();
             }
 
-            var answers = ExtractAnswers(response);
+            ARSoft.Tools.Net.Dns.DnsRecordBase[]? rawAnswers = null;
+            if (response is not null && response.AnswerRecords.Count > 0)
+            {
+                var count = response.AnswerRecords.Count;
+                rawAnswers = new ARSoft.Tools.Net.Dns.DnsRecordBase[count];
+                for (var i = 0; i < count; i++)
+                {
+                    rawAnswers[i] = response.AnswerRecords[i];
+                }
+            }
 
             store.Add(
-                protocol: protocol,
-                clientIp: remoteIp?.ToString() ?? "unknown",
+                protocol: eventArgs.TransportProtocol,
+                clientIp: remoteIp,
                 clientName: dnsContext.Client?.Name,
                 requestHost: dnsContext.RequestHost,
-                domain: domain,
-                queryType: queryType,
-                responseCode: responseCode,
+                questionName: question?.Name,
+                queryType: question?.RecordType,
+                responseCode: response?.ReturnCode,
+                isTruncated: response?.IsTruncated ?? false,
                 status: status,
                 rule: dnsContext.AppliedRule,
                 elapsedMs: elapsedMs,
-                answers: answers);
-        }
-
-        private static IReadOnlyList<string> ExtractAnswers(DnsMessage? response)
-        {
-            if (response is null || response.AnswerRecords.Count == 0)
-            {
-                return [];
-            }
-
-            var count = Math.Min(8, response.AnswerRecords.Count);
-            var list = new List<string>(count);
-            for (var i = 0; i < count; i++)
-            {
-                var record = response.AnswerRecords[i];
-                var formatted = record switch
-                {
-                    ARSoft.Tools.Net.Dns.ARecord a => $"A {a.Address}",
-                    ARSoft.Tools.Net.Dns.AaaaRecord aaaa => $"AAAA {aaaa.Address}",
-                    ARSoft.Tools.Net.Dns.CNameRecord cname => $"CNAME {cname.CanonicalName.ToString().TrimEnd('.')}",
-                    ARSoft.Tools.Net.Dns.TxtRecord txt => $"TXT {txt.TextData}",
-                    ARSoft.Tools.Net.Dns.MxRecord mx => $"MX {mx.Preference} {mx.ExchangeDomainName.ToString().TrimEnd('.')}",
-                    ARSoft.Tools.Net.Dns.NsRecord ns => $"NS {ns.NameServer.ToString().TrimEnd('.')}",
-                    ARSoft.Tools.Net.Dns.PtrRecord ptr => $"PTR {ptr.PointerDomainName.ToString().TrimEnd('.')}",
-                    _ => $"{record.RecordType} (ttl {record.TimeToLive}s)",
-                };
-                list.Add(formatted);
-            }
-
-            if (response.AnswerRecords.Count > count)
-            {
-                list.Add($"+{response.AnswerRecords.Count - count} more");
-            }
-
-            return list;
+                answers: rawAnswers);
         }
 
         public Task<DnsMessageBase?> ProcessMessage(
