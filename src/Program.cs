@@ -27,6 +27,7 @@ builder.Configuration.AddCommandLine(args);
 
 // Add services to the container.
 builder.Services.AddSingleton<AppRuntimeInfo>();
+builder.Services.AddMemoryCache();
 builder.Services.AddHttpClient();
 builder.Services.ConfigureHttpClientDefaults(http =>
 {
@@ -36,6 +37,7 @@ builder.Services.ConfigureHttpClientDefaults(http =>
     });
 });
 builder.Services.AddControllers();
+builder.Services.AddSingleton<IpLookupService>();
 builder.Services.AddSingleton<ScriptCompiler>();
 builder.Services.AddSingleton<ScriptLanguageService>();
 builder.Services.AddSingleton<ScriptManager<DnsScript>>();

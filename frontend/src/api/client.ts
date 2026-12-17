@@ -591,6 +591,67 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+export interface IpLookupAsnDto {
+  asn?: number | null;
+  org?: string | null;
+  route?: string | null;
+  description?: string | null;
+  type?: string | null;
+  domain?: string | null;
+  country?: string | null;
+  rir?: string | null;
+}
+
+export interface IpLookupCompanyDto {
+  name?: string | null;
+  domain?: string | null;
+  type?: string | null;
+  network?: string | null;
+  netname?: string | null;
+}
+
+export interface IpLookupDatacenterDto {
+  name?: string | null;
+  domain?: string | null;
+  network?: string | null;
+}
+
+export interface IpLookupLocationDto {
+  continent?: string | null;
+  country?: string | null;
+  countryCode?: string | null;
+  state?: string | null;
+  city?: string | null;
+  timezone?: string | null;
+  utcOffset?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  isEuMember: boolean;
+}
+
+export interface IpLookupInfoDto {
+  ip: string;
+  isPrivateOrLoopback: boolean;
+  rir?: string | null;
+  hostname?: string | null;
+  isBogon: boolean;
+  isMobile: boolean;
+  isSatellite: boolean;
+  isAnycast: boolean;
+  isCrawler: boolean;
+  isDatacenter: boolean;
+  isTor: boolean;
+  isProxy: boolean;
+  isVpn: boolean;
+  isAbuser: boolean;
+  asn?: IpLookupAsnDto | null;
+  company?: IpLookupCompanyDto | null;
+  datacenter?: IpLookupDatacenterDto | null;
+  location?: IpLookupLocationDto | null;
+  source: string;
+  error?: string | null;
+}
+
 export const api = {
   getAuthStatus: () => requestJson<AuthStatus>('/api/auth/status'),
   setupPassword: (password: string) =>
@@ -964,6 +1025,8 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ baseDomains }),
     }),
+  lookupIp: (ip: string) =>
+    requestJson<IpLookupInfoDto>(`/api/ip-lookup?ip=${encodeURIComponent(ip)}`),
   getMetrics: () => requestJson<MetricsOverviewDto>('/api/metrics'),
   getDnsLogs: async (params: {
     limit?: number;

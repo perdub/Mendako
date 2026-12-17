@@ -1204,7 +1204,7 @@ export function SingupPage({
                       Live DNS Query Log
                     </div>
                     <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-400">
-                      Inspect blocked, cached, authoritative, and DoH/DoT/DoQ queries with 1-click <code className="text-zinc-200">2ip.io</code> IP lookup in <code className="text-zinc-200">/querylog</code>.
+                      Inspect blocked, cached, authoritative, and DoH/DoT/DoQ queries with 1-click <code className="text-zinc-200">Censys</code> &amp; <code className="text-zinc-200">ipapi.is</code> IP lookup in <code className="text-zinc-200">/querylog</code>.
                     </p>
                   </div>
 
@@ -1317,7 +1317,7 @@ export function SingupPage({
                                 href={buildIpLookupUrl(ip)}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                title={`Lookup ${ip} on 2ip.io`}
+                                title={`Inspect ${ip} on Censys`}
                                 className="text-zinc-500 hover:text-[var(--accent)]"
                               >
                                 <ExternalLink className="h-3 w-3" />

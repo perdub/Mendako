@@ -69,7 +69,7 @@ export function extractCleanIp(raw: string): string | null {
 }
 
 export function buildIpLookupUrl(ip: string): string {
-  return `https://2ip.io/whois/${encodeURIComponent(ip)}`;
+  return `https://platform.censys.io/hosts/${encodeURIComponent(ip)}`;
 }
 
 export interface TextIpSegment {

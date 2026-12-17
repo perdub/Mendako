@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, type DnsQueryLogEntry } from '../api/client';
+import { IpIntelDetails } from '../components/IpIntelDetails';
 import { buildIpLookupUrl, extractCleanIp } from '../utils/ipLookup';
 
 const MAX_DISPLAY_ENTRIES = 500;
@@ -440,11 +441,11 @@ export function DnsQueryLogsPage() {
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={(e) => e.stopPropagation()}
-                              title={`Inspect ${firstAnswerIp} on 2ip.io`}
+                              title={`Inspect ${firstAnswerIp} on Censys`}
                               className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[#323232] bg-[#1a1a1a] px-1.5 py-0.5 text-[10px] text-zinc-400 transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
                             >
                               <ExternalLink className="h-2.5 w-2.5" />
-                              2ip
+                              Censys
                             </a>
                           )}
                         </div>
@@ -469,11 +470,11 @@ export function DnsQueryLogsPage() {
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={(e) => e.stopPropagation()}
-                              title={`Lookup ${clientLookupIp} on 2ip.io`}
+                              title={`Inspect ${clientLookupIp} on Censys`}
                               className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[#323232] bg-[#1a1a1a] px-1.5 py-0.5 text-[10px] text-zinc-400 transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
                             >
                               <ExternalLink className="h-2.5 w-2.5" />
-                              2ip
+                              Censys
                             </a>
                           )}
                         </div>
@@ -532,13 +533,17 @@ export function DnsQueryLogsPage() {
                         href={buildIpLookupUrl(extractCleanIp(selectedEntry.clientIp)!)}
                         target="_blank"
                         rel="noopener noreferrer"
+                        title={`Inspect ${extractCleanIp(selectedEntry.clientIp)!} on Censys`}
                         className="inline-flex items-center gap-1 text-[10px] text-[var(--accent)] hover:underline"
                       >
-                        2ip.io <ExternalLink className="h-2.5 w-2.5" />
+                        Censys <ExternalLink className="h-2.5 w-2.5" />
                       </a>
                     )}
                   </div>
                   {selectedEntry.requestHost && <div>SNI / Host: {selectedEntry.requestHost}</div>}
+                  {extractCleanIp(selectedEntry.clientIp) && (
+                    <IpIntelDetails ip={extractCleanIp(selectedEntry.clientIp)!} />
+                  )}
                 </div>
               </div>
 
@@ -564,20 +569,23 @@ export function DnsQueryLogsPage() {
                       return (
                         <li
                           key={`${idx}-${ans}`}
-                          className="flex items-center justify-between gap-2 break-all rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200"
+                          className="break-all rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200"
                         >
-                          <span>{ans}</span>
-                          {ansIp && (
-                            <a
-                              href={buildIpLookupUrl(ansIp)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              title={`Lookup ${ansIp} on 2ip.io`}
-                              className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--accent)] hover:underline"
-                            >
-                              2ip.io <ExternalLink className="h-2.5 w-2.5" />
-                            </a>
-                          )}
+                          <div className="flex items-center justify-between gap-2">
+                            <span>{ans}</span>
+                            {ansIp && (
+                              <a
+                                href={buildIpLookupUrl(ansIp)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={`Inspect ${ansIp} on Censys`}
+                                className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--accent)] hover:underline"
+                              >
+                                Censys <ExternalLink className="h-2.5 w-2.5" />
+                              </a>
+                            )}
+                          </div>
+                          {ansIp && <IpIntelDetails ip={ansIp} />}
                         </li>
                       );
                     })}

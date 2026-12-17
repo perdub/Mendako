@@ -305,7 +305,7 @@ export function LogsPage() {
                           href={buildIpLookupUrl(seg.ip)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          title={`Lookup ${seg.ip} on 2ip.io`}
+                          title={`Inspect ${seg.ip} on Censys`}
                           className="inline-flex items-center gap-0.5 rounded bg-[#2a2d2e] px-1 text-sky-300 underline decoration-sky-500/50 underline-offset-2 transition hover:bg-[#33383a] hover:text-white"
                         >
                           {seg.text}
