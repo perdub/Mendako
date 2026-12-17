@@ -117,8 +117,90 @@ jobs:
           path: _bundle
           retention-days: 1
 
-  benchmark:
+  diagnostics:
     needs: prepare
+    if: contains(format(',{0},', inputs.servers), ',mendako,')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Download prepared bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: bench-bundle-${{ github.run_id }}
+          path: bench-work
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install OS runtime deps & load Mendako Docker image
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssl util-linux
+          chmod +x bench-work/bin/dnspyre bench-work/bin/mock-upstream
+          if [ -f bench-work/mendako-image.tar.gz ]; then
+            gunzip -c bench-work/mendako-image.tar.gz | docker load
+          fi
+
+      - name: Set up .NET for standalone GC analysis
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Install .NET diagnostic tools (counters, trace, dump, gcdump, stack)
+        run: |
+          dotnet tool install --global dotnet-counters
+          dotnet tool install --global dotnet-trace
+          dotnet tool install --global dotnet-dump
+          dotnet tool install --global dotnet-gcdump
+          dotnet tool install --global dotnet-stack
+          echo "${HOME}/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Analyze Mendako GC, Heap & CPU (counters, trace, stack, gcdump, dump)
+        run: |
+          TOTAL_CPUS=$(nproc)
+          if [ "$TOTAL_CPUS" -ge 4 ]; then
+            SERVER_CPUS="0-1"
+            LOAD_CPUS="2-$((TOTAL_CPUS - 1))"
+          elif [ "$TOTAL_CPUS" -ge 2 ]; then
+            SERVER_CPUS="0"
+            LOAD_CPUS="1"
+          else
+            SERVER_CPUS="0"
+            LOAD_CPUS="0"
+          fi
+          echo "Using SERVER_CPUS=${SERVER_CPUS}, LOAD_CPUS=${LOAD_CPUS}"
+
+          mkdir -p diag-results
+          if [ -f bench-work/scripts/analyze_gc.py ]; then
+            python3 bench-work/scripts/analyze_gc.py \
+              --work-dir bench-work \
+              --out-dir diag-results \
+              --preset "${{ inputs.preset }}" \
+              --repeats "${{ inputs.repeats }}" \
+              --upstream-delay-ms "${{ inputs.upstream_delay_ms }}" \
+              --server-cpus "${SERVER_CPUS}" \
+              --load-cpus "${LOAD_CPUS}" \
+              --dnspyre-bin "${PWD}/bench-work/bin/dnspyre" \
+              --mock-upstream-bin "${PWD}/bench-work/bin/mock-upstream" \
+              --mendako-image "mendako:bench"
+          else
+            echo "analyze_gc.py not found in bench-work/scripts" >&2
+            exit 1
+          fi
+
+      - name: Upload standalone Mendako diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-results-${{ github.run_id }}
+          path: diag-results
+          retention-days: 3
+
+  benchmark:
+    needs: [prepare, diagnostics]
+    if: always() && needs.prepare.result == 'success' && (needs.diagnostics.result == 'success' || needs.diagnostics.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -232,53 +314,6 @@ jobs:
             --mock-upstream-bin "${PWD}/bench-work/bin/mock-upstream" \
             --mendako-image "mendako:bench"
 
-      - name: Set up .NET for standalone GC analysis
-        if: contains(format(',{0},', inputs.servers), ',mendako,')
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '11.0.x'
-
-      - name: Install .NET diagnostic tools (counters, trace, dump, gcdump, stack)
-        if: contains(format(',{0},', inputs.servers), ',mendako,')
-        run: |
-          dotnet tool install --global dotnet-counters
-          dotnet tool install --global dotnet-trace
-          dotnet tool install --global dotnet-dump
-          dotnet tool install --global dotnet-gcdump
-          dotnet tool install --global dotnet-stack
-          echo "${HOME}/.dotnet/tools" >> "$GITHUB_PATH"
-
-      - name: Analyze Mendako GC, Heap & CPU (counters, trace, stack, gcdump, dump)
-        if: contains(format(',{0},', inputs.servers), ',mendako,')
-        run: |
-          TOTAL_CPUS=$(nproc)
-          if [ "$TOTAL_CPUS" -ge 4 ]; then
-            SERVER_CPUS="0-1"
-            LOAD_CPUS="2-$((TOTAL_CPUS - 1))"
-          elif [ "$TOTAL_CPUS" -ge 2 ]; then
-            SERVER_CPUS="0"
-            LOAD_CPUS="1"
-          else
-            SERVER_CPUS="0"
-            LOAD_CPUS="0"
-          fi
-
-          if [ -f bench-work/scripts/analyze_gc.py ]; then
-            python3 bench-work/scripts/analyze_gc.py \
-              --work-dir bench-work \
-              --out-dir bench-results \
-              --preset "${{ inputs.preset }}" \
-              --repeats "${{ inputs.repeats }}" \
-              --upstream-delay-ms "${{ inputs.upstream_delay_ms }}" \
-              --server-cpus "${SERVER_CPUS}" \
-              --load-cpus "${LOAD_CPUS}" \
-              --dnspyre-bin "${PWD}/bench-work/bin/dnspyre" \
-              --mock-upstream-bin "${PWD}/bench-work/bin/mock-upstream" \
-              --mendako-image "mendako:bench"
-          else
-            echo "analyze_gc.py not found in bench-work/scripts, skipping GC analysis."
-          fi
-
       - name: Upload raw benchmark JSON
         if: always()
         uses: actions/upload-artifact@v4
@@ -288,7 +323,7 @@ jobs:
           retention-days: 3
 
   report:
-    needs: benchmark
+    needs: [benchmark, diagnostics]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -301,9 +336,17 @@ jobs:
           pattern: scripts/**
 
       - name: Download raw benchmark results
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: raw-results-${{ github.run_id }}
+          path: bench-results
+
+      - name: Download standalone diagnostics results
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: diag-results-${{ github.run_id }}
           path: bench-results
 
       - name: Set up Python & plotting libraries
