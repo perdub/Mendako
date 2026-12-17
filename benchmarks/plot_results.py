@@ -144,8 +144,9 @@ TEXTS: dict[str, dict[str, Any]] = {
         "c8_diag_title2": "Mendako .NET: Топ живых типов в куче (dotnet-gcdump)",
         "c8_diag_xlabel2": "Занимаемая память (МБ)",
         "s5_diag": "5. Анализ работы .NET GC (dotnet-trace / dotnet-gcdump / dotnet-dump)",
+        "s5_sub": "Потребление памяти объектами: количество и места использования (gcroot)",
         "h5_diag": ["Инструмент", "Артефакт / статус", "Основные показатели"],
-        "h5_types": ["Тип .NET", "Память (МБ)", "Экземпляров"],
+        "h5_types": ["Тип объекта (.NET)", "Кол-во", "Память (МБ / %)", "Где используется (цепочка GC Root)"],
         # 09
         "c9_cats": ["Холодный\nRPS", "Горячий\nRPS", "Низкая p99\nзадержка", "Экономия\nпамяти", "Эффективность\nCPU"],
         "c9_title1": "Интегральный профиль серверов (больше = лучше)",
@@ -284,8 +285,9 @@ TEXTS: dict[str, dict[str, Any]] = {
         "c8_diag_title2": "Mendako .NET: Top Retained Managed Types (dotnet-gcdump)",
         "c8_diag_xlabel2": "Retained Size (MB)",
         "s5_diag": "5. Standalone .NET GC Analysis (dotnet-trace / dotnet-gcdump / dotnet-dump)",
+        "s5_sub": "Object Memory Consumption: Instance Counts & Where Used (gcroot)",
         "h5_diag": ["Tool", "Artifact / Status", "Key Findings"],
-        "h5_types": ["Managed Type", "Size (MB)", "Objects"],
+        "h5_types": ["Managed Type", "Objects", "Memory (MB / %)", "Where Used (GC Root Chain)"],
         # 09
         "c9_cats": ["Cold\nRPS", "Hot\nRPS", "Low p99\nLatency", "Memory\nEfficiency", "CPU\nEfficiency"],
         "c9_title1": "Normalized Server Profile (higher = better)",
@@ -1319,11 +1321,29 @@ def _gc_diag_rows(gc_analysis: dict[str, Any]) -> tuple[list[list[str]], list[li
             f"GC Heap={dump_info.get('gc_heap_mb', 0):.2f} MB (Gen0={dump_info.get('gen0_mb', 0):.2f}, Gen1={dump_info.get('gen1_mb', 0):.2f}, Gen2={dump_info.get('gen2_mb', 0):.2f}, LOH={dump_info.get('loh_mb', 0):.2f}, POH={dump_info.get('poh_mb', 0):.2f}), threads={dump_info.get('thread_count', 0)}",
         ],
     ]
-    top_types = (gcdump_info.get("top_types") or dump_info.get("dumpheap_top_types") or [])[:10]
-    type_rows = [
-        [t["type"], f"{t.get('mb', 0):.3f}", f"{t.get('count', 0):,}"]
-        for t in top_types
-    ]
+    consumption = gc_analysis.get("consumption_report") or []
+    if consumption:
+        type_rows = [
+            [
+                t["type"],
+                f"{int(t.get('count', 0)):,}",
+                f"{t.get('mb', 0):.3f} ({t.get('pct_of_live_heap', 0):.1f}%)",
+                str(t.get("where_used") or "—"),
+            ]
+            for t in consumption[:18]
+        ]
+    else:
+        top_types = (gcdump_info.get("top_types") or dump_info.get("dumpheap_top_types") or [])[:15]
+        total_b = max(1, int(gcdump_info.get("total_bytes") or dump_info.get("gc_heap_bytes") or 1))
+        type_rows = [
+            [
+                t["type"],
+                f"{int(t.get('count', 0)):,}",
+                f"{t.get('mb', 0):.3f} ({(int(t.get('bytes', 0)) / total_b) * 100.0:.1f}%)",
+                "—",
+            ]
+            for t in top_types
+        ]
     return tool_rows, type_rows
 
 
@@ -1388,9 +1408,9 @@ def write_markdown_report(
         for row in tool_rows:
             lines.append(f"| {row[0]} | {row[1]} | {row[2]} |")
         if type_rows:
-            lines.extend(["", "| " + " | ".join(tr["h5_types"]) + " |", "| --- | ---: | ---: |"])
+            lines.extend(["", f"### {tr['s5_sub']}", "", "| " + " | ".join(tr["h5_types"]) + " |", "| --- | ---: | ---: | --- |"])
             for row in type_rows:
-                lines.append(f"| `{row[0]}` | {row[1]} | {row[2]} |")
+                lines.append(f"| `{row[0]}` | {row[1]} | {row[2]} | {row[3]} |")
     elif mendako and "dotnet_alloc_rate_mb_s" in mendako.get("hot", {}):
         lines.extend(["", f"## {tr['s5']}", "", "| " + " | ".join(tr["h5"]) + " |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"])
         rows_src = [("Cold UDP", mendako.get("cold", {})), ("Hot UDP", mendako.get("hot", {}))]
@@ -1517,6 +1537,66 @@ def write_pdf_report(
             pdf.ln()
         pdf.ln(2)
 
+    def draw_wrapped_table(
+        headers: list[str],
+        rows: list[list[str]],
+        col_widths: list[float],
+        aligns: list[str],
+        font_size: float = 7.1,
+    ) -> None:
+        line_h = 4.2
+
+        def render_header() -> None:
+            pdf.set_fill_color(241, 245, 249)
+            pdf.set_draw_color(203, 213, 225)
+            pdf.set_text_color(15, 23, 42)
+            pdf.set_font("DejaVu", "B", font_size)
+            h_lines = [
+                len(pdf.multi_cell(cw - 1.6, line_h, h_txt, dry_run=True, output="LINES"))
+                for h_txt, cw in zip(headers, col_widths)
+            ]
+            hdr_h = max(1, max(h_lines)) * line_h + 2.0
+            if pdf.get_y() + hdr_h > 278:
+                pdf.add_page()
+            y0 = pdf.get_y()
+            x0 = pdf.l_margin
+            for h_txt, cw, al in zip(headers, col_widths, aligns):
+                pdf.rect(x0, y0, cw, hdr_h, style="DF")
+                pdf.set_xy(x0 + 0.8, y0 + 1.0)
+                pdf.multi_cell(cw - 1.6, line_h, h_txt, border=0, align=al)
+                x0 += cw
+            pdf.set_xy(pdf.l_margin, y0 + hdr_h)
+
+        if pdf.get_y() + 18 > 278:
+            pdf.add_page()
+        render_header()
+
+        for r_idx, row in enumerate(rows):
+            pdf.set_font("DejaVu", "", font_size)
+            wrapped = [
+                pdf.multi_cell(cw - 1.6, line_h, str(cell_txt), dry_run=True, output="LINES")
+                for cell_txt, cw in zip(row, col_widths)
+            ]
+            row_h = max(1, max(len(w) for w in wrapped)) * line_h + 1.8
+            if pdf.get_y() + row_h > 280:
+                pdf.add_page()
+                render_header()
+                pdf.set_font("DejaVu", "", font_size)
+
+            fill = r_idx % 2 == 1
+            pdf.set_fill_color(248, 250, 252) if fill else pdf.set_fill_color(255, 255, 255)
+            pdf.set_draw_color(203, 213, 225)
+            pdf.set_text_color(30, 41, 59)
+            y0 = pdf.get_y()
+            x0 = pdf.l_margin
+            for cell_txt, cw, al in zip(row, col_widths, aligns):
+                pdf.rect(x0, y0, cw, row_h, style="DF")
+                pdf.set_xy(x0 + 0.8, y0 + 0.9)
+                pdf.multi_cell(cw - 1.6, line_h, str(cell_txt), border=0, align=al)
+                x0 += cw
+            pdf.set_xy(pdf.l_margin, y0 + row_h)
+        pdf.ln(2)
+
     pdf.add_page()
     pdf.set_font("DejaVu", "B", 16)
     pdf.set_text_color(15, 23, 42)
@@ -1603,13 +1683,15 @@ def write_pdf_report(
     if gc_analysis:
         section_title(tr["s5_diag"])
         tool_rows, type_rows = _gc_diag_rows(gc_analysis)
-        draw_table(tr["h5_diag"], tool_rows, [28, 48, 110], ["L", "L", "L"])
+        draw_wrapped_table(tr["h5_diag"], tool_rows, [26, 42, 118], ["L", "L", "L"], font_size=7.3)
         if type_rows:
-            trimmed_types = [
-                [r[0] if len(r[0]) <= 55 else "…" + r[0][-54:], r[1], r[2]]
-                for r in type_rows
-            ]
-            draw_table(tr["h5_types"], trimmed_types, [120, 33, 33], ["L", "R", "R"])
+            pdf.set_font("DejaVu", "B", 9.5)
+            pdf.set_text_color(30, 41, 59)
+            if pdf.get_y() > 268:
+                pdf.add_page()
+            pdf.cell(0, 6.5, tr["s5_sub"], new_x="LMARGIN", new_y="NEXT")
+            pdf.ln(1)
+            draw_wrapped_table(tr["h5_types"], type_rows, [52, 20, 30, 84], ["L", "R", "R", "L"], font_size=6.9)
     elif mendako and "dotnet_alloc_rate_mb_s" in mendako.get("hot", {}):
         section_title(tr["s5"])
         t5_rows = []

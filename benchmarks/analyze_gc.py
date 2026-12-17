@@ -11,7 +11,6 @@ import shutil
 import signal
 import subprocess
 import time
-import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any
@@ -100,7 +99,7 @@ def parse_gcdump_report(text: str) -> dict[str, Any]:
         size_b = int(m.group(1).replace(",", ""))
         cnt = int(m.group(2).replace(",", ""))
         type_name = m.group(3).strip()
-        if type_name in ("Type", "===="):
+        if type_name in ("Type", "====") or type_name == "Free":
             continue
         total_bytes += size_b
         total_count += cnt
@@ -117,7 +116,7 @@ def parse_gcdump_report(text: str) -> dict[str, Any]:
         "total_bytes": total_bytes,
         "total_mb": round(total_bytes / (1024.0 * 1024.0), 3),
         "total_objects": total_count,
-        "top_types": items[:20],
+        "top_types": items[:30],
     }
 
 
@@ -133,7 +132,6 @@ def parse_dump_analyze(text: str) -> dict[str, Any]:
     if m_threads:
         thread_count = int(m_threads.group(1))
 
-    # Parse segments from `eeheap -gc` (per-heap sections: generation 0/1/2, LOH, POH)
     gen0_bytes = 0
     gen1_bytes = 0
     gen2_bytes = 0
@@ -151,7 +149,6 @@ def parse_dump_analyze(text: str) -> dict[str, Any]:
     in_loh = False
     in_poh = False
     gen_starts: dict[int, int] = {}
-    ephemeral_allocated = 0
 
     for line in lines:
         low = line.strip().lower()
@@ -159,7 +156,6 @@ def parse_dump_analyze(text: str) -> dict[str, Any]:
             in_loh = False
             in_poh = False
             gen_starts = {}
-            ephemeral_allocated = 0
             continue
         mg = gen_start_re.match(line)
         if mg:
@@ -188,29 +184,29 @@ def parse_dump_analyze(text: str) -> dict[str, Any]:
             elif in_poh:
                 poh_bytes += size
             elif gen_starts and begin <= gen_starts.get(0, 0) <= allocated:
-                # Ephemeral segment holding gen2 / gen1 / gen0
-                ephemeral_allocated = allocated
                 g2_start = gen_starts.get(2, begin)
                 g1_start = gen_starts.get(1, g2_start)
                 g0_start = gen_starts.get(0, g1_start)
                 gen2_bytes += max(0, g1_start - g2_start)
                 gen1_bytes += max(0, g0_start - g1_start)
-                gen0_bytes += max(0, ephemeral_allocated - g0_start)
+                gen0_bytes += max(0, allocated - g0_start)
             elif not in_loh and not in_poh and gen_starts:
-                # Non-ephemeral gen2 segment
                 gen2_bytes += size
 
-    # Parse `dumpheap -stat` rows: <MT> <Count> <TotalSize> <Class Name>
     dumpheap_types: list[dict[str, Any]] = []
-    dh_re = re.compile(r"^\s*[0-9a-fA-F]{8,16}\s+(\d+)\s+(\d+)\s+(.+?)\s*$")
+    dh_re = re.compile(r"^\s*([0-9a-fA-F]{8,16})\s+(\d+)\s+(\d+)\s+(.+?)\s*$")
     for line in lines:
         md = dh_re.match(line)
         if md:
-            cnt = int(md.group(1))
-            sz = int(md.group(2))
-            name = md.group(3).strip()
+            mt = md.group(1).strip()
+            cnt = int(md.group(2))
+            sz = int(md.group(3))
+            name = md.group(4).strip()
+            if name == "Free":
+                continue
             dumpheap_types.append(
                 {
+                    "mt": mt,
                     "type": name,
                     "bytes": sz,
                     "mb": round(sz / (1024.0 * 1024.0), 3),
@@ -228,8 +224,267 @@ def parse_dump_analyze(text: str) -> dict[str, Any]:
         "loh_mb": round(loh_bytes / (1024.0 * 1024.0), 3),
         "poh_mb": round(poh_bytes / (1024.0 * 1024.0), 3),
         "thread_count": thread_count,
-        "dumpheap_top_types": dumpheap_types[:20],
+        "dumpheap_top_types": dumpheap_types[:50],
     }
+
+
+def _shorten_type_name(name: str) -> str:
+    """Compact long generic/namespace type names for readable GC root chains."""
+    cleaned = re.sub(r"`\d+\[\[.*?\]\]", "<...>", name)
+    cleaned = re.sub(r"`\d+\[[^\]]*\]", "<...>", cleaned)
+    cleaned = re.sub(r"`\d+", "", cleaned)
+    cleaned = re.sub(r"<[^>]{24,}>", "<...>", cleaned)
+    for prefix in (
+        "Mendako.Scripts.Default.Dns.",
+        "Mendako.Services.Dns.",
+        "Mendako.Services.",
+        "Mendako.Dns.Filtering.",
+        "Mendako.Dns.",
+        "System.Collections.Concurrent.",
+        "System.Collections.Generic.",
+        "System.Collections.Frozen.",
+        "ARSoft.Tools.Net.Dns.",
+        "ARSoft.Tools.Net.",
+    ):
+        if cleaned.startswith(prefix):
+            return cleaned[len(prefix):]
+    return cleaned
+
+
+def _summarize_gcroot_block(block: str) -> list[str]:
+    """Extract concise root-to-object chains from one `gcroot <addr>` output block."""
+    if "Found 0 unique roots" in block:
+        return []
+
+    chains: list[str] = []
+    cur_root: str | None = None
+    cur_nodes: list[str] = []
+
+    def flush() -> None:
+        nonlocal cur_nodes
+        if not cur_nodes:
+            return
+        compact: list[str] = []
+        for node in cur_nodes:
+            short = _shorten_type_name(node)
+            if not compact or compact[-1] != short:
+                compact.append(short)
+        # Keep root tag + most meaningful chain steps (first + last 3)
+        if len(compact) > 4:
+            compact = [compact[0], "...", *compact[-3:]]
+        prefix = f"[{cur_root}] " if cur_root else ""
+        chain_str = prefix + " -> ".join(compact)
+        if chain_str not in chains:
+            chains.append(chain_str)
+        cur_nodes = []
+
+    arrow_re = re.compile(r"^\s*->\s*(?:0x)?[0-9a-fA-F]+\s+(.+?)\s*$")
+    thread_frame_re = re.compile(r"^\s*(?:0x)?[0-9a-fA-F]+\s+(?:0x)?[0-9a-fA-F]+\s+(.+?)\s*$")
+
+    for line in block.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("Caching GC roots") or stripped.startswith("Found "):
+            continue
+        if stripped.startswith("HandleTable:"):
+            flush()
+            cur_root = "Handle"
+            continue
+        if stripped.startswith("Thread "):
+            flush()
+            cur_root = stripped.rstrip(":")
+            continue
+        if "(pinned handle)" in stripped.lower():
+            cur_root = "Pinned"
+            continue
+        if "(strong handle)" in stripped.lower():
+            cur_root = "StrongHandle"
+            continue
+        if "(async pinned handle)" in stripped.lower():
+            cur_root = "AsyncPinned"
+            continue
+        if "(static" in stripped.lower():
+            cur_root = "Static"
+
+        m_arrow = arrow_re.match(line)
+        if m_arrow:
+            raw_type = m_arrow.group(1).strip()
+            raw_type = re.sub(r"\s*\([^)]*handle\)\s*$", "", raw_type, flags=re.IGNORECASE).strip()
+            if raw_type:
+                cur_nodes.append(raw_type)
+            continue
+
+        if cur_root and cur_root.startswith("Thread"):
+            m_tf = thread_frame_re.match(line)
+            if m_tf:
+                frame = m_tf.group(1).strip()
+                # Extract class.method up to '('
+                frame = frame.split("(", 1)[0].strip()
+                if frame:
+                    cur_nodes.append(frame)
+
+    flush()
+    return chains
+
+
+def resolve_object_usage_with_gcroot(
+    dump_bin: str,
+    dmp_path: Path,
+    live_types: list[dict[str, Any]],
+    dumpheap_types: list[dict[str, Any]],
+    total_live_bytes: int,
+    gc_dir: Path,
+) -> list[dict[str, Any]]:
+    """Find sample object addresses for top consuming types and trace their GC roots."""
+    mt_by_type = {t["type"]: t for t in dumpheap_types if t.get("mt")}
+
+    # Select top 15 by live size, plus up to 3 top Mendako.*/ARSoft.* types if not already included
+    base_list = live_types if live_types else dumpheap_types
+    selected: list[dict[str, Any]] = []
+    seen_types: set[str] = set()
+
+    for entry in base_list:
+        tname = entry["type"]
+        if tname in seen_types or tname not in mt_by_type:
+            continue
+        if len(selected) < 15:
+            selected.append(entry)
+            seen_types.add(tname)
+
+    for entry in base_list:
+        tname = entry["type"]
+        if tname in seen_types or tname not in mt_by_type:
+            continue
+        if tname.startswith(("Mendako.", "ARSoft.")) and len(selected) < 18:
+            selected.append(entry)
+            seen_types.add(tname)
+
+    if not selected:
+        return []
+
+    # Pass 2: gather sample object addresses via `dumpheap -mt <MT>` in one session
+    mt_cmds: list[str] = []
+    for entry in selected:
+        mt = mt_by_type[entry["type"]]["mt"]
+        mt_cmds.extend(["-c", f"dumpheap -mt {mt}"])
+    mt_cmds.extend(["-c", "exit"])
+
+    mt_res = subprocess.run(
+        [dump_bin, "analyze", str(dmp_path), *mt_cmds],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    mt_out = mt_res.stdout or ""
+    sections = mt_out.split("Statistics:")
+
+    obj_row_re = re.compile(r"^\s*(?:0x)?([0-9a-fA-F]{8,16})\s+(?:0x)?[0-9a-fA-F]{8,16}\s+(\d+)\s*$")
+    sampled_addrs: list[tuple[str, list[str]]] = []
+
+    for idx, entry in enumerate(selected):
+        tname = entry["type"]
+        sec = sections[idx] if idx < len(sections) else ""
+        objs: list[tuple[str, int]] = []
+        for line in sec.splitlines():
+            m = obj_row_re.match(line)
+            if m:
+                objs.append((m.group(1), int(m.group(2))))
+
+        picks: list[str] = []
+        if objs:
+            largest_addr = max(objs, key=lambda o: o[1])[0]
+            first_addr = objs[0][0]
+            mid_addr = objs[len(objs) // 2][0]
+            for a in (largest_addr, mid_addr, first_addr):
+                if a not in picks:
+                    picks.append(a)
+        sampled_addrs.append((tname, picks[:2]))
+
+    # Pass 3: run `gcroot <addr>` for all picked addresses in one session (caches root graph once)
+    flat_queries: list[tuple[str, str]] = []
+    gcroot_cmds: list[str] = []
+    for tname, addrs in sampled_addrs:
+        for addr in addrs:
+            flat_queries.append((tname, addr))
+            gcroot_cmds.extend(["-c", f"gcroot {addr}"])
+
+    chains_by_type: dict[str, list[str]] = {e["type"]: [] for e in selected}
+    if gcroot_cmds:
+        gcroot_cmds.extend(["-c", "exit"])
+        root_res = subprocess.run(
+            [dump_bin, "analyze", str(dmp_path), *gcroot_cmds],
+            capture_output=True,
+            text=True,
+            timeout=240,
+        )
+        root_out = root_res.stdout + ("\n" + root_res.stderr if root_res.stderr else "")
+        (gc_dir / "gc_roots.txt").write_text(root_out, encoding="utf-8")
+
+        # Split output by `Found <N> unique roots...` terminators
+        blocks = re.split(r"(Found\s+\d+\s+unique roots[^\n]*)", root_out)
+        merged_blocks: list[str] = []
+        for i in range(0, len(blocks) - 1, 2):
+            merged_blocks.append(blocks[i] + blocks[i + 1])
+
+        for idx, (tname, _addr) in enumerate(flat_queries):
+            if idx >= len(merged_blocks):
+                break
+            found_chains = _summarize_gcroot_block(merged_blocks[idx])
+            for c in found_chains:
+                if c not in chains_by_type[tname]:
+                    chains_by_type[tname].append(c)
+
+    denom = max(1, total_live_bytes)
+    report: list[dict[str, Any]] = []
+    for entry in selected:
+        tname = entry["type"]
+        dh = mt_by_type.get(tname, {})
+        live_b = int(entry.get("bytes", 0))
+        live_cnt = int(entry.get("count", 0))
+        chains = chains_by_type.get(tname, [])
+        where_used = "; ".join(chains[:2]) if chains else "Ephemeral / unrooted (awaiting GC)"
+        report.append(
+            {
+                "type": tname,
+                "count": live_cnt,
+                "bytes": live_b,
+                "mb": round(live_b / (1024.0 * 1024.0), 3),
+                "pct_of_live_heap": round((live_b / denom) * 100.0, 2),
+                "dumpheap_count": int(dh.get("count", live_cnt)),
+                "dumpheap_mb": float(dh.get("mb", round(live_b / (1024.0 * 1024.0), 3))),
+                "gc_roots": chains[:4],
+                "where_used": where_used,
+            }
+        )
+    return report
+
+
+def write_consumption_markdown(
+    summary: dict[str, Any],
+    out_path: Path,
+) -> None:
+    lines = [
+        "# Mendako .NET Heap Consumption & Usage Report",
+        "",
+        f"- **Timestamp (UTC)**: `{summary.get('timestamp_utc', '?')}`",
+        f"- **Preset**: `{summary.get('preset', '?')}` | **Trace Load**: `{summary.get('load', {}).get('qps', 0):,.0f} RPS`",
+        f"- **Live Managed Heap (`dotnet-gcdump`)**: `{summary.get('dotnet_gcdump', {}).get('total_mb', 0):.2f} MB` (`{summary.get('dotnet_gcdump', {}).get('total_objects', 0):,}` objects)",
+        f"- **CLR GC Segments (`dotnet-dump eeheap -gc`)**: Total `{summary.get('dotnet_dump', {}).get('gc_heap_mb', 0):.2f} MB` "
+        f"(Gen0 `{summary.get('dotnet_dump', {}).get('gen0_mb', 0):.2f}`, "
+        f"Gen1 `{summary.get('dotnet_dump', {}).get('gen1_mb', 0):.2f}`, "
+        f"Gen2 `{summary.get('dotnet_dump', {}).get('gen2_mb', 0):.2f}`, "
+        f"LOH `{summary.get('dotnet_dump', {}).get('loh_mb', 0):.2f}`, "
+        f"POH `{summary.get('dotnet_dump', {}).get('poh_mb', 0):.2f}` MB)",
+        "",
+        "## Object Consumption & Where Used (`gcroot`)",
+        "",
+        "| Managed Type | Objects | Memory (MB / %) | Where Used (GC Root Retention Chain) |",
+        "| --- | ---: | ---: | --- |",
+    ]
+    for item in summary.get("consumption_report", []):
+        lines.append(
+            f"| `{item['type']}` | {item['count']:,} | {item['mb']:.3f} MB ({item['pct_of_live_heap']:.1f}%) | {item['where_used']} |"
+        )
+    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main() -> None:
@@ -324,7 +579,6 @@ def main() -> None:
         ep = inst.endpoint
         udp_target = ["--server", f"{ep.host}:{ep.udp_port}"]
 
-        # Warmup before profiling
         print("  -> Warming up JIT and L1 cache (4s)...", flush=True)
         subprocess.run(
             [
@@ -406,9 +660,9 @@ def main() -> None:
         (gc_dir / "gcdump_report.txt").write_text(gcdump_report_text, encoding="utf-8")
         gcdump_parsed = parse_gcdump_report(gcdump_report_text)
 
-        # 3. dotnet-dump collect + analyze (eeheap -gc, dumpheap -stat, clrthreads)
+        # 3. dotnet-dump collect + analyze (eeheap -gc, dumpheap -stat, clrthreads, gcroot)
         dmp_path = diag_dir / "mendako_heap.dmp"
-        print("  -> [3/3] Collecting dotnet-dump (--type Heap) and running SOS analysis...", flush=True)
+        print("  -> [3/3] Collecting dotnet-dump (--type Heap), SOS stats & gcroot chains...", flush=True)
         dump_collect = subprocess.run(
             build_diag_cmd(
                 [
@@ -424,6 +678,8 @@ def main() -> None:
 
         dump_analyze_text = ""
         dmp_size_mb = 0.0
+        dump_parsed: dict[str, Any] = {}
+        consumption_report: list[dict[str, Any]] = []
         if dmp_path.exists():
             if use_sudo:
                 subprocess.run(["sudo", "-n", "chmod", "0644", str(dmp_path)], capture_output=True)
@@ -439,15 +695,43 @@ def main() -> None:
                 capture_output=True, text=True, timeout=120,
             )
             dump_analyze_text = an_res.stdout + ("\n" + an_res.stderr if an_res.stderr else "")
+            dump_parsed = parse_dump_analyze(dump_analyze_text)
+
+            consumption_report = resolve_object_usage_with_gcroot(
+                dump_bin=dump_bin,
+                dmp_path=dmp_path,
+                live_types=gcdump_parsed.get("top_types", []),
+                dumpheap_types=dump_parsed.get("dumpheap_top_types", []),
+                total_live_bytes=int(gcdump_parsed.get("total_bytes") or dump_parsed.get("gc_heap_bytes") or 0),
+                gc_dir=gc_dir,
+            )
+
             if args.keep_dump:
                 shutil.move(str(dmp_path), str(gc_dir / "mendako_heap.dmp"))
             else:
                 dmp_path.unlink(missing_ok=True)
         else:
             dump_analyze_text = dump_collect.stdout + "\n" + dump_collect.stderr
+            dump_parsed = parse_dump_analyze(dump_analyze_text)
+
+        if not consumption_report:
+            total_b = max(1, int(gcdump_parsed.get("total_bytes") or 0))
+            for entry in gcdump_parsed.get("top_types", [])[:15]:
+                consumption_report.append(
+                    {
+                        "type": entry["type"],
+                        "count": int(entry["count"]),
+                        "bytes": int(entry["bytes"]),
+                        "mb": float(entry["mb"]),
+                        "pct_of_live_heap": round((int(entry["bytes"]) / total_b) * 100.0, 2),
+                        "dumpheap_count": int(entry["count"]),
+                        "dumpheap_mb": float(entry["mb"]),
+                        "gc_roots": [],
+                        "where_used": "n/a (dump unavailable)",
+                    }
+                )
 
         (gc_dir / "dump_analyze.txt").write_text(dump_analyze_text, encoding="utf-8")
-        dump_parsed = parse_dump_analyze(dump_analyze_text)
 
         nettrace_size_mb = (
             round(nettrace_path.stat().st_size / (1024.0 * 1024.0), 2)
@@ -484,13 +768,16 @@ def main() -> None:
                 "exit_code": dump_collect.returncode,
                 **dump_parsed,
             },
+            "consumption_report": consumption_report,
         }
         (out_dir / "gc_analysis.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         (gc_dir / "gc_analysis.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        write_consumption_markdown(summary, gc_dir / "consumption_report.md")
         print(
             f"[GC Analysis] Done: nettrace={nettrace_size_mb}MB, "
             f"gcdump={gcdump_parsed.get('total_mb', 0)}MB live ({gcdump_parsed.get('total_objects', 0)} objs), "
-            f"dump eeheap={dump_parsed.get('gc_heap_mb', 0)}MB",
+            f"dump eeheap={dump_parsed.get('gc_heap_mb', 0)}MB, "
+            f"consumption_rows={len(consumption_report)}",
             flush=True,
         )
     finally:
