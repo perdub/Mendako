@@ -32,7 +32,8 @@ namespace Mendako.Endpoints
                     ResolveClientEndPointOverride(context, query.RemoteEndpoint),
                     ResolveRequestHost(context),
                     requestToken: null,
-                    cancellationToken));
+                    cancellationToken),
+                enableQueryPooling: true);
 
             app.MapDnsOverHttps("/{clientToken}/dns-query", (query, context, cancellationToken) =>
                 resolver.ProcessDohQueryAsync(
@@ -40,7 +41,8 @@ namespace Mendako.Endpoints
                     ResolveClientEndPointOverride(context, query.RemoteEndpoint),
                     ResolveRequestHost(context),
                     context.GetRouteValue("clientToken")?.ToString(),
-                    cancellationToken));
+                    cancellationToken),
+                enableQueryPooling: true);
 
             return app;
         }

@@ -125,6 +125,97 @@ namespace tests.Dns
         }
 
         [Fact]
+        public void FlatDomainTrie_SimdRadixAndWirePacket_MatchAcrossAllLengthsFanoutsAndCasing()
+        {
+            var patterns = new List<DomainPattern>
+            {
+                // Exercise fanout > 32 under `.com` (digits + lowercase ASCII + '-' + '_')
+                new("a_1-b.com", true),
+            };
+            const string alphabet = "abcdefghijklmnopqrstuvwxyz0123456789-_";
+            foreach (var ch in alphabet)
+            {
+                patterns.Add(new DomainPattern($"n{ch}.com", true));
+            }
+
+            // Exercise radix segment lengths covering 1..3, 4..7, 8..15, 16..31, 32..60
+            int[] labelLengths = [2, 3, 5, 7, 8, 12, 15, 16, 20, 31, 32, 39, 55];
+            var domains = new List<string>();
+            foreach (var len in labelLengths)
+            {
+                var label = $"k{new string('a', len - 1)}";
+                var full = $"{label}.sub_zone-1.com";
+                domains.Add(full);
+                patterns.Add(new DomainPattern(full, true));
+            }
+
+            patterns.Add(new DomainPattern("safe." + domains[0], false, IsException: true));
+
+            var trie = FlatDomainTrie.Build(patterns);
+            var hash = HashSetDomainMatcher.Build(patterns);
+
+            static byte[] BuildWireQuery(string domain)
+            {
+                var msg = new DnsMessage();
+                msg.Questions.Add(new DnsQuestion(DomainName.Parse(domain), RecordType.A, RecordClass.IN));
+                return msg.Encode().ToArraySegment(false).ToArray();
+            }
+
+            static string InvertAsciiCase(string s)
+            {
+                var chars = s.ToCharArray();
+                for (var i = 0; i < chars.Length; i++)
+                {
+                    if ((i & 1) == 0 && chars[i] is >= 'a' and <= 'z')
+                    {
+                        chars[i] = (char)(chars[i] - 32);
+                    }
+                }
+                return new string(chars);
+            }
+
+            foreach (var d in domains)
+            {
+                var variants = new[] { d, InvertAsciiCase(d), $"sub.{InvertAsciiCase(d)}", $"a.{d}" };
+                foreach (var v in variants)
+                {
+                    Assert.Equal(hash.IsMatch(v), trie.IsMatch(v));
+                    Assert.Equal(hash.IsMatch(v), trie.IsMatch(v.Split('.')));
+                    Assert.True(trie.TryMatchWirePacket(BuildWireQuery(v), out var wireMatched));
+                    Assert.Equal(hash.IsMatch(v), wireMatched);
+                }
+
+                // Truncated/shorter label that ends on the same suffix char must NOT falsely match
+                var shortQuery = "aa.sub_zone-1.com";
+                Assert.False(trie.IsMatch(shortQuery));
+                Assert.True(trie.TryMatchWirePacket(BuildWireQuery(shortQuery), out var shortWire));
+                Assert.False(shortWire);
+            }
+
+            Assert.True(trie.IsMatch("A_1-B.CoM"));
+            Assert.True(trie.TryMatchWirePacket(BuildWireQuery("A_1-B.CoM"), out var underscoreWire));
+            Assert.True(underscoreWire);
+            Assert.False(trie.IsMatch("safe." + domains[0]));
+            Assert.False(trie.IsMatch("nz.org"));
+        }
+
+        [Fact]
+        public void FlatDomainTrie_UnicodeFallback_MatchesIdnDomainsAccurately()
+        {
+            DomainPattern[] patterns =
+            [
+                new("реклама.пример.рф", true),
+                new("ads.example.com", true),
+            ];
+
+            var trie = FlatDomainTrie.Build(patterns);
+            Assert.True(trie.IsMatch("реклама.пример.рф"));
+            Assert.True(trie.IsMatch("sub.реклама.пример.рф"));
+            Assert.True(trie.IsMatch("ADS.Example.COM"));
+            Assert.False(trie.IsMatch("чисто.пример.рф"));
+        }
+
+        [Fact]
         public async Task VirtualDomainLists_SupportExternalUrlsExceptionsReferencesCyclesAndFiltering()
         {
             var tempDir = Path.Combine(Path.GetTempPath(), $"mendako-vlist-{Guid.NewGuid():N}");

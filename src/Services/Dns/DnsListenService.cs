@@ -107,7 +107,10 @@ namespace Mendako.Services
                     return;
                 }
 
-                var server = new DnsServer(transports.ToArray());
+                var server = new DnsServer(transports.ToArray())
+                {
+                    EnableQueryPooling = true,
+                };
                 server.QueryReceived += NewQuery;
                 server.ExceptionThrown += OnServerException;
                 server.Start();
