@@ -62,6 +62,18 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.24'
+          cache: false
+
+      - name: Cache Go build & dnspyre tool
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/go/bin
+          key: bench-go-${{ runner.os }}-${{ hashFiles('_benchmarks/benchmarks/mock-upstream/go.mod') }}-v1
+          restore-keys: |
+            bench-go-${{ runner.os }}-
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -76,8 +88,11 @@ jobs:
       - name: Install dnspyre & build mock-upstream
         run: |
           mkdir -p _bundle/bin _bundle/scripts
-          go install github.com/tantalor93/dnspyre/v3@latest
-          cp "$(go env GOPATH)/bin/dnspyre" _bundle/bin/dnspyre
+          GOPATH_DIR="$(go env GOPATH)"
+          if [ ! -x "${GOPATH_DIR}/bin/dnspyre" ]; then
+            go install github.com/tantalor93/dnspyre/v3@latest
+          fi
+          cp "${GOPATH_DIR}/bin/dnspyre" _bundle/bin/dnspyre
           cd _benchmarks/benchmarks/mock-upstream
           go mod tidy
           go build -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/_bundle/bin/mock-upstream" .
@@ -93,12 +108,25 @@ jobs:
             echo "Docker Hub secrets not set, skipping login."
           fi
 
-      - name: Build Mendako Docker image for benchmarks
-        env:
-          DOCKER_BUILDKIT: "1"
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Mendako Docker image for benchmarks (with Rust/.NET/Node GHA cache)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          push: false
+          tags: mendako:bench
+          cache-from: |
+            type=gha,scope=bench-release
+            type=gha,scope=build-release
+          cache-to: type=gha,mode=max,scope=bench-release
+
+      - name: Export Mendako Docker image bundle
         run: |
           mkdir -p _bundle
-          docker build -t mendako:bench .
           docker save mendako:bench | gzip -1 > _bundle/mendako-image.tar.gz
           ls -lh _bundle/mendako-image.tar.gz
 
@@ -148,13 +176,19 @@ jobs:
         with:
           dotnet-version: '11.0.x'
 
+      - name: Cache .NET diagnostic tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.dotnet/tools
+          key: dotnet-diag-tools-11-${{ runner.os }}-v1
+
       - name: Install .NET diagnostic tools (counters, trace, dump, gcdump, stack)
         run: |
-          dotnet tool install --global dotnet-counters
-          dotnet tool install --global dotnet-trace
-          dotnet tool install --global dotnet-dump
-          dotnet tool install --global dotnet-gcdump
-          dotnet tool install --global dotnet-stack
+          for tool in dotnet-counters dotnet-trace dotnet-dump dotnet-gcdump dotnet-stack; do
+            if [ ! -x "${HOME}/.dotnet/tools/${tool}" ]; then
+              dotnet tool install --global "$tool"
+            fi
+          done
           echo "${HOME}/.dotnet/tools" >> "$GITHUB_PATH"
 
       - name: Analyze Mendako GC, Heap & CPU (counters, trace, stack, gcdump, dump)
