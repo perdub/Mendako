@@ -143,10 +143,21 @@ TEXTS: dict[str, dict[str, Any]] = {
         "c8_diag_ylabel1": "Размер (МБ)",
         "c8_diag_title2": "Mendako .NET: Топ живых типов в куче (dotnet-gcdump)",
         "c8_diag_xlabel2": "Занимаемая память (МБ)",
-        "s5_diag": "5. Анализ работы .NET GC (dotnet-trace / dotnet-gcdump / dotnet-dump)",
-        "s5_sub": "Потребление памяти объектами: количество и места использования (gcroot)",
+        "s5_diag": "5. Анализ работы .NET GC, памяти и CPU (5 инструментов диагностики)",
+        "s5_sub": "Потребление памяти объектами: количество и места использования (gcroot, Top 50)",
+        "s5_counters": "Мониторинг .NET Runtime под нагрузкой (dotnet-counters)",
+        "s5_cpu": "Горячие точки CPU: где тратится процессорное время (dotnet-trace topN, Top 50)",
         "h5_diag": ["Инструмент", "Артефакт / статус", "Основные показатели"],
+        "h5_counters": ["Счётчик System.Runtime", "Среднее ± σ", "Пик / Последнее", "Ед."],
         "h5_types": ["Тип объекта (.NET)", "Кол-во", "Память (МБ / %)", "Где используется (цепочка GC Root)"],
+        "h5_cpu": ["#", "Метод / функция (.NET)", "Self (Exc %)", "Total (Inc %)", "Сэмплы (Exc/Inc)"],
+        "c8b_title1": "Mendako .NET: Топ-15 методов по CPU Self Time (Exclusive %)",
+        "c8b_title2": "Mendako .NET: Топ-15 путей вызова CPU (Inclusive %)",
+        "c8b_xlabel": "Доля процессорного времени (%)",
+        "c8c_title1": "Mendako .NET (dotnet-counters): Аллокации (МБ/с) и % времени в GC",
+        "c8c_title2": "Mendako .NET (dotnet-counters): Загрузка CPU (%) и размер GC-кучи (МБ)",
+        "c8c_cap_cpu": "Профиль CPU Mendako (dotnet-trace cpu-sampling): горячие методы Exclusive и Inclusive Top 15.",
+        "c8c_cap_cnt": "Динамика счётчиков .NET Runtime (dotnet-counters): аллокации, паузы GC, CPU и размер кучи под нагрузкой.",
         # 09
         "c9_cats": ["Холодный\nRPS", "Горячий\nRPS", "Низкая p99\nзадержка", "Экономия\nпамяти", "Эффективность\nCPU"],
         "c9_title1": "Интегральный профиль серверов (больше = лучше)",
@@ -284,10 +295,21 @@ TEXTS: dict[str, dict[str, Any]] = {
         "c8_diag_ylabel1": "Size (MB)",
         "c8_diag_title2": "Mendako .NET: Top Retained Managed Types (dotnet-gcdump)",
         "c8_diag_xlabel2": "Retained Size (MB)",
-        "s5_diag": "5. Standalone .NET GC Analysis (dotnet-trace / dotnet-gcdump / dotnet-dump)",
-        "s5_sub": "Object Memory Consumption: Instance Counts & Where Used (gcroot)",
+        "s5_diag": "5. Standalone .NET GC, Heap & CPU Diagnostics (5 Tools)",
+        "s5_sub": "Object Memory Consumption: Instance Counts & Where Used (gcroot, Top 50)",
+        "s5_counters": "Runtime Counters Under Load (dotnet-counters)",
+        "s5_cpu": "CPU Hotspots: Where CPU Time Is Spent (dotnet-trace topN, Top 50)",
         "h5_diag": ["Tool", "Artifact / Status", "Key Findings"],
+        "h5_counters": ["System.Runtime Counter", "Mean ± σ", "Max / Last", "Unit"],
         "h5_types": ["Managed Type", "Objects", "Memory (MB / %)", "Where Used (GC Root Chain)"],
+        "h5_cpu": ["#", "Method / Function (.NET)", "Self (Exc %)", "Total (Inc %)", "Samples (Exc/Inc)"],
+        "c8b_title1": "Mendako .NET: Top 15 Methods by CPU Self Time (Exclusive %)",
+        "c8b_title2": "Mendako .NET: Top 15 Call Paths by CPU Time (Inclusive %)",
+        "c8b_xlabel": "CPU Share (%)",
+        "c8c_title1": "Mendako .NET (dotnet-counters): Allocation Rate (MB/s) & % Time in GC",
+        "c8c_title2": "Mendako .NET (dotnet-counters): CPU Usage (%) & GC Heap Size (MB)",
+        "c8c_cap_cpu": "Mendako .NET CPU hotspots (dotnet-trace cpu-sampling): Top 15 Exclusive and Inclusive methods.",
+        "c8c_cap_cnt": "Mendako .NET runtime counters timeline (dotnet-counters): allocation rate, % time in GC, CPU, and GC heap.",
         # 09
         "c9_cats": ["Cold\nRPS", "Hot\nRPS", "Low p99\nLatency", "Memory\nEfficiency", "CPU\nEfficiency"],
         "c9_title1": "Normalized Server Profile (higher = better)",
@@ -1142,6 +1164,129 @@ def plot_mendako_gc_diagnostics(gc_analysis: dict[str, Any] | None, out_dir: Pat
     return out
 
 
+def plot_mendako_cpu_hotspots(gc_analysis: dict[str, Any] | None, out_dir: Path, tr: dict[str, Any]) -> Path | None:
+    if not gc_analysis:
+        return None
+    cpu = gc_analysis.get("cpu_profile", {}) or {}
+    exc = (cpu.get("top_exclusive") or [])[:15]
+    inc = (cpu.get("top_inclusive") or [])[:15]
+    if not exc and not inc:
+        return None
+
+    def short_fn(fn: str) -> str:
+        s = fn.split("(", 1)[0].strip()
+        if len(s) > 42:
+            s = "…" + s[-41:]
+        return s
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15.5, 6.8))
+
+    if exc:
+        shown = list(reversed(exc))
+        labels = [short_fn(x["function"]) for x in shown]
+        vals = [float(x.get("exclusive_pct", 0.0)) for x in shown]
+        y = np.arange(len(shown))
+        bars = ax1.barh(y, vals, color="#DC2626", alpha=0.88)
+        for i, b in enumerate(bars):
+            w = b.get_width()
+            ax1.annotate(
+                f"{w:.2f}%",
+                xy=(w, b.get_y() + b.get_height() / 2),
+                xytext=(4, 0),
+                textcoords="offset points",
+                va="center",
+                fontsize=7.6,
+            )
+        ax1.set_yticks(y)
+        ax1.set_yticklabels(labels, fontsize=7.6)
+        ax1.set_xlim(0, max(vals + [1.0]) * 1.22)
+        ax1.set_xlabel(tr["c8b_xlabel"])
+        ax1.set_title(tr["c8b_title1"], pad=10, fontweight="bold")
+    else:
+        ax1.axis("off")
+
+    if inc:
+        shown = list(reversed(inc))
+        labels = [short_fn(x["function"]) for x in shown]
+        vals = [float(x.get("inclusive_pct", 0.0)) for x in shown]
+        y = np.arange(len(shown))
+        bars = ax2.barh(y, vals, color="#EA580C", alpha=0.88)
+        for i, b in enumerate(bars):
+            w = b.get_width()
+            ax2.annotate(
+                f"{w:.2f}%",
+                xy=(w, b.get_y() + b.get_height() / 2),
+                xytext=(4, 0),
+                textcoords="offset points",
+                va="center",
+                fontsize=7.6,
+            )
+        ax2.set_yticks(y)
+        ax2.set_yticklabels(labels, fontsize=7.6)
+        ax2.set_xlim(0, max(vals + [1.0]) * 1.22)
+        ax2.set_xlabel(tr["c8b_xlabel"])
+        ax2.set_title(tr["c8b_title2"], pad=10, fontweight="bold")
+    else:
+        ax2.axis("off")
+
+    fig.tight_layout()
+    out = out_dir / "08b_mendako_cpu_hotspots.png"
+    fig.savefig(out)
+    plt.close(fig)
+    return out
+
+
+def plot_mendako_counters_timeline(gc_analysis: dict[str, Any] | None, out_dir: Path, tr: dict[str, Any]) -> Path | None:
+    if not gc_analysis:
+        return None
+    tl = (gc_analysis.get("dotnet_counters") or {}).get("timelines") or {}
+    alloc = tl.get("alloc_rate_b_s") or []
+    gc_pct = tl.get("time_in_gc_pct") or []
+    cpu_pct = tl.get("cpu_usage_pct") or []
+    heap_mb = tl.get("gc_heap_mb") or []
+    if not alloc and not cpu_pct and not heap_mb:
+        return None
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15.0, 5.2))
+    if alloc:
+        ax1.plot([p[0] for p in alloc], [p[1] / (1024.0 * 1024.0) for p in alloc], color="#F59E0B", lw=2.0, marker="o", ms=3.5, label="Alloc MB/s")
+    ax1.set_xlabel(tr["sec"])
+    ax1.set_ylabel("MB/s")
+    ax1.set_title(tr["c8c_title1"], pad=10, fontweight="bold")
+    if gc_pct:
+        ax1_r = ax1.twinx()
+        ax1_r.plot([p[0] for p in gc_pct], [p[1] for p in gc_pct], color="#DC2626", lw=1.8, linestyle="--", label="% in GC")
+        ax1_r.spines["top"].set_visible(False)
+        ax1_r.set_ylabel("% in GC")
+        h1, l1 = ax1.get_legend_handles_labels()
+        h2, l2 = ax1_r.get_legend_handles_labels()
+        ax1.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=8)
+    else:
+        ax1.legend(loc="upper right", fontsize=8)
+
+    if cpu_pct:
+        ax2.plot([p[0] for p in cpu_pct], [p[1] for p in cpu_pct], color="#2563EB", lw=2.0, marker="s", ms=3.5, label="CPU %")
+    ax2.set_xlabel(tr["sec"])
+    ax2.set_ylabel("CPU %")
+    ax2.set_title(tr["c8c_title2"], pad=10, fontweight="bold")
+    if heap_mb:
+        ax2_r = ax2.twinx()
+        ax2_r.plot([p[0] for p in heap_mb], [p[1] for p in heap_mb], color="#16A34A", lw=1.8, linestyle="--", label="GC Heap MB")
+        ax2_r.spines["top"].set_visible(False)
+        ax2_r.set_ylabel("GC Heap MB")
+        h1, l1 = ax2.get_legend_handles_labels()
+        h2, l2 = ax2_r.get_legend_handles_labels()
+        ax2.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=8)
+    else:
+        ax2.legend(loc="upper right", fontsize=8)
+
+    fig.tight_layout()
+    out = out_dir / "08c_mendako_counters_timeline.png"
+    fig.savefig(out)
+    plt.close(fig)
+    return out
+
+
 def plot_mendako_dotnet_gc(servers: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> Path | None:
     mendako = servers.get("mendako")
     if not mendako:
@@ -1208,6 +1353,129 @@ def plot_mendako_dotnet_gc(servers: dict[str, Any], out_dir: Path, tr: dict[str,
 
     fig.tight_layout()
     out = out_dir / "08_mendako_dotnet_gc.png"
+    fig.savefig(out)
+    plt.close(fig)
+    return out
+
+
+def plot_mendako_cpu_hotspots(gc_analysis: dict[str, Any] | None, out_dir: Path, tr: dict[str, Any]) -> Path | None:
+    if not gc_analysis:
+        return None
+    cpu = gc_analysis.get("cpu_profile", {}) or {}
+    exc = (cpu.get("top_exclusive") or [])[:15]
+    inc = (cpu.get("top_inclusive") or [])[:15]
+    if not exc and not inc:
+        return None
+
+    def short_fn(fn: str) -> str:
+        s = fn.split("(", 1)[0].strip()
+        if len(s) > 42:
+            s = "…" + s[-41:]
+        return s
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15.5, 6.8))
+
+    if exc:
+        shown = list(reversed(exc))
+        labels = [short_fn(x["function"]) for x in shown]
+        vals = [float(x.get("exclusive_pct", 0.0)) for x in shown]
+        y = np.arange(len(shown))
+        bars = ax1.barh(y, vals, color="#DC2626", alpha=0.88)
+        for i, b in enumerate(bars):
+            w = b.get_width()
+            ax1.annotate(
+                f"{w:.2f}%",
+                xy=(w, b.get_y() + b.get_height() / 2),
+                xytext=(4, 0),
+                textcoords="offset points",
+                va="center",
+                fontsize=7.6,
+            )
+        ax1.set_yticks(y)
+        ax1.set_yticklabels(labels, fontsize=7.6)
+        ax1.set_xlim(0, max(vals + [1.0]) * 1.22)
+        ax1.set_xlabel(tr["c8b_xlabel"])
+        ax1.set_title(tr["c8b_title1"], pad=10, fontweight="bold")
+    else:
+        ax1.axis("off")
+
+    if inc:
+        shown = list(reversed(inc))
+        labels = [short_fn(x["function"]) for x in shown]
+        vals = [float(x.get("inclusive_pct", 0.0)) for x in shown]
+        y = np.arange(len(shown))
+        bars = ax2.barh(y, vals, color="#EA580C", alpha=0.88)
+        for i, b in enumerate(bars):
+            w = b.get_width()
+            ax2.annotate(
+                f"{w:.2f}%",
+                xy=(w, b.get_y() + b.get_height() / 2),
+                xytext=(4, 0),
+                textcoords="offset points",
+                va="center",
+                fontsize=7.6,
+            )
+        ax2.set_yticks(y)
+        ax2.set_yticklabels(labels, fontsize=7.6)
+        ax2.set_xlim(0, max(vals + [1.0]) * 1.22)
+        ax2.set_xlabel(tr["c8b_xlabel"])
+        ax2.set_title(tr["c8b_title2"], pad=10, fontweight="bold")
+    else:
+        ax2.axis("off")
+
+    fig.tight_layout()
+    out = out_dir / "08b_mendako_cpu_hotspots.png"
+    fig.savefig(out)
+    plt.close(fig)
+    return out
+
+
+def plot_mendako_counters_timeline(gc_analysis: dict[str, Any] | None, out_dir: Path, tr: dict[str, Any]) -> Path | None:
+    if not gc_analysis:
+        return None
+    tl = (gc_analysis.get("dotnet_counters") or {}).get("timelines") or {}
+    alloc = tl.get("alloc_rate_b_s") or []
+    gc_pct = tl.get("time_in_gc_pct") or []
+    cpu_pct = tl.get("cpu_usage_pct") or []
+    heap_mb = tl.get("gc_heap_mb") or []
+    if not alloc and not cpu_pct and not heap_mb:
+        return None
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15.0, 5.2))
+    if alloc:
+        ax1.plot([p[0] for p in alloc], [p[1] / (1024.0 * 1024.0) for p in alloc], color="#F59E0B", lw=2.0, marker="o", ms=3.5, label="Alloc MB/s")
+    ax1.set_xlabel(tr["sec"])
+    ax1.set_ylabel("MB/s")
+    ax1.set_title(tr["c8c_title1"], pad=10, fontweight="bold")
+    if gc_pct:
+        ax1_r = ax1.twinx()
+        ax1_r.plot([p[0] for p in gc_pct], [p[1] for p in gc_pct], color="#DC2626", lw=1.8, linestyle="--", label="% in GC")
+        ax1_r.spines["top"].set_visible(False)
+        ax1_r.set_ylabel("% in GC")
+        h1, l1 = ax1.get_legend_handles_labels()
+        h2, l2 = ax1_r.get_legend_handles_labels()
+        ax1.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=8)
+    else:
+        ax1.legend(loc="upper right", fontsize=8)
+
+    if cpu_pct:
+        ax2.plot([p[0] for p in cpu_pct], [p[1] for p in cpu_pct], color="#2563EB", lw=2.0, marker="s", ms=3.5, label="CPU %")
+    ax2.set_xlabel(tr["sec"])
+    ax2.set_ylabel("CPU %")
+    ax2.set_title(tr["c8c_title2"], pad=10, fontweight="bold")
+    if heap_mb:
+        ax2_r = ax2.twinx()
+        ax2_r.plot([p[0] for p in heap_mb], [p[1] for p in heap_mb], color="#16A34A", lw=1.8, linestyle="--", label="GC Heap MB")
+        ax2_r.spines["top"].set_visible(False)
+        ax2_r.set_ylabel("GC Heap MB")
+        h1, l1 = ax2.get_legend_handles_labels()
+        h2, l2 = ax2_r.get_legend_handles_labels()
+        ax2.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=8)
+    else:
+        ax2.legend(loc="upper right", fontsize=8)
+
+    fig.tight_layout()
+    out = out_dir / "08c_mendako_counters_timeline.png"
     fig.savefig(out)
     plt.close(fig)
     return out
@@ -1303,17 +1571,34 @@ def _format_host_lines(meta: dict[str, Any], tr: dict[str, Any]) -> list[str]:
     return [line1, line2]
 
 
-def _gc_diag_rows(gc_analysis: dict[str, Any]) -> tuple[list[list[str]], list[list[str]]]:
+def _gc_diag_rows(
+    gc_analysis: dict[str, Any],
+) -> tuple[list[list[str]], list[list[str]], list[list[str]], list[list[str]]]:
     trace_info = gc_analysis.get("dotnet_trace", {}) or {}
+    cpu_info = gc_analysis.get("cpu_profile", {}) or {}
+    counters_info = gc_analysis.get("dotnet_counters", {}) or {}
+    stack_info = gc_analysis.get("dotnet_stack", {}) or {}
     gcdump_info = gc_analysis.get("dotnet_gcdump", {}) or {}
     dump_info = gc_analysis.get("dotnet_dump", {}) or {}
     load_info = gc_analysis.get("load", {}) or {}
+    passes = int(gc_analysis.get("repeats") or gc_analysis.get("passes_count") or 1)
 
+    counters_map = counters_info.get("counters") or {}
     tool_rows = [
         [
+            "dotnet-counters",
+            f"{counters_info.get('file') or 'none'} ({len(counters_map)} metrics)",
+            f"passes={passes}, System.Runtime live monitoring under {load_info.get('qps', 0):,.0f} RPS",
+        ],
+        [
             "dotnet-trace",
-            f"{trace_info.get('file') or 'none'} ({trace_info.get('size_mb', 0):.2f} MB)",
-            f"profile={trace_info.get('profile', 'gc-collect')}, dur={gc_analysis.get('trace_duration_s', 0)}s, load={load_info.get('qps', 0):,.0f} RPS (p99={load_info.get('p99_ms', 0):.2f} ms)",
+            f"gc={trace_info.get('size_mb', 0):.2f} MB, cpu={cpu_info.get('size_mb', 0):.2f} MB",
+            f"gc-collect + cpu-sampling ({gc_analysis.get('trace_duration_s', 0)}s, p99={load_info.get('p99_ms', 0):.2f} ms)",
+        ],
+        [
+            "dotnet-stack",
+            f"{stack_info.get('file') or 'none'}",
+            "captured live managed thread call stacks" if stack_info.get("captured") else "not captured",
         ],
         [
             "dotnet-gcdump",
@@ -1322,10 +1607,31 @@ def _gc_diag_rows(gc_analysis: dict[str, Any]) -> tuple[list[list[str]], list[li
         ],
         [
             "dotnet-dump",
-            f"eeheap+dumpheap ({dump_info.get('dump_size_mb', 0):.1f} MB)",
+            f"eeheap+dumpheap+gcroot ({dump_info.get('dump_size_mb', 0):.1f} MB)",
             f"GC Heap={dump_info.get('gc_heap_mb', 0):.2f} MB (Gen0={dump_info.get('gen0_mb', 0):.2f}, Gen1={dump_info.get('gen1_mb', 0):.2f}, Gen2={dump_info.get('gen2_mb', 0):.2f}, LOH={dump_info.get('loh_mb', 0):.2f}, POH={dump_info.get('poh_mb', 0):.2f}), threads={dump_info.get('thread_count', 0)}",
         ],
     ]
+
+    counter_rows: list[list[str]] = []
+    for k, entry in sorted(counters_map.items()):
+        m_val = float(entry.get("mean", 0.0))
+        s_val = float(entry.get("mean_std", 0.0))
+        mx_val = float(entry.get("max", 0.0))
+        lst_val = float(entry.get("last", 0.0))
+        unit = str(entry.get("unit") or "")
+        if "allocation rate" in k or "alloc-rate" in k:
+            m_val /= 1024.0 * 1024.0
+            s_val /= 1024.0 * 1024.0
+            mx_val /= 1024.0 * 1024.0
+            lst_val /= 1024.0 * 1024.0
+            unit = "MB / sec"
+        counter_rows.append([
+            str(entry.get("display_name") or k),
+            f"{m_val:,.2f} ± {s_val:.2f}",
+            f"{mx_val:,.2f} / {lst_val:,.2f}",
+            unit or "—",
+        ])
+
     consumption = gc_analysis.get("consumption_report") or []
     if consumption:
         type_rows = [
@@ -1349,7 +1655,19 @@ def _gc_diag_rows(gc_analysis: dict[str, Any]) -> tuple[list[list[str]], list[li
             ]
             for t in top_types
         ]
-    return tool_rows, type_rows
+
+    cpu_exc = (cpu_info.get("top_exclusive") or [])[:50]
+    cpu_rows = [
+        [
+            str(row.get("rank", i)),
+            str(row.get("function", "")),
+            f"{float(row.get('exclusive_pct', 0)):.2f}%",
+            f"{float(row.get('inclusive_pct', 0)):.2f}%",
+            f"{int(row.get('exclusive_samples', 0)):,} / {int(row.get('inclusive_samples', 0)):,}",
+        ]
+        for i, row in enumerate(cpu_exc, start=1)
+    ]
+    return tool_rows, counter_rows, type_rows, cpu_rows
 
 
 def write_markdown_report(
@@ -1408,14 +1726,22 @@ def write_markdown_report(
 
     mendako = servers.get("mendako")
     if gc_analysis:
-        tool_rows, type_rows = _gc_diag_rows(gc_analysis)
+        tool_rows, counter_rows, type_rows, cpu_rows = _gc_diag_rows(gc_analysis)
         lines.extend(["", f"## {tr['s5_diag']}", "", "| " + " | ".join(tr["h5_diag"]) + " |", "| --- | --- | --- |"])
         for row in tool_rows:
             lines.append(f"| {row[0]} | {row[1]} | {row[2]} |")
+        if counter_rows:
+            lines.extend(["", f"### {tr['s5_counters']}", "", "| " + " | ".join(tr["h5_counters"]) + " |", "| --- | ---: | ---: | --- |"])
+            for row in counter_rows:
+                lines.append(f"| {row[0]} | {row[1]} | {row[2]} | {row[3]} |")
         if type_rows:
             lines.extend(["", f"### {tr['s5_sub']}", "", "| " + " | ".join(tr["h5_types"]) + " |", "| --- | ---: | ---: | --- |"])
             for row in type_rows:
                 lines.append(f"| `{row[0]}` | {row[1]} | {row[2]} | {row[3]} |")
+        if cpu_rows:
+            lines.extend(["", f"### {tr['s5_cpu']}", "", "| " + " | ".join(tr["h5_cpu"]) + " |", "| ---: | --- | ---: | ---: | ---: |"])
+            for row in cpu_rows:
+                lines.append(f"| {row[0]} | `{row[1]}` | {row[2]} | {row[3]} | {row[4]} |")
     elif mendako and "dotnet_alloc_rate_mb_s" in mendako.get("hot", {}):
         lines.extend(["", f"## {tr['s5']}", "", "| " + " | ".join(tr["h5"]) + " |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"])
         rows_src = [("Cold UDP", mendako.get("cold", {})), ("Hot UDP", mendako.get("hot", {}))]
@@ -1687,8 +2013,16 @@ def write_pdf_report(
     mendako = servers.get("mendako")
     if gc_analysis:
         section_title(tr["s5_diag"])
-        tool_rows, type_rows = _gc_diag_rows(gc_analysis)
+        tool_rows, counter_rows, type_rows, cpu_rows = _gc_diag_rows(gc_analysis)
         draw_wrapped_table(tr["h5_diag"], tool_rows, [26, 42, 118], ["L", "L", "L"], font_size=7.3)
+        if counter_rows:
+            pdf.set_font("DejaVu", "B", 9.5)
+            pdf.set_text_color(30, 41, 59)
+            if pdf.get_y() > 268:
+                pdf.add_page()
+            pdf.cell(0, 6.5, tr["s5_counters"], new_x="LMARGIN", new_y="NEXT")
+            pdf.ln(1)
+            draw_wrapped_table(tr["h5_counters"], counter_rows, [72, 42, 42, 30], ["L", "R", "R", "L"], font_size=7.0)
         if type_rows:
             pdf.set_font("DejaVu", "B", 9.5)
             pdf.set_text_color(30, 41, 59)
@@ -1696,7 +2030,15 @@ def write_pdf_report(
                 pdf.add_page()
             pdf.cell(0, 6.5, tr["s5_sub"], new_x="LMARGIN", new_y="NEXT")
             pdf.ln(1)
-            draw_wrapped_table(tr["h5_types"], type_rows, [52, 20, 30, 84], ["L", "R", "R", "L"], font_size=6.9)
+            draw_wrapped_table(tr["h5_types"], type_rows, [52, 20, 30, 84], ["L", "R", "R", "L"], font_size=6.8)
+        if cpu_rows:
+            pdf.set_font("DejaVu", "B", 9.5)
+            pdf.set_text_color(30, 41, 59)
+            if pdf.get_y() > 268:
+                pdf.add_page()
+            pdf.cell(0, 6.5, tr["s5_cpu"], new_x="LMARGIN", new_y="NEXT")
+            pdf.ln(1)
+            draw_wrapped_table(tr["h5_cpu"], cpu_rows, [10, 96, 24, 24, 32], ["R", "L", "R", "R", "R"], font_size=6.8)
     elif mendako and "dotnet_alloc_rate_mb_s" in mendako.get("hot", {}):
         section_title(tr["s5"])
         t5_rows = []
@@ -1778,6 +2120,12 @@ def render_language_bundle(
         gc_img = plot_mendako_dotnet_gc(servers, target_dir, tr)
     if gc_img is not None:
         chart_entries.append((gc_img, caps[9]))
+    cpu_img = plot_mendako_cpu_hotspots(gc_analysis, target_dir, tr)
+    if cpu_img is not None:
+        chart_entries.append((cpu_img, tr["c8c_cap_cpu"]))
+    cnt_img = plot_mendako_counters_timeline(gc_analysis, target_dir, tr)
+    if cnt_img is not None:
+        chart_entries.append((cnt_img, tr["c8c_cap_cnt"]))
     chart_entries.append((plot_radar_and_pareto(servers, target_dir, tr), caps[10]))
 
     md_path = target_dir / f"REPORT_{lang}.md"

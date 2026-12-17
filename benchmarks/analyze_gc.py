@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import signal
+import statistics
 import subprocess
 import time
 import uuid
@@ -82,6 +83,143 @@ def parse_dnspyre_summary(stdout: str) -> dict[str, Any]:
         "qps": round(total / dur_s, 2),
         "p99_ms": round(float(lat.get("p99", 0) or 0) / 1_000_000.0, 3),
     }
+
+
+def parse_dotnet_counters_json(path: Path) -> dict[str, Any]:
+    """Parse `dotnet-counters collect --format json` output into counter summaries and timelines."""
+    if not path.exists():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+    except Exception:
+        return {}
+
+    if isinstance(raw, dict):
+        events = raw.get("Events") or raw.get("events") or raw.get("Counters") or []
+    elif isinstance(raw, list):
+        events = raw
+    else:
+        events = []
+
+    series: dict[str, list[tuple[float, float]]] = {}
+    units: dict[str, str] = {}
+    display_names: dict[str, str] = {}
+    t0: float | None = None
+
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        name = str(ev.get("name") or ev.get("Name") or ev.get("displayName") or ev.get("DisplayName") or "").strip()
+        if not name:
+            continue
+        val_raw = ev.get("value") if "value" in ev else ev.get("Value")
+        if val_raw is None:
+            continue
+        try:
+            val = float(val_raw)
+        except (TypeError, ValueError):
+            continue
+
+        ts_str = str(ev.get("timestamp") or ev.get("Timestamp") or "")
+        t_rel = float(len(series.get(name, [])))
+        if ts_str:
+            try:
+                from datetime import datetime
+                ts_norm = ts_str.rstrip("Z")
+                if "." in ts_norm:
+                    head, frac = ts_norm.split(".", 1)
+                    ts_norm = f"{head}.{frac[:6]}"
+                dt = datetime.fromisoformat(ts_norm)
+                ts_sec = dt.timestamp()
+                if t0 is None:
+                    t0 = ts_sec
+                t_rel = max(0.0, ts_sec - t0)
+            except Exception:
+                pass
+
+        key = name.lower()
+        series.setdefault(key, []).append((round(t_rel, 2), val))
+        if key not in units:
+            units[key] = str(ev.get("unit") or ev.get("Unit") or "")
+        if key not in display_names:
+            display_names[key] = str(ev.get("displayName") or ev.get("DisplayName") or name)
+
+    summary_counters: dict[str, Any] = {}
+    for key, pts in series.items():
+        vals = [v for _, v in pts]
+        summary_counters[key] = {
+            "display_name": display_names.get(key, key),
+            "unit": units.get(key, ""),
+            "samples": len(vals),
+            "min": round(min(vals), 3),
+            "mean": round(sum(vals) / len(vals), 3),
+            "max": round(max(vals), 3),
+            "last": round(vals[-1], 3),
+        }
+
+    # Build clean timeline arrays for key counters
+    def pick_series(*candidates: str) -> list[list[float]]:
+        for cand in candidates:
+            for k, pts in series.items():
+                if cand in k:
+                    return [[t, round(v, 3)] for t, v in pts]
+        return []
+
+    return {
+        "counters": summary_counters,
+        "timelines": {
+            "alloc_rate_b_s": pick_series("allocation rate", "alloc-rate"),
+            "gc_heap_mb": pick_series("gc heap size", "gc-heap-size"),
+            "time_in_gc_pct": pick_series("% time in gc", "time-in-gc"),
+            "cpu_usage_pct": pick_series("cpu usage", "cpu-usage"),
+            "working_set_mb": pick_series("working set", "working-set"),
+            "gen0_gc_count": pick_series("gen 0 gc count", "gen-0-gc-count"),
+            "gen1_gc_count": pick_series("gen 1 gc count", "gen-1-gc-count"),
+            "gen2_gc_count": pick_series("gen 2 gc count", "gen-2-gc-count"),
+        },
+    }
+
+
+def parse_trace_topn(text: str) -> list[dict[str, Any]]:
+    """Parse `dotnet-trace report <file> topN` output into ranked CPU hotspot entries."""
+    lines = text.splitlines()
+    # Detect column order from header (`Exclusive` vs `Inclusive`)
+    first_col = "exclusive"
+    for line in lines[:10]:
+        low = line.lower()
+        if "exclusive" in low and "inclusive" in low:
+            first_col = "inclusive" if low.find("inclusive") < low.find("exclusive") else "exclusive"
+            break
+
+    row_re = re.compile(
+        r"^\s*(\d+)\.\s+(.+?)\s+(\d+(?:\.\d+)?)%\s*\(([\d,]+)\)\s+(\d+(?:\.\d+)?)%\s*\(([\d,]+)\)\s*$"
+    )
+    items: list[dict[str, Any]] = []
+    for line in lines:
+        m = row_re.match(line)
+        if not m:
+            continue
+        rank = int(m.group(1))
+        fn = m.group(2).strip()
+        p1 = float(m.group(3))
+        s1 = int(m.group(4).replace(",", ""))
+        p2 = float(m.group(5))
+        s2 = int(m.group(6).replace(",", ""))
+        if first_col == "inclusive":
+            inc_pct, inc_samples, exc_pct, exc_samples = p1, s1, p2, s2
+        else:
+            exc_pct, exc_samples, inc_pct, inc_samples = p1, s1, p2, s2
+        items.append(
+            {
+                "rank": rank,
+                "function": fn,
+                "exclusive_pct": exc_pct,
+                "exclusive_samples": exc_samples,
+                "inclusive_pct": inc_pct,
+                "inclusive_samples": inc_samples,
+            }
+        )
+    return items
 
 
 def parse_gcdump_report(text: str) -> dict[str, Any]:
@@ -484,85 +622,201 @@ def write_consumption_markdown(
         lines.append(
             f"| `{item['type']}` | {item['count']:,} | {item['mb']:.3f} MB ({item['pct_of_live_heap']:.1f}%) | {item['where_used']} |"
         )
+    cpu_exc = (summary.get("cpu_profile") or {}).get("top_exclusive") or []
+    if cpu_exc:
+        lines.extend(
+            [
+                "",
+                "## CPU Hotspots (`dotnet-trace report topN` — Exclusive Self Time)",
+                "",
+                "| # | Method | Exclusive % | Inclusive % | Samples (Exc / Inc) |",
+                "| ---: | --- | ---: | ---: | ---: |",
+            ]
+        )
+        for row in cpu_exc:
+            lines.append(
+                f"| {row['rank']} | `{row['function']}` | {row['exclusive_pct']:.2f}% | {row['inclusive_pct']:.2f}% | {row['exclusive_samples']:,} / {row['inclusive_samples']:,} |"
+            )
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Run standalone .NET GC analysis (dotnet-trace, dotnet-gcdump, dotnet-dump)"
-    )
-    parser.add_argument("--work-dir", type=Path, default=Path("benchmarks/work"))
-    parser.add_argument("--out-dir", type=Path, default=Path("benchmarks/results"))
-    parser.add_argument(
-        "--preset",
-        choices=["quick", "balanced", "thorough", "full"],
-        default="balanced",
-    )
-    parser.add_argument("--upstream-delay-ms", type=int, default=0)
-    parser.add_argument("--server-cpus", default="0-1")
-    parser.add_argument("--load-cpus", default="2-3")
-    parser.add_argument("--dnspyre-bin", default="dnspyre")
-    parser.add_argument("--mock-upstream-bin", type=Path, default=Path("benchmarks/work/mock-upstream"))
-    parser.add_argument("--mendako-image", default="mendako:bench")
-    parser.add_argument("--mendako-dll", type=Path, default=None)
-    parser.add_argument("--trace-secs", type=int, default=None)
-    parser.add_argument("--keep-dump", action="store_true", default=False)
-    args = parser.parse_args()
+def _mean_std(vals: list[float]) -> tuple[float, float]:
+    if not vals:
+        return 0.0, 0.0
+    m = statistics.mean(vals)
+    s = statistics.stdev(vals) if len(vals) > 1 else 0.0
+    return round(m, 3), round(s, 3)
 
-    work_dir = args.work_dir.resolve()
-    datasets_dir = work_dir / "datasets"
-    out_dir = args.out_dir.resolve()
-    gc_dir = out_dir / "gc"
-    gc_dir.mkdir(parents=True, exist_ok=True)
 
-    prof = PRESET_GC_PARAMS[args.preset]
-    trace_secs = max(5, args.trace_secs or int(prof["trace_secs"]))
-    concurrency = int(prof["concurrency"])
+def aggregate_gc_cpu_passes(passes: list[dict[str, Any]], preset: str, trace_secs: int) -> dict[str, Any]:
+    """Aggregate 3 independent GC/CPU diagnostic passes into mean ± std summaries."""
+    last = passes[-1]
+    if len(passes) == 1:
+        last["repeats"] = 1
+        return last
 
-    trace_bin = resolve_diag_tool("dotnet-trace")
-    gcdump_bin = resolve_diag_tool("dotnet-gcdump")
-    dump_bin = resolve_diag_tool("dotnet-dump")
+    # Aggregate load QPS / p99
+    qps_m, qps_s = _mean_std([float(p.get("load", {}).get("qps", 0)) for p in passes if p.get("load")])
+    p99_m, _ = _mean_std([float(p.get("load", {}).get("p99_ms", 0)) for p in passes if p.get("load")])
 
-    mendako_target: Path | str = args.mendako_dll.resolve() if args.mendako_dll else args.mendako_image
-    meta_path = datasets_dir / "datasets_meta.json"
-    sample_blocked = None
-    if meta_path.exists():
-        sample_blocked = json.loads(meta_path.read_text(encoding="utf-8")).get("sample_blocked_domain")
+    # Aggregate dotnet-counters mean values across passes
+    counter_keys: set[str] = set()
+    for p in passes:
+        counter_keys.update((p.get("dotnet_counters", {}).get("counters") or {}).keys())
+    agg_counters: dict[str, Any] = {}
+    for ck in sorted(counter_keys):
+        entries = [
+            p["dotnet_counters"]["counters"][ck]
+            for p in passes
+            if ck in (p.get("dotnet_counters", {}).get("counters") or {})
+        ]
+        m_val, s_val = _mean_std([float(e.get("mean", 0)) for e in entries])
+        max_val, _ = _mean_std([float(e.get("max", 0)) for e in entries])
+        agg_counters[ck] = {
+            "display_name": entries[0].get("display_name", ck),
+            "unit": entries[0].get("unit", ""),
+            "samples": sum(int(e.get("samples", 0)) for e in entries),
+            "mean": m_val,
+            "mean_std": s_val,
+            "max": max_val,
+            "last": entries[-1].get("last", m_val),
+        }
 
-    hot_file = datasets_dir / "hot_zipf_queries.txt"
-    if not hot_file.exists():
-        raise FileNotFoundError(f"Hot queries dataset missing at {hot_file}")
+    # Aggregate CPU topN (Exclusive & Inclusive) by function name across passes
+    def agg_topn(key: str, sort_field: str) -> list[dict[str, Any]]:
+        by_fn: dict[str, list[dict[str, Any]]] = {}
+        for p in passes:
+            for item in (p.get("cpu_profile", {}).get(key) or []):
+                by_fn.setdefault(item["function"], []).append(item)
+        rows: list[dict[str, Any]] = []
+        n_passes = len(passes)
+        for fn, items in by_fn.items():
+            # Average over all passes (0 if absent in a pass)
+            exc_vals = [float(x["exclusive_pct"]) for x in items] + [0.0] * max(0, n_passes - len(items))
+            inc_vals = [float(x["inclusive_pct"]) for x in items] + [0.0] * max(0, n_passes - len(items))
+            exc_m, exc_s = _mean_std(exc_vals)
+            inc_m, inc_s = _mean_std(inc_vals)
+            rows.append(
+                {
+                    "function": fn,
+                    "exclusive_pct": round(exc_m, 2),
+                    "exclusive_pct_std": round(exc_s, 2),
+                    "inclusive_pct": round(inc_m, 2),
+                    "inclusive_pct_std": round(inc_s, 2),
+                    "exclusive_samples": sum(int(x["exclusive_samples"]) for x in items),
+                    "inclusive_samples": sum(int(x["inclusive_samples"]) for x in items),
+                    "seen_in_passes": len(items),
+                }
+            )
+        rows.sort(key=lambda r: r[sort_field], reverse=True)
+        for idx, r in enumerate(rows[:50], start=1):
+            r["rank"] = idx
+        return rows[:50]
 
+    # Aggregate consumption_report across passes
+    by_type: dict[str, list[dict[str, Any]]] = {}
+    for p in passes:
+        for item in (p.get("consumption_report") or []):
+            by_type.setdefault(item["type"], []).append(item)
+    agg_consumption: list[dict[str, Any]] = []
+    for tname, items in by_type.items():
+        cnt_m, _ = _mean_std([float(x["count"]) for x in items])
+        mb_m, mb_s = _mean_std([float(x["mb"]) for x in items])
+        pct_m, _ = _mean_std([float(x["pct_of_live_heap"]) for x in items])
+        roots: list[str] = []
+        for x in items:
+            for r in (x.get("gc_roots") or []):
+                if r not in roots:
+                    roots.append(r)
+        where_used = "; ".join(roots[:2]) if roots else str(items[-1].get("where_used") or "—")
+        agg_consumption.append(
+            {
+                "type": tname,
+                "count": round(cnt_m),
+                "bytes": int(round(mb_m * 1024.0 * 1024.0)),
+                "mb": round(mb_m, 3),
+                "mb_std": round(mb_s, 3),
+                "pct_of_live_heap": round(pct_m, 2),
+                "gc_roots": roots[:4],
+                "where_used": where_used,
+            }
+        )
+    agg_consumption.sort(key=lambda r: r["mb"], reverse=True)
+
+    # Aggregate dumpheap & gcdump totals
+    gcdump_mb_m, _ = _mean_std([float(p.get("dotnet_gcdump", {}).get("total_mb", 0)) for p in passes])
+    gcdump_obj_m, _ = _mean_std([float(p.get("dotnet_gcdump", {}).get("total_objects", 0)) for p in passes])
+    dump_fields = {}
+    for fld in ("gc_heap_mb", "gen0_mb", "gen1_mb", "gen2_mb", "loh_mb", "poh_mb", "thread_count"):
+        m_v, _ = _mean_std([float(p.get("dotnet_dump", {}).get(fld, 0)) for p in passes])
+        dump_fields[fld] = round(m_v, 3) if fld != "thread_count" else round(m_v)
+
+    return {
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "preset": preset,
+        "repeats": len(passes),
+        "trace_duration_s": trace_secs,
+        "load": {
+            **last.get("load", {}),
+            "qps": round(qps_m, 2),
+            "qps_std": round(qps_s, 2),
+            "p99_ms": round(p99_m, 3),
+        },
+        "dotnet_counters": {
+            **last.get("dotnet_counters", {}),
+            "counters": agg_counters,
+        },
+        "dotnet_trace": last.get("dotnet_trace", {}),
+        "dotnet_stack": last.get("dotnet_stack", {}),
+        "cpu_profile": {
+            **last.get("cpu_profile", {}),
+            "top_exclusive": agg_topn("top_exclusive", "exclusive_pct"),
+            "top_inclusive": agg_topn("top_inclusive", "inclusive_pct"),
+        },
+        "dotnet_gcdump": {
+            **last.get("dotnet_gcdump", {}),
+            "total_mb": round(gcdump_mb_m, 3),
+            "total_objects": round(gcdump_obj_m),
+        },
+        "dotnet_dump": {
+            **last.get("dotnet_dump", {}),
+            **dump_fields,
+        },
+        "consumption_report": agg_consumption[:60],
+        "passes_count": len(passes),
+    }
+
+
+def run_one_diagnostic_pass(
+    pass_idx: int,
+    total_passes: int,
+    args: argparse.Namespace,
+    work_dir: Path,
+    datasets_dir: Path,
+    out_dir: Path,
+    gc_dir: Path,
+    trace_secs: int,
+    concurrency: int,
+    trace_bin: str,
+    counters_bin: str,
+    gcdump_bin: str,
+    dump_bin: str,
+    stack_bin: str | None,
+    mendako_target: Path | str,
+    sample_blocked: str | None,
+    hot_file: Path,
+) -> dict[str, Any]:
     diag_dir = (work_dir / f"gc_diag_{uuid.uuid4().hex[:8]}").resolve()
     diag_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(diag_dir, 0o777)
     diag_sock = diag_dir / "mendako.sock"
 
-    mock_log = (work_dir / "mock-upstream-gc.log").open("w", encoding="utf-8")
-    mock_proc = subprocess.Popen(
-        [
-            "taskset",
-            "-c",
-            args.load_cpus,
-            str(args.mock_upstream_bin.resolve()),
-            "--dns-addr",
-            "127.0.0.1:20053",
-            "--http-addr",
-            "127.0.0.1:20080",
-            "--delay-ms",
-            str(args.upstream_delay_ms),
-            "--datasets-dir",
-            str(datasets_dir),
-        ],
-        stdout=mock_log,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-
     inst = None
     try:
-        wait_for_http("http://127.0.0.1:20080/health", timeout_s=20)
-        print("\n=== [GC Analysis] Starting isolated Mendako instance with diagnostic port ===", flush=True)
+        print(
+            f"\n=== [Diagnostics pass {pass_idx + 1}/{total_passes}] Starting isolated Mendako instance ===",
+            flush=True,
+        )
         inst = start_mendako(
             work_dir=work_dir,
             server_cpus=args.server_cpus,
@@ -590,12 +844,34 @@ def main() -> None:
             capture_output=True, text=True, timeout=60,
         )
 
-        # 1. dotnet-trace (gc-collect) under active hot UDP load
+        # 1a. dotnet-counters + dotnet-trace (gc-collect)
+        counters_base = gc_dir / "dotnet_counters"
+        counters_json = gc_dir / "dotnet_counters.json"
+        counters_json.unlink(missing_ok=True)
         nettrace_path = gc_dir / "mendako_gc.nettrace"
         hh, rem = divmod(trace_secs, 3600)
         mm, ss = divmod(rem, 60)
         dur_str = f"00:{hh:02d}:{mm:02d}:{ss:02d}"
-        print(f"  -> [1/3] Collecting dotnet-trace (--profile gc-collect, {trace_secs}s) under load...", flush=True)
+        print(f"  -> [1/5] Monitoring runtime counters (dotnet-counters) & GC trace (--profile gc-collect, {trace_secs}s)...", flush=True)
+        counters_cmd = build_diag_cmd(
+            [
+                counters_bin, "collect",
+                "--diagnostic-port", f"{diag_sock},connect",
+                "--format", "json",
+                "--refresh-interval", "1",
+                "--counters", "System.Runtime",
+                "--output", str(counters_base),
+            ],
+            use_sudo=use_sudo,
+        )
+        counters_proc = subprocess.Popen(
+            counters_cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
         trace_cmd = build_diag_cmd(
             [
                 trace_bin, "collect",
@@ -607,7 +883,7 @@ def main() -> None:
             use_sudo=use_sudo,
         )
         trace_proc = subprocess.Popen(trace_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        time.sleep(0.5)
+        time.sleep(0.6)
 
         load_proc = subprocess.run(
             [
@@ -627,13 +903,118 @@ def main() -> None:
             trace_proc.send_signal(signal.SIGINT)
             trace_stdout, _ = trace_proc.communicate(timeout=30)
 
+        counters_stdout = ""
+        try:
+            if use_sudo:
+                subprocess.run(["sudo", "-n", "kill", "-INT", str(counters_proc.pid)], capture_output=True)
+            else:
+                counters_proc.send_signal(signal.SIGINT)
+            counters_stdout, _ = counters_proc.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            counters_proc.terminate()
+            try:
+                counters_stdout, _ = counters_proc.communicate(timeout=10)
+            except Exception:
+                counters_proc.kill()
+
         (gc_dir / "dotnet_trace.log").write_text(trace_stdout or "", encoding="utf-8")
+        (gc_dir / "dotnet_counters.log").write_text(counters_stdout or "", encoding="utf-8")
         if use_sudo and nettrace_path.exists():
             subprocess.run(["sudo", "-n", "chmod", "0644", str(nettrace_path)], capture_output=True)
+        if not counters_json.exists() and counters_base.exists():
+            counters_json = counters_base
+        if use_sudo and counters_json.exists():
+            subprocess.run(["sudo", "-n", "chmod", "0644", str(counters_json)], capture_output=True)
+        counters_parsed = parse_dotnet_counters_json(counters_json)
 
-        # 2. dotnet-gcdump collect + report
+        # 1b. dotnet-trace (cpu-sampling) + dotnet-stack
+        cpu_trace_path = gc_dir / "mendako_cpu.nettrace"
+        print(f"  -> [2/5] Collecting CPU call-stack profile (dotnet-trace --profile cpu-sampling, {trace_secs}s)...", flush=True)
+        cpu_trace_cmd = build_diag_cmd(
+            [
+                trace_bin, "collect",
+                "--diagnostic-port", f"{diag_sock},connect",
+                "--profile", "cpu-sampling",
+                "--duration", dur_str,
+                "--output", str(cpu_trace_path),
+            ],
+            use_sudo=use_sudo,
+        )
+        cpu_trace_proc = subprocess.Popen(cpu_trace_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        time.sleep(0.5)
+
+        cpu_load_proc = subprocess.Popen(
+            [
+                "taskset", "-c", args.load_cpus,
+                args.dnspyre_bin, *udp_target,
+                "--concurrency", str(concurrency),
+                "--duration", f"{trace_secs + 1}s",
+                "--json", f"@{hot_file}",
+            ],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+
+        stack_report_path = gc_dir / "thread_stacks.txt"
+        stack_captured = False
+        if stack_bin:
+            time.sleep(min(3.0, trace_secs / 2.0))
+            print("  -> [3/5] Capturing live thread call stacks (dotnet-stack)...", flush=True)
+            stack_res = subprocess.run(
+                build_diag_cmd(
+                    [stack_bin, "report", "--diagnostic-port", f"{diag_sock},connect"],
+                    use_sudo=use_sudo,
+                ),
+                capture_output=True, text=True, timeout=30,
+            )
+            stack_txt = stack_res.stdout + ("\n" + stack_res.stderr if stack_res.stderr else "")
+            stack_report_path.write_text(stack_txt, encoding="utf-8")
+            stack_captured = stack_res.returncode == 0
+
+        cpu_load_stdout, _ = cpu_load_proc.communicate(timeout=trace_secs + 60)
+        cpu_load_summary = parse_dnspyre_summary(cpu_load_stdout)
+
+        try:
+            cpu_trace_stdout, _ = cpu_trace_proc.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            cpu_trace_proc.send_signal(signal.SIGINT)
+            cpu_trace_stdout, _ = cpu_trace_proc.communicate(timeout=30)
+
+        (gc_dir / "dotnet_trace_cpu.log").write_text(cpu_trace_stdout or "", encoding="utf-8")
+        if use_sudo and cpu_trace_path.exists():
+            subprocess.run(["sudo", "-n", "chmod", "0644", str(cpu_trace_path)], capture_output=True)
+
+        cpu_top_exc: list[dict[str, Any]] = []
+        cpu_top_inc: list[dict[str, Any]] = []
+        speedscope_path = gc_dir / "mendako_cpu.speedscope.json"
+        if cpu_trace_path.exists():
+            exc_res = subprocess.run(
+                [trace_bin, "report", str(cpu_trace_path), "topN", "-n", "50"],
+                capture_output=True, text=True, timeout=120,
+            )
+            exc_txt = exc_res.stdout or exc_res.stderr
+            (gc_dir / "cpu_top50_exclusive.txt").write_text(exc_txt, encoding="utf-8")
+            cpu_top_exc = parse_trace_topn(exc_txt)
+
+            inc_res = subprocess.run(
+                [trace_bin, "report", str(cpu_trace_path), "topN", "-n", "50", "--inclusive"],
+                capture_output=True, text=True, timeout=120,
+            )
+            inc_txt = inc_res.stdout or inc_res.stderr
+            (gc_dir / "cpu_top50_inclusive.txt").write_text(inc_txt, encoding="utf-8")
+            cpu_top_inc = parse_trace_topn(inc_txt)
+
+            subprocess.run(
+                [
+                    trace_bin, "convert", str(cpu_trace_path),
+                    "--format", "Speedscope",
+                    "--output", str(gc_dir / "mendako_cpu"),
+                ],
+                capture_output=True, text=True, timeout=120,
+            )
+
+        # 4. dotnet-gcdump collect + report
         gcdump_path = gc_dir / "mendako_heap.gcdump"
-        print("  -> [2/3] Collecting dotnet-gcdump and generating heap report...", flush=True)
+        print("  -> [4/5] Collecting dotnet-gcdump and generating managed heap report...", flush=True)
         gcdump_collect = subprocess.run(
             build_diag_cmd(
                 [
@@ -660,9 +1041,9 @@ def main() -> None:
         (gc_dir / "gcdump_report.txt").write_text(gcdump_report_text, encoding="utf-8")
         gcdump_parsed = parse_gcdump_report(gcdump_report_text)
 
-        # 3. dotnet-dump collect + analyze (eeheap -gc, dumpheap -stat, clrthreads, gcroot)
+        # 5. dotnet-dump collect + analyze + gcroot
         dmp_path = diag_dir / "mendako_heap.dmp"
-        print("  -> [3/3] Collecting dotnet-dump (--type Heap), SOS stats & gcroot chains...", flush=True)
+        print("  -> [5/5] Collecting dotnet-dump (--type Heap), SOS stats & gcroot chains...", flush=True)
         dump_collect = subprocess.run(
             build_diag_cmd(
                 [
@@ -690,6 +1071,7 @@ def main() -> None:
                     "-c", "eeheap -gc",
                     "-c", "dumpheap -stat",
                     "-c", "clrthreads",
+                    "-c", "syncblk",
                     "-c", "exit",
                 ],
                 capture_output=True, text=True, timeout=120,
@@ -706,7 +1088,7 @@ def main() -> None:
                 gc_dir=gc_dir,
             )
 
-            if args.keep_dump:
+            if args.keep_dump and pass_idx == total_passes - 1:
                 shutil.move(str(dmp_path), str(gc_dir / "mendako_heap.dmp"))
             else:
                 dmp_path.unlink(missing_ok=True)
@@ -733,27 +1115,39 @@ def main() -> None:
 
         (gc_dir / "dump_analyze.txt").write_text(dump_analyze_text, encoding="utf-8")
 
-        nettrace_size_mb = (
-            round(nettrace_path.stat().st_size / (1024.0 * 1024.0), 2)
-            if nettrace_path.exists()
-            else 0.0
-        )
-        gcdump_size_mb = (
-            round(gcdump_path.stat().st_size / (1024.0 * 1024.0), 2)
-            if gcdump_path.exists()
-            else 0.0
-        )
+        nettrace_size_mb = round(nettrace_path.stat().st_size / (1024.0 * 1024.0), 2) if nettrace_path.exists() else 0.0
+        cpu_trace_size_mb = round(cpu_trace_path.stat().st_size / (1024.0 * 1024.0), 2) if cpu_trace_path.exists() else 0.0
+        gcdump_size_mb = round(gcdump_path.stat().st_size / (1024.0 * 1024.0), 2) if gcdump_path.exists() else 0.0
 
-        summary: dict[str, Any] = {
+        return {
             "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "preset": args.preset,
             "trace_duration_s": trace_secs,
             "load": load_summary,
+            "dotnet_counters": {
+                "file": str(counters_json.relative_to(out_dir)) if counters_json.exists() else None,
+                "exit_code": counters_proc.returncode,
+                **counters_parsed,
+            },
             "dotnet_trace": {
                 "profile": "gc-collect",
                 "file": str(nettrace_path.relative_to(out_dir)) if nettrace_path.exists() else None,
                 "size_mb": nettrace_size_mb,
                 "exit_code": trace_proc.returncode,
+            },
+            "dotnet_stack": {
+                "file": str(stack_report_path.relative_to(out_dir)) if stack_report_path.exists() else None,
+                "captured": stack_captured,
+            },
+            "cpu_profile": {
+                "profile": "cpu-sampling",
+                "file": str(cpu_trace_path.relative_to(out_dir)) if cpu_trace_path.exists() else None,
+                "speedscope_file": str(speedscope_path.relative_to(out_dir)) if speedscope_path.exists() else None,
+                "size_mb": cpu_trace_size_mb,
+                "exit_code": cpu_trace_proc.returncode,
+                "load": cpu_load_summary,
+                "top_exclusive": cpu_top_exc,
+                "top_inclusive": cpu_top_inc,
             },
             "dotnet_gcdump": {
                 "file": str(gcdump_path.relative_to(out_dir)) if gcdump_path.exists() else None,
@@ -770,21 +1164,126 @@ def main() -> None:
             },
             "consumption_report": consumption_report,
         }
-        (out_dir / "gc_analysis.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-        (gc_dir / "gc_analysis.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-        write_consumption_markdown(summary, gc_dir / "consumption_report.md")
-        print(
-            f"[GC Analysis] Done: nettrace={nettrace_size_mb}MB, "
-            f"gcdump={gcdump_parsed.get('total_mb', 0)}MB live ({gcdump_parsed.get('total_objects', 0)} objs), "
-            f"dump eeheap={dump_parsed.get('gc_heap_mb', 0)}MB, "
-            f"consumption_rows={len(consumption_report)}",
-            flush=True,
-        )
     finally:
         if inst is not None:
             inst.stop()
             cleanup_run_dir(inst)
         shutil.rmtree(diag_dir, ignore_errors=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Run standalone .NET GC & CPU analysis (dotnet-counters, dotnet-trace, dotnet-stack, dotnet-gcdump, dotnet-dump)"
+    )
+    parser.add_argument("--work-dir", type=Path, default=Path("benchmarks/work"))
+    parser.add_argument("--out-dir", type=Path, default=Path("benchmarks/results"))
+    parser.add_argument(
+        "--preset",
+        choices=["quick", "balanced", "thorough", "full"],
+        default="balanced",
+    )
+    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--upstream-delay-ms", type=int, default=0)
+    parser.add_argument("--server-cpus", default="0-1")
+    parser.add_argument("--load-cpus", default="2-3")
+    parser.add_argument("--dnspyre-bin", default="dnspyre")
+    parser.add_argument("--mock-upstream-bin", type=Path, default=Path("benchmarks/work/mock-upstream"))
+    parser.add_argument("--mendako-image", default="mendako:bench")
+    parser.add_argument("--mendako-dll", type=Path, default=None)
+    parser.add_argument("--trace-secs", type=int, default=None)
+    parser.add_argument("--keep-dump", action="store_true", default=False)
+    args = parser.parse_args()
+
+    work_dir = args.work_dir.resolve()
+    datasets_dir = work_dir / "datasets"
+    out_dir = args.out_dir.resolve()
+    gc_dir = out_dir / "gc"
+    gc_dir.mkdir(parents=True, exist_ok=True)
+
+    prof = PRESET_GC_PARAMS[args.preset]
+    trace_secs = max(5, args.trace_secs or int(prof["trace_secs"]))
+    concurrency = int(prof["concurrency"])
+    repeats = max(1, int(args.repeats))
+
+    trace_bin = resolve_diag_tool("dotnet-trace")
+    counters_bin = resolve_diag_tool("dotnet-counters")
+    gcdump_bin = resolve_diag_tool("dotnet-gcdump")
+    dump_bin = resolve_diag_tool("dotnet-dump")
+    stack_bin = shutil.which("dotnet-stack") or (
+        str(Path.home() / ".dotnet" / "tools" / "dotnet-stack")
+        if (Path.home() / ".dotnet" / "tools" / "dotnet-stack").exists()
+        else None
+    )
+
+    mendako_target: Path | str = args.mendako_dll.resolve() if args.mendako_dll else args.mendako_image
+    meta_path = datasets_dir / "datasets_meta.json"
+    sample_blocked = None
+    if meta_path.exists():
+        sample_blocked = json.loads(meta_path.read_text(encoding="utf-8")).get("sample_blocked_domain")
+
+    hot_file = datasets_dir / "hot_zipf_queries.txt"
+    if not hot_file.exists():
+        raise FileNotFoundError(f"Hot queries dataset missing at {hot_file}")
+
+    mock_log = (work_dir / "mock-upstream-gc.log").open("w", encoding="utf-8")
+    mock_proc = subprocess.Popen(
+        [
+            "taskset",
+            "-c",
+            args.load_cpus,
+            str(args.mock_upstream_bin.resolve()),
+            "--dns-addr",
+            "127.0.0.1:20053",
+            "--http-addr",
+            "127.0.0.1:20080",
+            "--delay-ms",
+            str(args.upstream_delay_ms),
+            "--datasets-dir",
+            str(datasets_dir),
+        ],
+        stdout=mock_log,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+
+    try:
+        wait_for_http("http://127.0.0.1:20080/health", timeout_s=20)
+        passes: list[dict[str, Any]] = []
+        for idx in range(repeats):
+            pass_res = run_one_diagnostic_pass(
+                pass_idx=idx,
+                total_passes=repeats,
+                args=args,
+                work_dir=work_dir,
+                datasets_dir=datasets_dir,
+                out_dir=out_dir,
+                gc_dir=gc_dir,
+                trace_secs=trace_secs,
+                concurrency=concurrency,
+                trace_bin=trace_bin,
+                counters_bin=counters_bin,
+                gcdump_bin=gcdump_bin,
+                dump_bin=dump_bin,
+                stack_bin=stack_bin,
+                mendako_target=mendako_target,
+                sample_blocked=sample_blocked,
+                hot_file=hot_file,
+            )
+            passes.append(pass_res)
+
+        summary = aggregate_gc_cpu_passes(passes, preset=args.preset, trace_secs=trace_secs)
+        (out_dir / "gc_analysis.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        (gc_dir / "gc_analysis.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        write_consumption_markdown(summary, gc_dir / "consumption_report.md")
+        print(
+            f"[GC & CPU Analysis] Done ({repeats} passes): "
+            f"cpu_top_exc={len(summary.get('cpu_profile', {}).get('top_exclusive', []))}, "
+            f"gcdump={summary.get('dotnet_gcdump', {}).get('total_mb', 0)}MB live ({summary.get('dotnet_gcdump', {}).get('total_objects', 0)} objs), "
+            f"dump eeheap={summary.get('dotnet_dump', {}).get('gc_heap_mb', 0)}MB, "
+            f"consumption_rows={len(summary.get('consumption_report', []))}",
+            flush=True,
+        )
+    finally:
         mock_proc.terminate()
         try:
             mock_proc.wait(timeout=5)
