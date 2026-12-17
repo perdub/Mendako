@@ -116,7 +116,7 @@ def parse_gcdump_report(text: str) -> dict[str, Any]:
         "total_bytes": total_bytes,
         "total_mb": round(total_bytes / (1024.0 * 1024.0), 3),
         "total_objects": total_count,
-        "top_types": items[:30],
+        "top_types": items[:100],
     }
 
 
@@ -224,7 +224,7 @@ def parse_dump_analyze(text: str) -> dict[str, Any]:
         "loh_mb": round(loh_bytes / (1024.0 * 1024.0), 3),
         "poh_mb": round(poh_bytes / (1024.0 * 1024.0), 3),
         "thread_count": thread_count,
-        "dumpheap_top_types": dumpheap_types[:50],
+        "dumpheap_top_types": dumpheap_types[:100],
     }
 
 
@@ -337,7 +337,7 @@ def resolve_object_usage_with_gcroot(
     """Find sample object addresses for top consuming types and trace their GC roots."""
     mt_by_type = {t["type"]: t for t in dumpheap_types if t.get("mt")}
 
-    # Select top 15 by live size, plus up to 3 top Mendako.*/ARSoft.* types if not already included
+    # Select top 50 by live size, plus any Mendako.*/ARSoft.* types in top 100 if not already included
     base_list = live_types if live_types else dumpheap_types
     selected: list[dict[str, Any]] = []
     seen_types: set[str] = set()
@@ -346,7 +346,7 @@ def resolve_object_usage_with_gcroot(
         tname = entry["type"]
         if tname in seen_types or tname not in mt_by_type:
             continue
-        if len(selected) < 15:
+        if len(selected) < 50:
             selected.append(entry)
             seen_types.add(tname)
 
@@ -354,7 +354,7 @@ def resolve_object_usage_with_gcroot(
         tname = entry["type"]
         if tname in seen_types or tname not in mt_by_type:
             continue
-        if tname.startswith(("Mendako.", "ARSoft.")) and len(selected) < 18:
+        if tname.startswith(("Mendako.", "ARSoft.")) and len(selected) < 60:
             selected.append(entry)
             seen_types.add(tname)
 
@@ -372,7 +372,7 @@ def resolve_object_usage_with_gcroot(
         [dump_bin, "analyze", str(dmp_path), *mt_cmds],
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=300,
     )
     mt_out = mt_res.stdout or ""
     sections = mt_out.split("Statistics:")
@@ -414,7 +414,7 @@ def resolve_object_usage_with_gcroot(
             [dump_bin, "analyze", str(dmp_path), *gcroot_cmds],
             capture_output=True,
             text=True,
-            timeout=240,
+            timeout=420,
         )
         root_out = root_res.stdout + ("\n" + root_res.stderr if root_res.stderr else "")
         (gc_dir / "gc_roots.txt").write_text(root_out, encoding="utf-8")
@@ -716,7 +716,7 @@ def main() -> None:
 
         if not consumption_report:
             total_b = max(1, int(gcdump_parsed.get("total_bytes") or 0))
-            for entry in gcdump_parsed.get("top_types", [])[:15]:
+            for entry in gcdump_parsed.get("top_types", [])[:50]:
                 consumption_report.append(
                     {
                         "type": entry["type"],

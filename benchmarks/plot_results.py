@@ -1067,7 +1067,12 @@ def plot_mendako_gc_diagnostics(gc_analysis: dict[str, Any] | None, out_dir: Pat
         return None
     dump_info = gc_analysis.get("dotnet_dump", {}) or {}
     gcdump_info = gc_analysis.get("dotnet_gcdump", {}) or {}
-    top_types = (gcdump_info.get("top_types") or dump_info.get("dumpheap_top_types") or [])[:10]
+    top_types = (
+        gc_analysis.get("consumption_report")
+        or gcdump_info.get("top_types")
+        or dump_info.get("dumpheap_top_types")
+        or []
+    )[:15]
 
     seg_labels = ["Gen0", "Gen1", "Gen2", "LOH", "POH", "Total GC"]
     seg_vals = [
@@ -1081,7 +1086,7 @@ def plot_mendako_gc_diagnostics(gc_analysis: dict[str, Any] | None, out_dir: Pat
     if sum(seg_vals) <= 0 and not top_types:
         return None
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15.0, 5.8))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15.5, 6.8))
 
     colors = ["#22C55E", "#3B82F6", "#6366F1", "#A855F7", "#EC4899", "#0F172A"]
     x = np.arange(len(seg_labels))
@@ -1330,10 +1335,10 @@ def _gc_diag_rows(gc_analysis: dict[str, Any]) -> tuple[list[list[str]], list[li
                 f"{t.get('mb', 0):.3f} ({t.get('pct_of_live_heap', 0):.1f}%)",
                 str(t.get("where_used") or "—"),
             ]
-            for t in consumption[:18]
+            for t in consumption[:50]
         ]
     else:
-        top_types = (gcdump_info.get("top_types") or dump_info.get("dumpheap_top_types") or [])[:15]
+        top_types = (gcdump_info.get("top_types") or dump_info.get("dumpheap_top_types") or [])[:50]
         total_b = max(1, int(gcdump_info.get("total_bytes") or dump_info.get("gc_heap_bytes") or 1))
         type_rows = [
             [
