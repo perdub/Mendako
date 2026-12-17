@@ -858,8 +858,8 @@ namespace Mendako.Dns.Filtering
 
                 var v0 = Vector128.LoadUnsafe(ref src);
                 var lowered0 = v0 | (Vector128.LessThanOrEqual(v0 - vecA, vecSpan) & vecLower);
-                var target0 = Vector64.Widen(Vector64.LoadUnsafe(ref dst));
-                if (lowered0 != target0)
+                var (tLo0, tHi0) = Vector64.Widen(Vector64.LoadUnsafe(ref dst));
+                if (lowered0 != Vector128.Create(tLo0, tHi0))
                 {
                     return false;
                 }
@@ -869,8 +869,8 @@ namespace Mendako.Dns.Filtering
                     var tailOffset = (nuint)(len - 8);
                     var v1 = Vector128.LoadUnsafe(ref src, tailOffset);
                     var lowered1 = v1 | (Vector128.LessThanOrEqual(v1 - vecA, vecSpan) & vecLower);
-                    var target1 = Vector64.Widen(Vector64.LoadUnsafe(ref dst, tailOffset));
-                    if (lowered1 != target1)
+                    var (tLo1, tHi1) = Vector64.Widen(Vector64.LoadUnsafe(ref dst, tailOffset));
+                    if (lowered1 != Vector128.Create(tLo1, tHi1))
                     {
                         return false;
                     }
