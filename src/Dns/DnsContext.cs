@@ -1,14 +1,39 @@
-﻿using ARSoft.Tools.Net;
-using ARSoft.Tools.Net.Dns;
+﻿using System.Buffers;
 using System.Net;
+using ARSoft.Tools.Net;
+using ARSoft.Tools.Net.Dns;
 
 namespace Mendako.Dns
 {
     public class DnsContext
     {
+        private static readonly Action<DnsContext, QueryReceivedEventArgs> CommitStandardResponse =
+            static (ctx, args) =>
+            {
+                if (!ctx.SkipCasingRestore)
+                {
+                    DnsRecordHelper.RestoreQuestionCasing(ctx.Request, ctx.Response);
+                }
+
+                args.Response = ctx.Response;
+            };
+
+        private static readonly Action<DnsContext, QueryReceivedEventArgs> CommitPreEncodedResponse =
+            static (ctx, args) =>
+            {
+                var buffer = ctx._preEncodedBuffer!;
+                var length = ctx._preEncodedLength;
+                ctx._preEncodedBuffer = null;
+                ctx._preEncodedLength = 0;
+                args.SetPreEncodedResponse(buffer, length, isPooledBuffer: true);
+            };
+
         private string? _cachedDomain;
         private string? _cachedNormalizedDomain;
         private DomainName? _cachedQuestionName;
+        private byte[]? _preEncodedBuffer;
+        private int _preEncodedLength;
+        private Action<DnsContext, QueryReceivedEventArgs> _commitResponse = CommitStandardResponse;
 
         public DnsMessage Request { get; set; }
         public DnsMessage Response { get; set; }
@@ -26,6 +51,12 @@ namespace Mendako.Dns
 
         public bool SkipCasingRestore { get; set; }
 
+        /// <summary>
+        /// Indicates whether graph nodes may attach pre-encoded wire responses via <see cref="SetPreEncodedResponse"/>
+        /// to bypass <see cref="DnsMessage"/> allocation and packet serialization.
+        /// </summary>
+        public bool CanUsePreEncodedResponse { get; private set; }
+
         public FilterVerdict Verdict { get; set; }
 
         /// <summary>
@@ -42,7 +73,7 @@ namespace Mendako.Dns
                 }
 
                 _cachedQuestionName = qName;
-                _cachedDomain = qName?.ToString().TrimEnd('.') ?? string.Empty;
+                _cachedDomain = qName?.ToString(false) ?? string.Empty;
                 _cachedNormalizedDomain = null;
                 return _cachedDomain;
             }
@@ -66,15 +97,50 @@ namespace Mendako.Dns
             
         }
         public DnsContext(QueryReceivedEventArgs query)
+            : this(query, allowPreEncoded: false)
+        {
+        }
+
+        internal DnsContext(QueryReceivedEventArgs query, bool allowPreEncoded)
         {
             TransportProtocol = query.TransportProtocol;
             RemoteEndpoint = query.RemoteEndpoint;
             Request = query.Query as DnsMessage;
-
+            CanUsePreEncodedResponse = allowPreEncoded
+                && query.TransportProtocol != TransportProtocol.Https
+                && Request is { RawPacketBytes.IsEmpty: false };
         }
 
-        internal void Reset(QueryReceivedEventArgs query, string? requestHost, string? requestToken)
+        /// <summary>
+        /// Attaches a pooled DNS wire response buffer (2-byte big-endian length header space at <c>[0..2]</c>
+        /// followed by <paramref name="payloadLength"/> DNS wire bytes at <c>[2..2+payloadLength]</c>).
+        /// </summary>
+        public void SetPreEncodedResponse(byte[] bufferWithLengthHeader, int payloadLength)
         {
+            ReleasePreEncodedBuffer();
+            _preEncodedBuffer = bufferWithLengthHeader;
+            _preEncodedLength = payloadLength;
+            _commitResponse = CommitPreEncodedResponse;
+        }
+
+        internal void CommitResponse(QueryReceivedEventArgs eventArgs) => _commitResponse(this, eventArgs);
+
+        private void ReleasePreEncodedBuffer()
+        {
+            var buffer = _preEncodedBuffer;
+            if (buffer is not null)
+            {
+                _preEncodedBuffer = null;
+                _preEncodedLength = 0;
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+
+            _commitResponse = CommitStandardResponse;
+        }
+
+        internal void Reset(QueryReceivedEventArgs query, string? requestHost, string? requestToken, bool allowPreEncoded)
+        {
+            ReleasePreEncodedBuffer();
             _cachedDomain = null;
             _cachedNormalizedDomain = null;
             _cachedQuestionName = null;
@@ -88,11 +154,15 @@ namespace Mendako.Dns
             ResolutionSource = null;
             AppliedRule = null;
             SkipCasingRestore = false;
+            CanUsePreEncodedResponse = allowPreEncoded
+                && query.TransportProtocol != TransportProtocol.Https
+                && Request is { RawPacketBytes.IsEmpty: false };
             Verdict = default;
         }
 
         internal void Clear()
         {
+            ReleasePreEncodedBuffer();
             _cachedDomain = null;
             _cachedNormalizedDomain = null;
             _cachedQuestionName = null;
@@ -105,6 +175,7 @@ namespace Mendako.Dns
             ResolutionSource = null;
             AppliedRule = null;
             SkipCasingRestore = false;
+            CanUsePreEncodedResponse = false;
             Verdict = default;
         }
 

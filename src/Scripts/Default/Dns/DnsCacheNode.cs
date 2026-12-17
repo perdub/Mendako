@@ -1,4 +1,8 @@
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Net.Sockets;
+using System.Text;
 using ARSoft.Tools.Net;
 using ARSoft.Tools.Net.Dns;
 using Mendako.Dns;
@@ -112,7 +116,7 @@ namespace Mendako.Scripts.Default.Dns
                     if (now < l1.EagerRefreshAtUtc)
                     {
                         TrackHit(in l1Key, l1.Payload);
-                        dnsContext.Response = MaterializeResponse(dnsContext, question.Name, l1.Payload, now);
+                        l1.Payload.Responder(this, dnsContext, question.Name, l1.Payload, now);
                         dnsContext.ResolutionSource = "Cached";
                         dnsContext.SkipCasingRestore = true;
                         return ValueTask.CompletedTask;
@@ -180,7 +184,7 @@ namespace Mendako.Scripts.Default.Dns
                 }
                 else
                 {
-                    dnsContext.Response = MaterializeResponse(dnsContext, question.Name, cached, DateTime.UtcNow);
+                    cached.Responder(this, dnsContext, question.Name, cached, DateTime.UtcNow);
                 }
                 dnsContext.SkipCasingRestore = true;
                 dnsContext.ResolutionSource = wasCacheMiss ? "Upstream" : "Cached";
@@ -274,7 +278,7 @@ namespace Mendako.Scripts.Default.Dns
                 {
                     Interlocked.Decrement(ref _l1Count);
                 }
-                return (ToCachedPayload(response, TimeSpan.Zero), response);
+                return (ToCachedPayload(response, TimeSpan.Zero, null, default, default), response);
             }
 
             var ttlSeconds = isNegative
@@ -284,7 +288,7 @@ namespace Mendako.Scripts.Default.Dns
             var duration = TimeSpan.FromSeconds(ttlSeconds);
             ctx.Options.Duration = duration;
 
-            var payload = ToCachedPayload(response, duration);
+            var payload = ToCachedPayload(response, duration, qName, recordType, recordClass);
             if (AutoRefreshHotEnabled)
             {
                 UpdateHotMetaOnStore(in l1Key, cacheKey, normalizedDomainHint ?? NormalizeDomainName(qName), payload);
@@ -336,17 +340,76 @@ namespace Mendako.Scripts.Default.Dns
             return [.. list];
         }
 
-        private static CachedDnsPayload ToCachedPayload(DnsMessage response, TimeSpan duration)
+        private static CachedDnsPayload ToCachedPayload(
+            DnsMessage response,
+            TimeSpan duration,
+            DomainName? questionName,
+            RecordType recordType,
+            RecordClass recordClass)
         {
+            var answers = CloneWithoutOpt(response.AnswerRecords);
+            var authorities = CloneWithoutOpt(response.AuthorityRecords);
+            var additionals = CloneWithoutOpt(response.AdditionalRecords);
+            var wireTemplate = duration > TimeSpan.Zero && questionName is not null
+                ? CachedWireTemplate.TryCreate(
+                    questionName,
+                    recordType,
+                    recordClass,
+                    response.ReturnCode,
+                    response.IsAuthoritiveAnswer,
+                    answers,
+                    authorities,
+                    additionals)
+                : null;
+
             return new CachedDnsPayload(
                 response.ReturnCode,
                 response.IsAuthoritiveAnswer,
                 DateTime.UtcNow,
                 duration,
-                CloneWithoutOpt(response.AnswerRecords),
-                CloneWithoutOpt(response.AuthorityRecords),
-                CloneWithoutOpt(response.AdditionalRecords));
+                answers,
+                authorities,
+                additionals,
+                wireTemplate,
+                wireTemplate is not null ? RespondWireOrFallback : RespondObject);
         }
+
+        private static readonly PayloadResponder RespondObject =
+            static (node, dnsContext, questionName, payload, utcNow) =>
+            {
+                dnsContext.Response = node.MaterializeResponse(dnsContext, questionName, payload, utcNow);
+            };
+
+        private static readonly PayloadResponder RespondWireOrFallback =
+            static (node, dnsContext, questionName, payload, utcNow) =>
+            {
+                var request = dnsContext.Request!;
+                var template = payload.WireTemplate!;
+                var edns = request.EDnsOptions;
+                var totalLength = template.BaseLength + (edns is not null ? 11 : 0);
+                var maxAllowedLength = dnsContext.TransportProtocol == TransportProtocol.Udp ? 512 : 65535;
+                var rawReq = request.RawPacketBytes.Span;
+
+                if (!dnsContext.CanUsePreEncodedResponse
+                    || (uint)totalLength > (uint)maxAllowedLength
+                    || !template.MatchesQuestionWire(rawReq))
+                {
+                    dnsContext.Response = node.MaterializeResponse(dnsContext, questionName, payload, utcNow);
+                    return;
+                }
+
+                var buffer = ArrayPool<byte>.Shared.Rent(totalLength + 2);
+                template.WriteResponse(
+                    buffer,
+                    totalLength,
+                    rawReq,
+                    payload.StoredAtUtc,
+                    payload.EffectiveDuration,
+                    node.StaleServedTtlSeconds,
+                    utcNow,
+                    edns);
+                dnsContext.SetPreEncodedResponse(buffer, totalLength);
+            };
 
         private DnsMessage MaterializeResponse(
             DnsContext callerContext,
@@ -777,6 +840,13 @@ namespace Mendako.Scripts.Default.Dns
             public DateTime EagerRefreshAtUtc { get; } = eagerRefreshAtUtc;
         }
 
+        private delegate void PayloadResponder(
+            DnsCacheNode node,
+            DnsContext dnsContext,
+            DomainName questionName,
+            CachedDnsPayload payload,
+            DateTime utcNow);
+
         private sealed record CachedDnsPayload(
             ReturnCode ReturnCode,
             bool IsAuthoritative,
@@ -784,7 +854,374 @@ namespace Mendako.Scripts.Default.Dns
             TimeSpan EffectiveDuration,
             DnsRecordBase[] AnswerRecords,
             DnsRecordBase[] AuthorityRecords,
-            DnsRecordBase[] AdditionalRecords);
+            DnsRecordBase[] AdditionalRecords,
+            CachedWireTemplate? WireTemplate,
+            PayloadResponder Responder);
+
+        private readonly record struct TtlSlot(int Offset, int OriginalTtl);
+
+        private sealed class CachedWireTemplate
+        {
+            private readonly byte[] _templateBytes;
+            private readonly int _qnameEndOffset;
+            private readonly TtlSlot[] _ttlSlots;
+            private readonly ushort _baseAdditionalCount;
+            private readonly byte _authoritativeMask;
+            private readonly byte _rcodeByte;
+
+            public int BaseLength => _templateBytes.Length;
+
+            private CachedWireTemplate(
+                byte[] templateBytes,
+                int qnameEndOffset,
+                TtlSlot[] ttlSlots,
+                ushort baseAdditionalCount,
+                byte authoritativeMask,
+                byte rcodeByte)
+            {
+                _templateBytes = templateBytes;
+                _qnameEndOffset = qnameEndOffset;
+                _ttlSlots = ttlSlots;
+                _baseAdditionalCount = baseAdditionalCount;
+                _authoritativeMask = authoritativeMask;
+                _rcodeByte = rcodeByte;
+            }
+
+            public bool MatchesQuestionWire(ReadOnlySpan<byte> rawReq)
+            {
+                var qEnd = _qnameEndOffset;
+                if (rawReq.Length < qEnd + 4 || BinaryPrimitives.ReadUInt16BigEndian(rawReq[4..]) != 1)
+                {
+                    return false;
+                }
+
+                // Compare QTYPE + QCLASS (4 bytes right after QNAME) and case-insensitive uncompressed QNAME bytes.
+                if (!rawReq.Slice(qEnd, 4).SequenceEqual(_templateBytes.AsSpan(qEnd, 4)))
+                {
+                    return false;
+                }
+
+                return AreWireQNamesEqualIgnoreCase(
+                    rawReq.Slice(12, qEnd - 12),
+                    _templateBytes.AsSpan(12, qEnd - 12));
+            }
+
+            public void WriteResponse(
+                byte[] pooledBuffer,
+                int totalPayloadLength,
+                ReadOnlySpan<byte> rawReq,
+                DateTime storedAtUtc,
+                TimeSpan effectiveDuration,
+                int staleServedTtlSeconds,
+                DateTime utcNow,
+                OptRecord? edns)
+            {
+                var msgSpan = pooledBuffer.AsSpan(2, totalPayloadLength);
+                var baseLen = _templateBytes.Length;
+                _templateBytes.AsSpan().CopyTo(msgSpan);
+
+                // Patch TXID, response flags, and exact client 0x20 QNAME casing.
+                msgSpan[0] = rawReq[0];
+                msgSpan[1] = rawReq[1];
+                msgSpan[2] = (byte)(0x80 | (rawReq[2] & 0x79) | _authoritativeMask);
+                msgSpan[3] = (byte)((rawReq[3] & 0x10) | _rcodeByte);
+                rawReq.Slice(12, _qnameEndOffset - 12).CopyTo(msgSpan[12..]);
+
+                var elapsedSeconds = Math.Max(0, (int)(utcNow - storedAtUtc).TotalSeconds);
+                var isStale = (int)effectiveDuration.TotalSeconds - elapsedSeconds <= 0;
+                var fallbackStale = Math.Max(1, staleServedTtlSeconds);
+                for (var i = 0; i < _ttlSlots.Length; i++)
+                {
+                    ref readonly var slot = ref _ttlSlots[i];
+                    var ttl = isStale ? fallbackStale : Math.Max(1, slot.OriginalTtl - elapsedSeconds);
+                    BinaryPrimitives.WriteInt32BigEndian(msgSpan[slot.Offset..], ttl);
+                }
+
+                if (edns is not null)
+                {
+                    BinaryPrimitives.WriteUInt16BigEndian(msgSpan[10..], (ushort)(_baseAdditionalCount + 1));
+                    var opt = msgSpan[baseLen..];
+                    opt[0] = 0;
+                    opt[1] = 0;
+                    opt[2] = 41; // RecordType.Opt
+                    BinaryPrimitives.WriteUInt16BigEndian(opt[3..], edns.UdpPayloadSize);
+                    opt[5] = 0;
+                    opt[6] = edns.Version;
+                    BinaryPrimitives.WriteUInt16BigEndian(opt[7..], edns.IsDnsSecOk ? (ushort)0x8000 : (ushort)0);
+                    opt[9] = 0;
+                    opt[10] = 0;
+                }
+            }
+
+            public static CachedWireTemplate? TryCreate(
+                DomainName questionName,
+                RecordType recordType,
+                RecordClass recordClass,
+                ReturnCode returnCode,
+                bool isAuthoritative,
+                DnsRecordBase[] answers,
+                DnsRecordBase[] authorities,
+                DnsRecordBase[] additionals)
+            {
+                if ((uint)returnCode > 15 || questionName.LabelCount == 0)
+                {
+                    return null;
+                }
+
+                var writer = new WirePacketWriter();
+                // 12-byte DNS header
+                writer.EnsureCapacity(12);
+                writer.WriteUInt16(0); // TXID placeholder
+                writer.WriteUInt16(0); // Flags placeholder
+                writer.WriteUInt16(1); // QDCOUNT
+                writer.WriteUInt16((ushort)answers.Length);
+                writer.WriteUInt16((ushort)authorities.Length);
+                writer.WriteUInt16((ushort)additionals.Length);
+
+                if (!writer.TryWriteDomainName(questionName))
+                {
+                    return null;
+                }
+
+                var qnameEndOffset = writer.Position;
+                writer.WriteUInt16((ushort)recordType);
+                writer.WriteUInt16((ushort)recordClass);
+
+                var ttlCount = answers.Length + authorities.Length + additionals.Length;
+                var ttlSlots = ttlCount > 0 ? new List<TtlSlot>(ttlCount) : [];
+
+                if (!TryWriteSection(ref writer, answers, questionName, ttlSlots)
+                    || !TryWriteSection(ref writer, authorities, questionName, ttlSlots)
+                    || !TryWriteSection(ref writer, additionals, questionName, ttlSlots))
+                {
+                    return null;
+                }
+
+                return new CachedWireTemplate(
+                    writer.ToArray(),
+                    qnameEndOffset,
+                    ttlCount > 0 ? [.. ttlSlots] : [],
+                    (ushort)additionals.Length,
+                    isAuthoritative ? (byte)0x04 : (byte)0x00,
+                    (byte)returnCode);
+            }
+
+            private static bool TryWriteSection(
+                ref WirePacketWriter writer,
+                DnsRecordBase[] records,
+                DomainName questionName,
+                List<TtlSlot> ttlSlots)
+            {
+                for (var i = 0; i < records.Length; i++)
+                {
+                    var record = records[i];
+                    if (AreDomainNamesEqualIgnoreCase(record.Name, questionName))
+                    {
+                        writer.WriteUInt16(0xC00C); // Pointer to QNAME at offset 12
+                    }
+                    else if (!writer.TryWriteDomainName(record.Name))
+                    {
+                        return false;
+                    }
+
+                    writer.WriteUInt16((ushort)record.RecordType);
+                    writer.WriteUInt16((ushort)record.RecordClass);
+                    ttlSlots.Add(new TtlSlot(writer.Position, record.TimeToLive));
+                    writer.WriteInt32(record.TimeToLive);
+
+                    var rdLengthOffset = writer.Position;
+                    writer.WriteUInt16(0); // RDLENGTH placeholder
+                    var rdataStart = writer.Position;
+
+                    if (!TryWriteRecordData(ref writer, record))
+                    {
+                        return false;
+                    }
+
+                    var rdataLen = writer.Position - rdataStart;
+                    if (rdataLen > ushort.MaxValue)
+                    {
+                        return false;
+                    }
+
+                    writer.PatchUInt16(rdLengthOffset, (ushort)rdataLen);
+                }
+
+                return true;
+            }
+
+            private static bool TryWriteRecordData(ref WirePacketWriter writer, DnsRecordBase record)
+            {
+                switch (record)
+                {
+                    case ARecord a:
+                        if (a.Address.AddressFamily != AddressFamily.InterNetwork)
+                        {
+                            return false;
+                        }
+                        return writer.TryWriteIpAddress(a.Address, 4);
+
+                    case AaaaRecord aaaa:
+                        if (aaaa.Address.AddressFamily != AddressFamily.InterNetworkV6)
+                        {
+                            return false;
+                        }
+                        return writer.TryWriteIpAddress(aaaa.Address, 16);
+
+                    case CNameRecord cname:
+                        return writer.TryWriteDomainName(cname.CanonicalName);
+
+                    case PtrRecord ptr:
+                        return writer.TryWriteDomainName(ptr.PointerDomainName);
+
+                    case NsRecord ns:
+                        return writer.TryWriteDomainName(ns.NameServer);
+
+                    case MxRecord mx:
+                        writer.WriteUInt16(mx.Preference);
+                        return writer.TryWriteDomainName(mx.ExchangeDomainName);
+
+                    case TxtRecord txt:
+                        foreach (var part in txt.TextParts)
+                        {
+                            if (!writer.TryWriteTextString(part))
+                            {
+                                return false;
+                            }
+                        }
+                        return true;
+
+                    case SoaRecord soa:
+                        if (!writer.TryWriteDomainName(soa.MasterName)
+                            || !writer.TryWriteDomainName(soa.ResponsibleName))
+                        {
+                            return false;
+                        }
+                        writer.WriteUInt32(soa.SerialNumber);
+                        writer.WriteInt32(soa.RefreshInterval);
+                        writer.WriteInt32(soa.RetryInterval);
+                        writer.WriteInt32(soa.ExpireInterval);
+                        writer.WriteInt32(soa.NegativeCachingTTL);
+                        return true;
+
+                    default:
+                        return false;
+                }
+            }
+
+            private static bool AreWireQNamesEqualIgnoreCase(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b) =>
+                Ascii.EqualsIgnoreCase(a, b);
+        }
+
+        private struct WirePacketWriter
+        {
+            private byte[] _buffer;
+            public int Position;
+
+            public WirePacketWriter()
+            {
+                _buffer = new byte[512];
+                Position = 0;
+            }
+
+            public void EnsureCapacity(int additional)
+            {
+                var required = Position + additional;
+                if (required > _buffer.Length)
+                {
+                    Array.Resize(ref _buffer, Math.Max(_buffer.Length * 2, required));
+                }
+            }
+
+            public void WriteUInt16(ushort value)
+            {
+                EnsureCapacity(2);
+                BinaryPrimitives.WriteUInt16BigEndian(_buffer.AsSpan(Position), value);
+                Position += 2;
+            }
+
+            public void WriteUInt32(uint value)
+            {
+                EnsureCapacity(4);
+                BinaryPrimitives.WriteUInt32BigEndian(_buffer.AsSpan(Position), value);
+                Position += 4;
+            }
+
+            public void WriteInt32(int value)
+            {
+                EnsureCapacity(4);
+                BinaryPrimitives.WriteInt32BigEndian(_buffer.AsSpan(Position), value);
+                Position += 4;
+            }
+
+            public readonly void PatchUInt16(int offset, ushort value)
+            {
+                BinaryPrimitives.WriteUInt16BigEndian(_buffer.AsSpan(offset), value);
+            }
+
+            public bool TryWriteIpAddress(System.Net.IPAddress address, int byteLength)
+            {
+                EnsureCapacity(byteLength);
+                if (!address.TryWriteBytes(_buffer.AsSpan(Position, byteLength), out var written) || written != byteLength)
+                {
+                    return false;
+                }
+
+                Position += written;
+                return true;
+            }
+
+            public bool TryWriteDomainName(DomainName name)
+            {
+                var labels = name.Labels;
+                var totalWireLen = 1;
+                for (var i = 0; i < labels.Length; i++)
+                {
+                    var label = labels[i];
+                    var byteCount = Encoding.UTF8.GetByteCount(label);
+                    if (byteCount is <= 0 or > 63)
+                    {
+                        return false;
+                    }
+
+                    totalWireLen += 1 + byteCount;
+                    if (totalWireLen > 255)
+                    {
+                        return false;
+                    }
+
+                    EnsureCapacity(1 + byteCount);
+                    _buffer[Position++] = (byte)byteCount;
+                    Encoding.UTF8.GetBytes(label, _buffer.AsSpan(Position, byteCount));
+                    Position += byteCount;
+                }
+
+                EnsureCapacity(1);
+                _buffer[Position++] = 0;
+                return true;
+            }
+
+            public bool TryWriteTextString(string text)
+            {
+                var byteCount = Encoding.UTF8.GetByteCount(text);
+                if (byteCount > 255)
+                {
+                    return false;
+                }
+
+                EnsureCapacity(1 + byteCount);
+                _buffer[Position++] = (byte)byteCount;
+                if (byteCount > 0)
+                {
+                    Encoding.UTF8.GetBytes(text, _buffer.AsSpan(Position, byteCount));
+                    Position += byteCount;
+                }
+
+                return true;
+            }
+
+            public readonly byte[] ToArray() => _buffer.AsSpan(0, Position).ToArray();
+        }
 
         private sealed class HotEntryMeta(
             string cacheKey,

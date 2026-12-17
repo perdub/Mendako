@@ -66,6 +66,24 @@ namespace Mendako.Services
                 && (ResolveTrie(listNameOrId)?.IsMatch(domainName.Labels) ?? false);
         }
 
+        public bool IsMatch(string? listNameOrId, ARSoft.Tools.Net.Dns.DnsMessage? request)
+        {
+            var trie = ResolveTrie(listNameOrId);
+            if (trie is null || request is null)
+            {
+                return false;
+            }
+
+            var raw = request.RawPacketBytes.Span;
+            if (!raw.IsEmpty && trie.TryMatchWirePacket(raw, out var matched))
+            {
+                return matched;
+            }
+
+            var questions = request.Questions;
+            return questions.Count > 0 && trie.IsMatch(questions[0].Name.Labels);
+        }
+
         private FlatDomainTrie? ResolveTrie(string? listNameOrId)
         {
             if (string.IsNullOrWhiteSpace(listNameOrId))

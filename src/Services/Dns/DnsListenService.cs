@@ -35,6 +35,8 @@ namespace Mendako.Services
         private volatile bool _queryLoggingEnabled = true;
         private volatile bool _consoleQueryLoggingEnabled = false;
         private volatile bool _dohEnabled = true;
+        private volatile bool _allowPreEncoded = false;
+        private Action<DnsContext, QueryReceivedEventArgs, long>? _finalizeAction;
         private long _totalQueries;
         private long _blockedQueries;
 
@@ -66,6 +68,11 @@ namespace Mendako.Services
                 _dohEnabled = config.DohEnabled;
                 _queryLoggingEnabled = config.QueryLogging;
                 _consoleQueryLoggingEnabled = config.ConsoleQueryLogging;
+                var loggingActive = config.QueryLogging && queryLogStore is not null;
+                _allowPreEncoded = !loggingActive;
+                Volatile.Write(
+                    ref _finalizeAction,
+                    loggingActive ? FinalizeWithLogging : FinalizeFast);
 
                 StopCurrentServer();
 
@@ -336,14 +343,15 @@ namespace Mendako.Services
 
         private DnsContext RentContext(QueryReceivedEventArgs eventArgs, string? requestHost, string? requestToken)
         {
+            var allowPreEncoded = _allowPreEncoded;
             if (_contextPool.TryDequeue(out var ctx))
             {
                 Interlocked.Decrement(ref _contextPoolCount);
-                ctx.Reset(eventArgs, requestHost, requestToken);
+                ctx.Reset(eventArgs, requestHost, requestToken, allowPreEncoded);
                 return ctx;
             }
 
-            ctx = new DnsContext(eventArgs)
+            ctx = new DnsContext(eventArgs, allowPreEncoded)
             {
                 RequestHost = requestHost,
                 RequestToken = requestToken,
@@ -353,12 +361,17 @@ namespace Mendako.Services
 
         private void ReturnContext(DnsContext? ctx)
         {
-            if (ctx is null || Volatile.Read(ref _contextPoolCount) >= MaxPooledContexts)
+            if (ctx is null)
             {
                 return;
             }
 
             ctx.Clear();
+            if (Volatile.Read(ref _contextPoolCount) >= MaxPooledContexts)
+            {
+                return;
+            }
+
             Interlocked.Increment(ref _contextPoolCount);
             _contextPool.Enqueue(ctx);
         }
@@ -369,9 +382,9 @@ namespace Mendako.Services
             string? requestToken,
             CancellationToken cancellationToken)
         {
-            var startTimestamp = _queryLoggingEnabled && queryLogStore is not null
-                ? Stopwatch.GetTimestamp()
-                : 0;
+            var startTimestamp = _allowPreEncoded
+                ? 0
+                : Stopwatch.GetTimestamp();
             var dnsContext = RentContext(eventArgs, requestHost, requestToken);
 
             try
@@ -447,6 +460,25 @@ namespace Mendako.Services
 
         private void FinalizeQuery(DnsContext dnsContext, QueryReceivedEventArgs eventArgs, long startTimestamp)
         {
+            var action = Volatile.Read(ref _finalizeAction) ?? (_allowPreEncoded ? FinalizeFast : FinalizeWithLogging);
+            action(dnsContext, eventArgs, startTimestamp);
+        }
+
+        private void FinalizeFast(DnsContext dnsContext, QueryReceivedEventArgs eventArgs, long startTimestamp)
+        {
+            RecordQueryMetrics(dnsContext);
+            dnsContext.CommitResponse(eventArgs);
+        }
+
+        private void FinalizeWithLogging(DnsContext dnsContext, QueryReceivedEventArgs eventArgs, long startTimestamp)
+        {
+            RecordQueryMetrics(dnsContext);
+            dnsContext.CommitResponse(eventArgs);
+            FinalizeQueryLogOnly(dnsContext, eventArgs, startTimestamp);
+        }
+
+        private void RecordQueryMetrics(DnsContext dnsContext)
+        {
             if (metricsState?.IsEnabled ?? true)
             {
                 Interlocked.Increment(ref _totalQueries);
@@ -455,13 +487,6 @@ namespace Mendako.Services
                     Interlocked.Increment(ref _blockedQueries);
                 }
             }
-
-            if (!dnsContext.SkipCasingRestore)
-            {
-                DnsRecordHelper.RestoreQuestionCasing(dnsContext.Request, dnsContext.Response);
-            }
-            eventArgs.Response = dnsContext.Response;
-            FinalizeQueryLogOnly(dnsContext, eventArgs, startTimestamp);
         }
 
         private void FinalizeQueryLogOnly(DnsContext dnsContext, QueryReceivedEventArgs eventArgs, long startTimestamp)

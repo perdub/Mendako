@@ -149,57 +149,160 @@ namespace Mendako.Dns.Filtering
             var nodeIdx = 0;
             for (var l = labels.Length - 1; l >= 0; l--)
             {
-                var label = labels[l];
-                for (var i = label.Length - 1; i >= 0; i--)
+                if (!StepLabelChars(labels[l], ref nodeIdx))
                 {
-                    var ch = AsciiToLower(label[i]);
-                    var node = _nodes[nodeIdx];
-                    var nextIdx = FindChild(_edges, node.EdgeStart, node.EdgeCount, ch);
-                    if (nextIdx < 0)
-                    {
-                        return matched;
-                    }
+                    return matched;
+                }
 
-                    nodeIdx = nextIdx;
-                    var flags = _nodes[nodeIdx].Flags;
-                    if (i == 0)
-                    {
-                        if (l == 0)
-                        {
-                            if ((flags & TrieNodeFlags.AllowTerminal) != 0)
-                            {
-                                return false;
-                            }
+                var flags = _nodes[nodeIdx].Flags;
+                if (l == 0)
+                {
+                    return EvaluateTerminal(flags, matched);
+                }
 
-                            if ((flags & TrieNodeFlags.Terminal) != 0)
-                            {
-                                return true;
-                            }
-
-                            return matched;
-                        }
-
-                        if ((flags & TrieNodeFlags.AllowSubdomains) != 0)
-                        {
-                            matched = false;
-                        }
-                        else if ((flags & TrieNodeFlags.MatchSubdomains) != 0)
-                        {
-                            matched = true;
-                        }
-
-                        var dotNode = _nodes[nodeIdx];
-                        nodeIdx = FindChild(_edges, dotNode.EdgeStart, dotNode.EdgeCount, '.');
-                        if (nodeIdx < 0)
-                        {
-                            return matched;
-                        }
-                    }
+                matched = UpdateSubdomainMatch(flags, matched);
+                nodeIdx = FindChild(_edges, _nodes[nodeIdx].EdgeStart, _nodes[nodeIdx].EdgeCount, '.');
+                if (nodeIdx < 0)
+                {
+                    return matched;
                 }
             }
 
             return matched;
         }
+
+        /// <summary>
+        /// Matches the DNS wire QNAME directly inside a raw DNS query packet starting at byte offset 12,
+        /// avoiding <see cref="ARSoft.Tools.Net.DomainName"/> and string traversal. Returns <see langword="false"/>
+        /// only if the wire QNAME uses compression pointers, non-ASCII bytes, or is malformed.
+        /// </summary>
+        public bool TryMatchWirePacket(ReadOnlySpan<byte> wirePacket, out bool matched)
+        {
+            matched = false;
+            if (wirePacket.Length < 17)
+            {
+                return false;
+            }
+
+            if (_nodes.Length == 0)
+            {
+                return true;
+            }
+
+            Span<ushort> labelStarts = stackalloc ushort[128];
+            var pos = 12;
+            var labelCount = 0;
+            while ((uint)pos < (uint)wirePacket.Length)
+            {
+                int len = wirePacket[pos];
+                if (len == 0)
+                {
+                    if (labelCount == 0)
+                    {
+                        return true;
+                    }
+
+                    return MatchWireLabels(wirePacket, labelStarts[..labelCount], out matched);
+                }
+
+                if ((len & 0xC0) != 0 || pos + 1 + len >= wirePacket.Length || labelCount >= 128)
+                {
+                    return false;
+                }
+
+                labelStarts[labelCount++] = (ushort)pos;
+                pos += 1 + len;
+            }
+
+            return false;
+        }
+
+        private bool MatchWireLabels(ReadOnlySpan<byte> wirePacket, ReadOnlySpan<ushort> labelStarts, out bool matched)
+        {
+            matched = false;
+            var nodeIdx = 0;
+            for (var l = labelStarts.Length - 1; l >= 0; l--)
+            {
+                var start = labelStarts[l];
+                int len = wirePacket[start];
+                var step = StepLabelWireBytes(wirePacket.Slice(start + 1, len), ref nodeIdx);
+                if (step < 0)
+                {
+                    return false;
+                }
+
+                if (step == 0)
+                {
+                    return true;
+                }
+
+                var flags = _nodes[nodeIdx].Flags;
+                if (l == 0)
+                {
+                    matched = EvaluateTerminal(flags, matched);
+                    return true;
+                }
+
+                matched = UpdateSubdomainMatch(flags, matched);
+                nodeIdx = FindChild(_edges, _nodes[nodeIdx].EdgeStart, _nodes[nodeIdx].EdgeCount, '.');
+                if (nodeIdx < 0)
+                {
+                    return true;
+                }
+            }
+
+            return true;
+        }
+
+        private bool StepLabelChars(ReadOnlySpan<char> label, ref int nodeIdx)
+        {
+            for (var i = label.Length - 1; i >= 0; i--)
+            {
+                var ch = AsciiToLower(label[i]);
+                var node = _nodes[nodeIdx];
+                var nextIdx = FindChild(_edges, node.EdgeStart, node.EdgeCount, ch);
+                if (nextIdx < 0)
+                {
+                    return false;
+                }
+
+                nodeIdx = nextIdx;
+            }
+
+            return true;
+        }
+
+        private int StepLabelWireBytes(ReadOnlySpan<byte> labelBytes, ref int nodeIdx)
+        {
+            for (var i = labelBytes.Length - 1; i >= 0; i--)
+            {
+                var b = labelBytes[i];
+                if ((b & 0x80) != 0)
+                {
+                    return -1;
+                }
+
+                var ch = AsciiByteToLower(b);
+                var node = _nodes[nodeIdx];
+                var nextIdx = FindChild(_edges, node.EdgeStart, node.EdgeCount, ch);
+                if (nextIdx < 0)
+                {
+                    return 0;
+                }
+
+                nodeIdx = nextIdx;
+            }
+
+            return 1;
+        }
+
+        private static bool UpdateSubdomainMatch(TrieNodeFlags flags, bool matched) =>
+            ((flags & TrieNodeFlags.AllowSubdomains) == 0)
+            & (((flags & TrieNodeFlags.MatchSubdomains) != 0) | matched);
+
+        private static bool EvaluateTerminal(TrieNodeFlags flags, bool matched) =>
+            ((flags & TrieNodeFlags.AllowTerminal) == 0)
+            & (((flags & TrieNodeFlags.Terminal) != 0) | matched);
 
         public bool IsMatch(ReadOnlySpan<char> domain)
         {
@@ -307,7 +410,12 @@ namespace Mendako.Dns.Filtering
 
         private static char AsciiToLower(char c)
         {
-            return c is >= 'A' and <= 'Z' ? (char)(c | 0x20) : c;
+            return (uint)(c - 'A') <= ('Z' - 'A') ? (char)(c | 0x20) : c;
+        }
+
+        private static char AsciiByteToLower(byte b)
+        {
+            return (uint)(b - 'A') <= ('Z' - 'A') ? (char)(b | 0x20) : (char)b;
         }
 
         private struct BuildNode
