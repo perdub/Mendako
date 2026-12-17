@@ -73,6 +73,41 @@ namespace Mendako.Dns
 
         }
 
+        internal void Reset(QueryReceivedEventArgs query, string? requestHost, string? requestToken)
+        {
+            _cachedDomain = null;
+            _cachedNormalizedDomain = null;
+            _cachedQuestionName = null;
+            Request = query.Query as DnsMessage;
+            Response = null!;
+            TransportProtocol = query.TransportProtocol;
+            RemoteEndpoint = query.RemoteEndpoint;
+            RequestHost = requestHost;
+            RequestToken = requestToken;
+            Client = null;
+            ResolutionSource = null;
+            AppliedRule = null;
+            SkipCasingRestore = false;
+            Verdict = default;
+        }
+
+        internal void Clear()
+        {
+            _cachedDomain = null;
+            _cachedNormalizedDomain = null;
+            _cachedQuestionName = null;
+            Request = null!;
+            Response = null!;
+            RemoteEndpoint = null!;
+            RequestHost = null;
+            RequestToken = null;
+            Client = null;
+            ResolutionSource = null;
+            AppliedRule = null;
+            SkipCasingRestore = false;
+            Verdict = default;
+        }
+
         public DnsMessage CreateResponse(ReturnCode returnCode = ReturnCode.NoError)
         {
             var response = Request?.CreateResponseInstance() ?? new DnsMessage();

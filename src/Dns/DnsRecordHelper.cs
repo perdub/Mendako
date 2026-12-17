@@ -169,29 +169,31 @@ namespace Mendako.Dns
 
         public static void RestoreQuestionCasing(DnsMessage? request, DnsMessage? response)
         {
-            var originalQuestion = request?.Questions.FirstOrDefault();
-            if (originalQuestion is null || response is null)
+            if (request is null || request.Questions.Count == 0 || response is null)
             {
                 return;
             }
 
-            var originalName = originalQuestion.Name;
-            var originalString = originalName.ToString();
-            var normalized = originalString.TrimEnd('.');
-
+            var originalName = request.Questions[0].Name;
             if (response.Questions.Count > 0)
             {
                 var respQuestion = response.Questions[0];
-                var respQuestionString = respQuestion.Name.ToString();
-                if (!string.Equals(respQuestionString, originalString, StringComparison.Ordinal)
-                    && string.Equals(respQuestionString.TrimEnd('.'), normalized, StringComparison.OrdinalIgnoreCase))
+                if (!AreLabelsEqual(respQuestion.Name, originalName, StringComparison.Ordinal)
+                    && AreLabelsEqual(respQuestion.Name, originalName, StringComparison.OrdinalIgnoreCase))
                 {
                     response.Questions[0] = new DnsQuestion(originalName, respQuestion.RecordType, respQuestion.RecordClass);
                 }
             }
 
-            RestoreRecordListCasing(response.AnswerRecords, originalName, originalString, normalized);
-            RestoreRecordListCasing(response.AuthorityRecords, originalName, originalString, normalized);
+            if (response.AnswerRecords.Count > 0)
+            {
+                RestoreRecordListCasing(response.AnswerRecords, originalName);
+            }
+
+            if (response.AuthorityRecords.Count > 0)
+            {
+                RestoreRecordListCasing(response.AuthorityRecords, originalName);
+            }
         }
 
         public static int EstimateMessageBytes(DnsMessage? message)
@@ -327,11 +329,34 @@ namespace Mendako.Dns
             return bytes + 1; // root terminator
         }
 
+        private static bool AreLabelsEqual(DomainName left, DomainName right, StringComparison comparison)
+        {
+            if (ReferenceEquals(left, right))
+            {
+                return true;
+            }
+
+            var a = left.Labels;
+            var b = right.Labels;
+            if (a.Length != b.Length)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < a.Length; i++)
+            {
+                if (!string.Equals(a[i], b[i], comparison))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         private static void RestoreRecordListCasing(
             List<DnsRecordBase> records,
-            DomainName originalName,
-            string originalString,
-            string normalized)
+            DomainName originalName)
         {
             for (var i = 0; i < records.Count; i++)
             {
@@ -341,9 +366,8 @@ namespace Mendako.Dns
                     continue;
                 }
 
-                var recNameStr = rec.Name.ToString();
-                if (!string.Equals(recNameStr, originalString, StringComparison.Ordinal)
-                    && string.Equals(recNameStr.TrimEnd('.'), normalized, StringComparison.OrdinalIgnoreCase))
+                if (!AreLabelsEqual(rec.Name, originalName, StringComparison.Ordinal)
+                    && AreLabelsEqual(rec.Name, originalName, StringComparison.OrdinalIgnoreCase))
                 {
                     records[i] = CloneRecord(rec, rec.TimeToLive, originalName);
                 }

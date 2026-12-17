@@ -128,6 +128,79 @@ namespace Mendako.Dns.Filtering
             return new FlatDomainTrie(nodes, edges, domainCount);
         }
 
+        public bool IsMatch(ReadOnlySpan<string> labels)
+        {
+            if (labels.IsEmpty || _nodes.Length == 0)
+            {
+                return false;
+            }
+
+            // Fall back to span path only for degenerate labels containing dots or empties.
+            for (var i = 0; i < labels.Length; i++)
+            {
+                var lbl = labels[i];
+                if (lbl.Length == 0 || lbl.Contains('.', StringComparison.Ordinal))
+                {
+                    return IsMatch(string.Join('.', labels.ToArray()).AsSpan());
+                }
+            }
+
+            var matched = false;
+            var nodeIdx = 0;
+            for (var l = labels.Length - 1; l >= 0; l--)
+            {
+                var label = labels[l];
+                for (var i = label.Length - 1; i >= 0; i--)
+                {
+                    var ch = AsciiToLower(label[i]);
+                    var node = _nodes[nodeIdx];
+                    var nextIdx = FindChild(_edges, node.EdgeStart, node.EdgeCount, ch);
+                    if (nextIdx < 0)
+                    {
+                        return matched;
+                    }
+
+                    nodeIdx = nextIdx;
+                    var flags = _nodes[nodeIdx].Flags;
+                    if (i == 0)
+                    {
+                        if (l == 0)
+                        {
+                            if ((flags & TrieNodeFlags.AllowTerminal) != 0)
+                            {
+                                return false;
+                            }
+
+                            if ((flags & TrieNodeFlags.Terminal) != 0)
+                            {
+                                return true;
+                            }
+
+                            return matched;
+                        }
+
+                        if ((flags & TrieNodeFlags.AllowSubdomains) != 0)
+                        {
+                            matched = false;
+                        }
+                        else if ((flags & TrieNodeFlags.MatchSubdomains) != 0)
+                        {
+                            matched = true;
+                        }
+
+                        var dotNode = _nodes[nodeIdx];
+                        nodeIdx = FindChild(_edges, dotNode.EdgeStart, dotNode.EdgeCount, '.');
+                        if (nodeIdx < 0)
+                        {
+                            return matched;
+                        }
+                    }
+                }
+            }
+
+            return matched;
+        }
+
         public bool IsMatch(ReadOnlySpan<char> domain)
         {
             var span = domain.Trim('.');

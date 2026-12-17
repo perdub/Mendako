@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Runtime;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -56,9 +57,20 @@ namespace Mendako.Services
 
         public bool IsMatch(string? listNameOrId, ReadOnlySpan<char> domain)
         {
-            if (string.IsNullOrWhiteSpace(listNameOrId) || domain.IsEmpty)
+            return ResolveTrie(listNameOrId)?.IsMatch(domain) ?? false;
+        }
+
+        public bool IsMatch(string? listNameOrId, ARSoft.Tools.Net.DomainName? domainName)
+        {
+            return domainName is not null && domainName.LabelCount > 0
+                && (ResolveTrie(listNameOrId)?.IsMatch(domainName.Labels) ?? false);
+        }
+
+        private FlatDomainTrie? ResolveTrie(string? listNameOrId)
+        {
+            if (string.IsNullOrWhiteSpace(listNameOrId))
             {
-                return false;
+                return null;
             }
 
             var snapshot = Volatile.Read(ref _catalog);
@@ -66,10 +78,10 @@ namespace Mendako.Services
 
             if (Guid.TryParse(key, out var id) && snapshot.ById.TryGetValue(id, out var byId))
             {
-                return byId.Trie.IsMatch(domain);
+                return byId.Trie;
             }
 
-            return snapshot.ByName.TryGetValue(key, out var byName) && byName.Trie.IsMatch(domain);
+            return snapshot.ByName.TryGetValue(key, out var byName) ? byName.Trie : null;
         }
 
         public bool TryGetRuntimeStats(
@@ -357,6 +369,11 @@ namespace Mendako.Services
                         orderedNames));
 
                 _logger.LogDebug("DomainListStore rebuilt {Count} virtual domain list(s).", entities.Count);
+                if (entities.Count > 0)
+                {
+                    GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                    GC.Collect(2, GCCollectionMode.Optimized, blocking: false, compacting: true);
+                }
                 ListsChanged?.Invoke();
             }
             finally

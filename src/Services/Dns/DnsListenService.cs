@@ -22,9 +22,12 @@ namespace Mendako.Services
         RuntimeMetricsState? metricsState = null) : IHostedService
     {
         private const int DefaultDoqPort = 853;
+        private const int MaxPooledContexts = 2048;
 
         private readonly SemaphoreSlim _reloadLock = new(1, 1);
         private readonly ConcurrentDictionary<(TransportProtocol Protocol, string EndpointKey), SniCacheEntry> _connectionSni = new();
+        private readonly ConcurrentQueue<DnsContext> _contextPool = new();
+        private int _contextPoolCount;
         private DnsServer? _dnsServer;
         private volatile bool _plainEnabled = true;
         private volatile bool _dotEnabled = true;
@@ -331,7 +334,36 @@ namespace Mendako.Services
             return ProcessQueryInternalAsync(eventArgs, sni, null, CancellationToken.None);
         }
 
-        private async Task ProcessQueryInternalAsync(
+        private DnsContext RentContext(QueryReceivedEventArgs eventArgs, string? requestHost, string? requestToken)
+        {
+            if (_contextPool.TryDequeue(out var ctx))
+            {
+                Interlocked.Decrement(ref _contextPoolCount);
+                ctx.Reset(eventArgs, requestHost, requestToken);
+                return ctx;
+            }
+
+            ctx = new DnsContext(eventArgs)
+            {
+                RequestHost = requestHost,
+                RequestToken = requestToken,
+            };
+            return ctx;
+        }
+
+        private void ReturnContext(DnsContext? ctx)
+        {
+            if (ctx is null || Volatile.Read(ref _contextPoolCount) >= MaxPooledContexts)
+            {
+                return;
+            }
+
+            ctx.Clear();
+            Interlocked.Increment(ref _contextPoolCount);
+            _contextPool.Enqueue(ctx);
+        }
+
+        private Task ProcessQueryInternalAsync(
             QueryReceivedEventArgs eventArgs,
             string? requestHost,
             string? requestToken,
@@ -340,18 +372,13 @@ namespace Mendako.Services
             var startTimestamp = _queryLoggingEnabled && queryLogStore is not null
                 ? Stopwatch.GetTimestamp()
                 : 0;
-            DnsContext? dnsContext = null;
+            var dnsContext = RentContext(eventArgs, requestHost, requestToken);
 
             try
             {
-                dnsContext = new DnsContext(eventArgs)
-                {
-                    RequestHost = requestHost,
-                    RequestToken = requestToken,
-                };
                 if (_consoleQueryLoggingEnabled)
                 {
-                    var question = dnsContext.Request?.Questions.FirstOrDefault();
+                    var question = dnsContext.Request?.Questions is { Count: > 0 } qs ? qs[0] : null;
                     logger.LogInformation(
                         "DNS query ({Protocol}) from {Remote}: {Question}",
                         eventArgs.TransportProtocol,
@@ -362,38 +389,86 @@ namespace Mendako.Services
                 var enter = graphManager.CurrentGraph.Enter;
                 if (enter is not null)
                 {
-                    await enter.Process(dnsContext, cancellationToken).ConfigureAwait(false);
-                }
-
-                if (metricsState?.IsEnabled ?? true)
-                {
-                    Interlocked.Increment(ref _totalQueries);
-                    if (dnsContext.Verdict.IsBlocked)
+                    var processTask = enter.Process(dnsContext, cancellationToken);
+                    if (!processTask.IsCompletedSuccessfully)
                     {
-                        Interlocked.Increment(ref _blockedQueries);
+                        return CompleteQuerySlowAsync(processTask, dnsContext, eventArgs, startTimestamp, cancellationToken);
                     }
+                    processTask.GetAwaiter().GetResult();
                 }
 
-                if (!dnsContext.SkipCasingRestore)
-                {
-                    DnsRecordHelper.RestoreQuestionCasing(dnsContext.Request, dnsContext.Response);
-                }
-                eventArgs.Response = dnsContext.Response;
+                FinalizeQuery(dnsContext, eventArgs, startTimestamp);
+                ReturnContext(dnsContext);
+                return Task.CompletedTask;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 logger.LogDebug("DNS query from {Remote} cancelled.", eventArgs.RemoteEndpoint);
+                FinalizeQueryLogOnly(dnsContext, eventArgs, startTimestamp);
+                ReturnContext(dnsContext);
+                return Task.CompletedTask;
             }
             catch (Exception ex)
             {
                 logger.LogError(ex, "Error processing DNS query from {Remote}.", eventArgs.RemoteEndpoint);
+                FinalizeQueryLogOnly(dnsContext, eventArgs, startTimestamp);
+                ReturnContext(dnsContext);
+                return Task.CompletedTask;
+            }
+        }
+
+        private async Task CompleteQuerySlowAsync(
+            ValueTask processTask,
+            DnsContext dnsContext,
+            QueryReceivedEventArgs eventArgs,
+            long startTimestamp,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                await processTask.ConfigureAwait(false);
+                FinalizeQuery(dnsContext, eventArgs, startTimestamp);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                logger.LogDebug("DNS query from {Remote} cancelled.", eventArgs.RemoteEndpoint);
+                FinalizeQueryLogOnly(dnsContext, eventArgs, startTimestamp);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Error processing DNS query from {Remote}.", eventArgs.RemoteEndpoint);
+                FinalizeQueryLogOnly(dnsContext, eventArgs, startTimestamp);
             }
             finally
             {
-                if (startTimestamp != 0 && queryLogStore is not null && dnsContext is not null)
+                ReturnContext(dnsContext);
+            }
+        }
+
+        private void FinalizeQuery(DnsContext dnsContext, QueryReceivedEventArgs eventArgs, long startTimestamp)
+        {
+            if (metricsState?.IsEnabled ?? true)
+            {
+                Interlocked.Increment(ref _totalQueries);
+                if (dnsContext.Verdict.IsBlocked)
                 {
-                    RecordQueryLog(queryLogStore, eventArgs, dnsContext, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
+                    Interlocked.Increment(ref _blockedQueries);
                 }
+            }
+
+            if (!dnsContext.SkipCasingRestore)
+            {
+                DnsRecordHelper.RestoreQuestionCasing(dnsContext.Request, dnsContext.Response);
+            }
+            eventArgs.Response = dnsContext.Response;
+            FinalizeQueryLogOnly(dnsContext, eventArgs, startTimestamp);
+        }
+
+        private void FinalizeQueryLogOnly(DnsContext dnsContext, QueryReceivedEventArgs eventArgs, long startTimestamp)
+        {
+            if (startTimestamp != 0 && queryLogStore is not null)
+            {
+                RecordQueryLog(queryLogStore, eventArgs, dnsContext, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
             }
         }
 

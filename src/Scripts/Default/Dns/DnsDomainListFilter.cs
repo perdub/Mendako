@@ -32,7 +32,11 @@ namespace Mendako.Scripts.Default.Dns
 
         public override ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
         {
-            var matched = IsMatch(dnsContext.Domain);
+            var questions = dnsContext.Request?.Questions;
+            var qName = questions is { Count: > 0 } ? questions[0].Name : null;
+            var matched = store is not null && (qName is not null
+                ? store.IsMatch(ListName, qName)
+                : store.IsMatch(ListName, dnsContext.Domain));
             if (matched)
             {
                 dnsContext.AppliedRule = ListName;
