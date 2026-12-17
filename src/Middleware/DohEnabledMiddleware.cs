@@ -4,15 +4,15 @@ namespace Mendako.Middleware
 {
     public sealed class DohEnabledMiddleware(RequestDelegate next)
     {
-        public async Task InvokeAsync(HttpContext context, DnsListenService dnsListenService)
+        public Task InvokeAsync(HttpContext context, DnsListenService dnsListenService)
         {
-            if (IsDohPath(context.Request.Path) && !dnsListenService.IsDohEnabled)
+            if (!dnsListenService.IsDohEnabled && IsDohPath(context.Request.Path))
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
-                return;
+                return Task.CompletedTask;
             }
 
-            await next(context).ConfigureAwait(false);
+            return next(context);
         }
 
         internal static bool IsDohPath(PathString path)

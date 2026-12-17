@@ -24,38 +24,52 @@ namespace Mendako.Endpoints
                 appBuilder.Use(HandleDnsJsonMiddlewareAsync);
             }
 
-            app.MapDnsOverHttps("/dns-query", async (query, context, cancellationToken) =>
-            {
-                var provider = context.RequestServices;
-                var resolver = provider.GetRequiredService<DnsListenService>();
-                var remoteIp = ResolveClientIp(context);
-                var requestHost = ResolveRequestHost(context);
+            var resolver = app.ServiceProvider.GetRequiredService<DnsListenService>();
 
-                return await resolver.ProcessMessage(
+            app.MapDnsOverHttps("/dns-query", (query, context, cancellationToken) =>
+                resolver.ProcessDohQueryAsync(
                     query,
-                    new IPEndPoint(remoteIp, context.Connection.RemotePort),
-                    requestHost,
+                    ResolveClientEndPointOverride(context, query.RemoteEndpoint),
+                    ResolveRequestHost(context),
                     requestToken: null,
-                    cancellationToken).ConfigureAwait(false);
-            });
+                    cancellationToken));
 
-            app.MapDnsOverHttps("/{clientToken}/dns-query", async (query, context, cancellationToken) =>
-            {
-                var provider = context.RequestServices;
-                var resolver = provider.GetRequiredService<DnsListenService>();
-                var remoteIp = ResolveClientIp(context);
-                var requestHost = ResolveRequestHost(context);
-                var clientToken = context.GetRouteValue("clientToken")?.ToString();
-
-                return await resolver.ProcessMessage(
+            app.MapDnsOverHttps("/{clientToken}/dns-query", (query, context, cancellationToken) =>
+                resolver.ProcessDohQueryAsync(
                     query,
-                    new IPEndPoint(remoteIp, context.Connection.RemotePort),
-                    requestHost,
-                    clientToken,
-                    cancellationToken).ConfigureAwait(false);
-            });
+                    ResolveClientEndPointOverride(context, query.RemoteEndpoint),
+                    ResolveRequestHost(context),
+                    context.GetRouteValue("clientToken")?.ToString(),
+                    cancellationToken));
 
             return app;
+        }
+
+        private static IPEndPoint? ResolveClientEndPointOverride(HttpContext context, IPEndPoint current)
+        {
+            if (!IPAddress.IsLoopback(current.Address))
+            {
+                return current.Address.IsIPv4MappedToIPv6
+                    ? new IPEndPoint(current.Address.MapToIPv4(), current.Port)
+                    : null;
+            }
+
+            if (context.Request.Headers.TryGetValue("X-Real-IP", out var realIpHeader)
+                && IPAddress.TryParse(realIpHeader.ToString().Trim(), out var parsedReal))
+            {
+                return new IPEndPoint(parsedReal.IsIPv4MappedToIPv6 ? parsedReal.MapToIPv4() : parsedReal, current.Port);
+            }
+
+            if (context.Request.Headers.TryGetValue("X-Forwarded-For", out var xffHeader))
+            {
+                var first = xffHeader.ToString().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
+                if (!string.IsNullOrEmpty(first) && IPAddress.TryParse(first, out var parsedXff))
+                {
+                    return new IPEndPoint(parsedXff.IsIPv4MappedToIPv6 ? parsedXff.MapToIPv4() : parsedXff, current.Port);
+                }
+            }
+
+            return null;
         }
 
         private static string? ResolveRequestHost(HttpContext context)
@@ -98,13 +112,18 @@ namespace Mendako.Endpoints
             return direct ?? IPAddress.Loopback;
         }
 
-        private static async Task HandleDnsJsonMiddlewareAsync(HttpContext context, RequestDelegate next)
+        private static Task HandleDnsJsonMiddlewareAsync(HttpContext context, RequestDelegate next)
         {
             if (!TryExtractClientTokenForDohJson(context, out var clientToken))
             {
-                await next(context).ConfigureAwait(false);
-                return;
+                return next(context);
             }
+
+            return HandleDnsJsonCoreAsync(context, clientToken);
+        }
+
+        private static async Task HandleDnsJsonCoreAsync(HttpContext context, string? clientToken)
+        {
 
             var nameRaw = context.Request.Query["name"].ToString().Trim();
             if (string.IsNullOrWhiteSpace(nameRaw))

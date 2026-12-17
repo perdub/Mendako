@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Quic;
 using System.Net.Security;
+using System.Runtime.InteropServices;
 using ARSoft.Tools.Net.Dns;
 using Mendako.Dns;
 using Mendako.Repositories;
@@ -23,10 +24,25 @@ namespace Mendako.Services
     {
         private const int DefaultDoqPort = 853;
         private const int MaxPooledContexts = 2048;
+        private const int CounterSlotCount = 64;
+
+        [ThreadStatic]
+        private static DnsContext? t_cachedContext;
+
+        [StructLayout(LayoutKind.Explicit, Size = 64)]
+        private struct QueryCounterSlot
+        {
+            [FieldOffset(0)]
+            public long Total;
+
+            [FieldOffset(8)]
+            public long Blocked;
+        }
 
         private readonly SemaphoreSlim _reloadLock = new(1, 1);
-        private readonly ConcurrentDictionary<(TransportProtocol Protocol, string EndpointKey), SniCacheEntry> _connectionSni = new();
+        private readonly ConcurrentDictionary<(TransportProtocol Protocol, IPAddress Address, int Port), SniCacheEntry> _connectionSni = new();
         private readonly ConcurrentQueue<DnsContext> _contextPool = new();
+        private readonly QueryCounterSlot[] _counterSlots = new QueryCounterSlot[CounterSlotCount];
         private int _contextPoolCount;
         private DnsServer? _dnsServer;
         private volatile bool _plainEnabled = true;
@@ -37,8 +53,6 @@ namespace Mendako.Services
         private volatile bool _dohEnabled = true;
         private volatile bool _allowPreEncoded = false;
         private Action<DnsContext, QueryReceivedEventArgs, long>? _finalizeAction;
-        private long _totalQueries;
-        private long _blockedQueries;
 
         public bool IsPlainEnabled => _plainEnabled;
         public bool IsDotEnabled => _dotEnabled;
@@ -47,8 +61,18 @@ namespace Mendako.Services
         public bool IsQueryLoggingEnabled => _queryLoggingEnabled;
         public bool IsConsoleQueryLoggingEnabled => _consoleQueryLoggingEnabled;
 
-        public (long TotalQueries, long BlockedQueries) GetQueryCounters() =>
-            (Volatile.Read(ref _totalQueries), Volatile.Read(ref _blockedQueries));
+        public (long TotalQueries, long BlockedQueries) GetQueryCounters()
+        {
+            long total = 0;
+            long blocked = 0;
+            var slots = _counterSlots;
+            for (var i = 0; i < slots.Length; i++)
+            {
+                total += Volatile.Read(ref slots[i].Total);
+                blocked += Volatile.Read(ref slots[i].Blocked);
+            }
+            return (total, blocked);
+        }
 
         public Task StartAsync(CancellationToken cancellationToken)
         {
@@ -201,13 +225,13 @@ namespace Mendako.Services
                 }
             }
 
-            var key = (protocol, FormatEndpointKey(remoteEndPoint));
+            var key = BuildEndpointKey(protocol, remoteEndPoint);
             _connectionSni[key] = new SniCacheEntry(hostName.Trim(), Environment.TickCount64);
         }
 
         private void RemoveConnectionSni(TransportProtocol protocol, IPEndPoint remoteEndPoint)
         {
-            _connectionSni.TryRemove((protocol, FormatEndpointKey(remoteEndPoint)), out _);
+            _connectionSni.TryRemove(BuildEndpointKey(protocol, remoteEndPoint), out _);
         }
 
         private string? LookupConnectionSni(TransportProtocol protocol, IPEndPoint? remoteEndPoint)
@@ -217,16 +241,19 @@ namespace Mendako.Services
                 return null;
             }
 
-            var key = (protocol, FormatEndpointKey(remoteEndPoint));
-            return _connectionSni.TryGetValue(key, out var entry) ? entry.Sni : null;
+            return _connectionSni.TryGetValue(BuildEndpointKey(protocol, remoteEndPoint), out var entry)
+                ? entry.Sni
+                : null;
         }
 
-        private static string FormatEndpointKey(IPEndPoint endPoint)
+        private static (TransportProtocol Protocol, IPAddress Address, int Port) BuildEndpointKey(
+            TransportProtocol protocol,
+            IPEndPoint endPoint)
         {
             var ip = endPoint.Address.IsIPv4MappedToIPv6
                 ? endPoint.Address.MapToIPv4()
                 : endPoint.Address;
-            return $"{ip}:{endPoint.Port}";
+            return (protocol, ip, endPoint.Port);
         }
 
         private async Task<DnsListenerConfig> ReadConfigAsync(CancellationToken cancellationToken)
@@ -341,17 +368,29 @@ namespace Mendako.Services
             return ProcessQueryInternalAsync(eventArgs, sni, null, CancellationToken.None);
         }
 
-        private DnsContext RentContext(QueryReceivedEventArgs eventArgs, string? requestHost, string? requestToken)
+        private DnsContext RentContext(
+            QueryReceivedEventArgs eventArgs,
+            string? requestHost,
+            string? requestToken,
+            bool allowPreEncoded,
+            IPEndPoint? remoteEndpointOverride = null)
         {
-            var allowPreEncoded = _allowPreEncoded;
-            if (_contextPool.TryDequeue(out var ctx))
+            var ctx = t_cachedContext;
+            if (ctx is not null)
             {
-                Interlocked.Decrement(ref _contextPoolCount);
-                ctx.Reset(eventArgs, requestHost, requestToken, allowPreEncoded);
+                t_cachedContext = null;
+                ctx.Reset(eventArgs, requestHost, requestToken, allowPreEncoded, remoteEndpointOverride);
                 return ctx;
             }
 
-            ctx = new DnsContext(eventArgs, allowPreEncoded)
+            if (_contextPool.TryDequeue(out ctx))
+            {
+                Interlocked.Decrement(ref _contextPoolCount);
+                ctx.Reset(eventArgs, requestHost, requestToken, allowPreEncoded, remoteEndpointOverride);
+                return ctx;
+            }
+
+            ctx = new DnsContext(eventArgs, allowPreEncoded, remoteEndpointOverride)
             {
                 RequestHost = requestHost,
                 RequestToken = requestToken,
@@ -367,6 +406,12 @@ namespace Mendako.Services
             }
 
             ctx.Clear();
+            if (t_cachedContext is null)
+            {
+                t_cachedContext = ctx;
+                return;
+            }
+
             if (Volatile.Read(ref _contextPoolCount) >= MaxPooledContexts)
             {
                 return;
@@ -380,12 +425,14 @@ namespace Mendako.Services
             QueryReceivedEventArgs eventArgs,
             string? requestHost,
             string? requestToken,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            IPEndPoint? remoteEndpointOverride = null)
         {
-            var startTimestamp = _allowPreEncoded
+            var allowPreEncoded = _allowPreEncoded;
+            var startTimestamp = allowPreEncoded
                 ? 0
                 : Stopwatch.GetTimestamp();
-            var dnsContext = RentContext(eventArgs, requestHost, requestToken);
+            var dnsContext = RentContext(eventArgs, requestHost, requestToken, allowPreEncoded, remoteEndpointOverride);
 
             try
             {
@@ -481,10 +528,11 @@ namespace Mendako.Services
         {
             if (metricsState?.IsEnabled ?? true)
             {
-                Interlocked.Increment(ref _totalQueries);
+                ref var slot = ref _counterSlots[Thread.GetCurrentProcessorId() & (CounterSlotCount - 1)];
+                Interlocked.Increment(ref slot.Total);
                 if (dnsContext.Verdict.IsBlocked)
                 {
-                    Interlocked.Increment(ref _blockedQueries);
+                    Interlocked.Increment(ref slot.Blocked);
                 }
             }
         }
@@ -577,6 +625,35 @@ namespace Mendako.Services
             }
 
             return query.Response;
+        }
+
+        internal Task ProcessDohQueryAsync(
+            QueryReceivedEventArgs query,
+            IPEndPoint? remoteClientOverride,
+            string? requestHost,
+            string? requestToken,
+            CancellationToken cancellationToken = default)
+        {
+            var task = ProcessQueryInternalAsync(query, requestHost, requestToken, cancellationToken, remoteClientOverride);
+            if (!task.IsCompletedSuccessfully)
+            {
+                return CompleteDohQuerySlowAsync(task, query);
+            }
+
+            if (query.Response is not null)
+            {
+                query.Response.TransactionID = 0;
+            }
+            return Task.CompletedTask;
+        }
+
+        private static async Task CompleteDohQuerySlowAsync(Task task, QueryReceivedEventArgs query)
+        {
+            await task.ConfigureAwait(false);
+            if (query.Response is not null)
+            {
+                query.Response.TransactionID = 0;
+            }
         }
 
         public Task StopAsync(CancellationToken cancellationToken)

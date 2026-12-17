@@ -25,6 +25,11 @@ namespace Mendako.Dns
                 var length = ctx._preEncodedLength;
                 ctx._preEncodedBuffer = null;
                 ctx._preEncodedLength = 0;
+                if (ctx.TransportProtocol == TransportProtocol.Https)
+                {
+                    buffer[DnsRawPackage.LENGTH_HEADER_LENGTH] = 0;
+                    buffer[DnsRawPackage.LENGTH_HEADER_LENGTH + 1] = 0;
+                }
                 args.SetPreEncodedResponse(buffer, length, isPooledBuffer: true);
             };
 
@@ -101,13 +106,12 @@ namespace Mendako.Dns
         {
         }
 
-        internal DnsContext(QueryReceivedEventArgs query, bool allowPreEncoded)
+        internal DnsContext(QueryReceivedEventArgs query, bool allowPreEncoded, IPEndPoint? remoteEndpointOverride = null)
         {
             TransportProtocol = query.TransportProtocol;
-            RemoteEndpoint = query.RemoteEndpoint;
+            RemoteEndpoint = remoteEndpointOverride ?? query.RemoteEndpoint;
             Request = query.Query as DnsMessage;
             CanUsePreEncodedResponse = allowPreEncoded
-                && query.TransportProtocol != TransportProtocol.Https
                 && Request is { RawPacketBytes.IsEmpty: false };
         }
 
@@ -138,7 +142,12 @@ namespace Mendako.Dns
             _commitResponse = CommitStandardResponse;
         }
 
-        internal void Reset(QueryReceivedEventArgs query, string? requestHost, string? requestToken, bool allowPreEncoded)
+        internal void Reset(
+            QueryReceivedEventArgs query,
+            string? requestHost,
+            string? requestToken,
+            bool allowPreEncoded,
+            IPEndPoint? remoteEndpointOverride = null)
         {
             ReleasePreEncodedBuffer();
             _cachedDomain = null;
@@ -147,7 +156,7 @@ namespace Mendako.Dns
             Request = query.Query as DnsMessage;
             Response = null!;
             TransportProtocol = query.TransportProtocol;
-            RemoteEndpoint = query.RemoteEndpoint;
+            RemoteEndpoint = remoteEndpointOverride ?? query.RemoteEndpoint;
             RequestHost = requestHost;
             RequestToken = requestToken;
             Client = null;
@@ -155,7 +164,6 @@ namespace Mendako.Dns
             AppliedRule = null;
             SkipCasingRestore = false;
             CanUsePreEncodedResponse = allowPreEncoded
-                && query.TransportProtocol != TransportProtocol.Https
                 && Request is { RawPacketBytes.IsEmpty: false };
             Verdict = default;
         }
