@@ -193,6 +193,8 @@ TEXTS: dict[str, dict[str, Any]] = {
         "md_meta2": "- **Привязка ядер**: сервер `{scpu}`, генератор нагрузки `{lcpu}` | **Дата (UTC)**: `{ts}`",
         "s1": "1. Пропускная способность и эффективность кэширования (UDP)",
         "h1": ["Сервер", "Cold RPS ± σ", "Cold Valid", "Hot RPS ± σ", "Hot Valid", "Кэш-хиты", "Ускорение"],
+        "s_rel": "Относительная разница ({base} к конкурентам: × и %)",
+        "h_rel": ["Конкурент", "Cold", "Hot", "UDP", "TCP", "DoT", "DoH", "DoQ", "CPU эфф."],
         "s2": "2. Процентили задержек (Hot Zipf UDP, мс)",
         "h2": ["Сервер", "p50", "p75", "p95", "p99", "p99.9", "Среднее ± σ", "Ошибки"],
         "s3": "3. Сравнение протоколов (Hot Zipf RPS / задержка p99 мс)",
@@ -345,6 +347,8 @@ TEXTS: dict[str, dict[str, Any]] = {
         "md_meta2": "- **CPU Pinning**: server `{scpu}`, load generator `{lcpu}` | **Timestamp (UTC)**: `{ts}`",
         "s1": "1. Throughput & Caching Efficiency (UDP)",
         "h1": ["Server", "Cold RPS ± σ", "Cold Valid", "Hot RPS ± σ", "Hot Valid", "Cache Hit", "Speedup"],
+        "s_rel": "Relative Difference ({base} vs Competitors: × and %)",
+        "h_rel": ["Competitor", "Cold", "Hot", "UDP", "TCP", "DoT", "DoH", "DoQ", "CPU Eff."],
         "s2": "2. Latency Percentiles (Hot Zipf UDP, ms)",
         "h2": ["Server", "p50", "p75", "p95", "p99", "p99.9", "Mean ± σ", "Error %"],
         "s3": "3. Transport Comparison (Hot Zipf RPS / p99 ms)",
@@ -1555,6 +1559,54 @@ def _gc_diag_rows(
     return tool_rows, counter_rows, type_rows, cpu_rows
 
 
+def _relative_comparison_rows(servers: dict[str, Any]) -> tuple[str, list[list[str]]]:
+    """Compare baseline server (Mendako if present) against each competitor across protocols."""
+    if len(servers) < 2:
+        return "", []
+    base_key = "mendako" if "mendako" in servers else next(iter(servers))
+    base = servers[base_key]
+    base_name = str(base.get("display_name") or base_key)
+
+    def fmt_ratio(b_val: float, c_val: float) -> str:
+        if b_val <= 0 or c_val <= 0:
+            return "—"
+        ratio = b_val / c_val
+        pct = (ratio - 1.0) * 100.0
+        return f"×{ratio:.2f}\n({pct:+.1f}%)"
+
+    def rps_per_cpu(srv: dict[str, Any]) -> float:
+        h = srv.get("hot") or {}
+        qps = float(h.get("qps", 0) or 0)
+        cpu = float(h.get("avg_cpu_pct", 0) or 0)
+        return (qps / cpu) if (qps > 0 and cpu > 0) else 0.0
+
+    b_cold = float((base.get("cold") or {}).get("qps", 0) or 0)
+    b_hot = float((base.get("hot") or {}).get("qps", 0) or 0)
+    b_tr = base.get("transports") or {}
+    b_eff = rps_per_cpu(base)
+
+    rows: list[list[str]] = []
+    for key, comp in servers.items():
+        if key == base_key:
+            continue
+        c_cold = float((comp.get("cold") or {}).get("qps", 0) or 0)
+        c_hot = float((comp.get("hot") or {}).get("qps", 0) or 0)
+        c_tr = comp.get("transports") or {}
+        c_eff = rps_per_cpu(comp)
+        row = [
+            str(comp.get("display_name") or key),
+            fmt_ratio(b_cold, c_cold),
+            fmt_ratio(b_hot, c_hot),
+        ]
+        for proto in TRANSPORT_ORDER:
+            bq = float((b_tr.get(proto) or {}).get("qps", 0) or 0)
+            cq = float((c_tr.get(proto) or {}).get("qps", 0) or 0)
+            row.append(fmt_ratio(bq, cq))
+        row.append(fmt_ratio(b_eff, c_eff))
+        rows.append(row)
+    return base_name, rows
+
+
 def write_markdown_report(
     summary: dict[str, Any],
     out_path: Path,
@@ -1651,6 +1703,19 @@ def write_markdown_report(
             for p in TRANSPORT_ORDER
         ]
         lines.append(f"| {srv['display_name']} | " + " | ".join(cells) + " |")
+
+    base_name, rel_rows = _relative_comparison_rows(servers)
+    if rel_rows:
+        lines.extend([
+            "",
+            f"### {tr['s_rel'].format(base=base_name)}",
+            "",
+            "| " + " | ".join(tr["h_rel"]) + " |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ])
+        for row in rel_rows:
+            md_cells = [c.replace("\n", " ") for c in row]
+            lines.append("| " + " | ".join(md_cells) + " |")
 
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -1879,6 +1944,22 @@ def write_pdf_report(
         ]
         t3_rows.append(row)
     draw_table([tr["h1"][0], "UDP", "TCP", "DoT", "DoH", "DoQ"], t3_rows, [36, 30, 30, 30, 30, 30], ["L", "R", "R", "R", "R", "R"])
+
+    base_name, rel_rows = _relative_comparison_rows(servers)
+    if rel_rows:
+        pdf.set_font("DejaVu", "B", 9.5)
+        pdf.set_text_color(30, 41, 59)
+        if pdf.get_y() > 268:
+            pdf.add_page()
+        pdf.cell(0, 6.5, tr["s_rel"].format(base=base_name), new_x="LMARGIN", new_y="NEXT")
+        pdf.ln(1)
+        draw_wrapped_table(
+            tr["h_rel"],
+            rel_rows,
+            [30, 20, 20, 19, 19, 19, 19, 19, 21],
+            ["L", "R", "R", "R", "R", "R", "R", "R", "R"],
+            font_size=6.8,
+        )
 
     section_title(tr["s4"])
     t4_rows = []
