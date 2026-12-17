@@ -166,8 +166,11 @@ namespace Mendako.Scripts.Default.Dns
                     entryOptions,
                     cancellationToken).ConfigureAwait(false);
 
-                TrackHit(in l1Key, cached);
-                StoreL1IfFresh(in l1Key, cached);
+                if (!wasCacheMiss)
+                {
+                    TrackHit(in l1Key, cached);
+                    StoreL1IfFresh(in l1Key, cached);
+                }
 
                 if (wasCacheMiss && directMissResponse is not null)
                 {
@@ -689,20 +692,41 @@ namespace Mendako.Scripts.Default.Dns
 
         private static string NormalizeDomainName(DomainName name)
         {
-            return name.Labels.Length == 0
-                ? string.Empty
-                : string.Join('.', name.Labels).ToLowerInvariant();
+            var labels = name.Labels;
+            if (labels.Length == 0)
+            {
+                return string.Empty;
+            }
+
+            var totalLen = labels.Length - 1;
+            for (var i = 0; i < labels.Length; i++)
+            {
+                totalLen += labels[i].Length;
+            }
+
+            return string.Create(totalLen, labels, static (dst, lbls) =>
+            {
+                var pos = 0;
+                for (var i = 0; i < lbls.Length; i++)
+                {
+                    if (i > 0)
+                    {
+                        dst[pos++] = '.';
+                    }
+
+                    var src = lbls[i].AsSpan();
+                    for (var j = 0; j < src.Length; j++)
+                    {
+                        var c = src[j];
+                        dst[pos++] = c is >= 'A' and <= 'Z' ? (char)(c | 0x20) : char.ToLowerInvariant(c);
+                    }
+                }
+            });
         }
 
         private static string BuildCacheKey(DomainName name, RecordType type, RecordClass recordClass, bool dnsSecOk)
         {
-            var labels = name.Labels;
-            if (labels.Length == 0)
-            {
-                return $"|{(int)type}|{(int)recordClass}|{(dnsSecOk ? 1 : 0)}";
-            }
-
-            return $"{string.Join('.', labels).ToLowerInvariant()}|{(int)type}|{(int)recordClass}|{(dnsSecOk ? 1 : 0)}";
+            return $"{NormalizeDomainName(name)}|{(int)type}|{(int)recordClass}|{(dnsSecOk ? 1 : 0)}";
         }
 
         private readonly struct DnsCacheStructKey : IEquatable<DnsCacheStructKey>

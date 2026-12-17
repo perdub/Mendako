@@ -144,7 +144,7 @@ namespace Mendako.Dns
 
         private sealed class FastUdpUpstreamPool : IDisposable
         {
-            private const int ChannelCount = 8;
+            private static readonly int ChannelCount = Math.Clamp(Environment.ProcessorCount * 2, 8, 16);
             private readonly FastUdpChannel[] _channels;
             private int _nextIndex;
 
@@ -159,7 +159,7 @@ namespace Mendako.Dns
 
             public Task<DnsMessage?> TrySendAsync(DnsMessage request, CancellationToken cancellationToken)
             {
-                var idx = (uint)Interlocked.Increment(ref _nextIndex) % ChannelCount;
+                var idx = (uint)Interlocked.Increment(ref _nextIndex) % (uint)_channels.Length;
                 return _channels[idx].TrySendAsync(request, cancellationToken);
             }
 
@@ -174,14 +174,38 @@ namespace Mendako.Dns
 
         private sealed class FastUdpChannel : IDisposable
         {
-            private readonly record struct PendingQuery(TaskCompletionSource<byte[]> Tcs, long DeadlineTickMs);
+            private readonly record struct RentedResponse(byte[] Buffer, int Length);
+
+            private sealed class PendingSlot(FastUdpChannel owner, ushort txid, long deadlineTickMs)
+            {
+                public FastUdpChannel Owner { get; } = owner;
+                public ushort TxId { get; } = txid;
+                public long DeadlineTickMs { get; } = deadlineTickMs;
+                public TaskCompletionSource<RentedResponse> Tcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                public bool TryComplete(byte[] buffer, int length)
+                    => Tcs.TrySetResult(new RentedResponse(buffer, length));
+
+                public void DrainBufferIfCompleted()
+                {
+                    if (Tcs.Task.IsCompletedSuccessfully)
+                    {
+                        var r = Tcs.Task.Result;
+                        if (r.Buffer.Length > 0)
+                        {
+                            ArrayPool<byte>.Shared.Return(r.Buffer);
+                        }
+                    }
+                }
+            }
 
             private readonly Socket _socket;
             private readonly int _timeoutMs;
-            private readonly ConcurrentDictionary<ushort, PendingQuery> _inflight = new();
+            private readonly PendingSlot?[] _slots = new PendingSlot?[65536];
             private readonly CancellationTokenSource _disposeCts = new();
             private readonly Task _receiveLoopTask;
             private readonly Task _timeoutSweepTask;
+            private int _pendingCount;
             private int _nextTxId;
 
             public FastUdpChannel(IPEndPoint remoteEndPoint, int timeoutMs)
@@ -197,19 +221,19 @@ namespace Mendako.Dns
 
             public async Task<DnsMessage?> TrySendAsync(DnsMessage request, CancellationToken cancellationToken)
             {
-                if (_disposeCts.IsCancellationRequested)
+                if (_disposeCts.IsCancellationRequested || !TryAllocateSlot(out var slot))
                 {
                     return null;
                 }
 
-                var txid = AllocateTxId(out var tcs);
+                var txid = slot.TxId;
                 var rented = ArrayPool<byte>.Shared.Rent(512);
                 int length;
                 try
                 {
                     if (!TryEncodeQuery(request, txid, rented, out length))
                     {
-                        _inflight.TryRemove(txid, out _);
+                        ReleaseSlot(slot);
                         return null;
                     }
 
@@ -222,14 +246,14 @@ namespace Mendako.Dns
                         }
                         else
                         {
-                            _inflight.TryRemove(txid, out _);
+                            ReleaseSlot(slot);
                             return null;
                         }
                     }
                 }
                 catch
                 {
-                    _inflight.TryRemove(txid, out _);
+                    ReleaseSlot(slot);
                     return null;
                 }
                 finally
@@ -242,57 +266,87 @@ namespace Mendako.Dns
                 {
                     ctReg = cancellationToken.Register(static state =>
                     {
-                        var (channel, id) = ((FastUdpChannel, ushort))state!;
-                        if (channel._inflight.TryRemove(id, out var entry))
-                        {
-                            entry.Tcs.TrySetCanceled();
-                        }
-                    }, (this, txid));
+                        var s = (PendingSlot)state!;
+                        s.Owner.RemoveSlotIfActive(s);
+                        s.Tcs.TrySetCanceled();
+                    }, slot);
                 }
 
+                RentedResponse response = default;
                 try
                 {
-                    var responseBytes = await tcs.Task.ConfigureAwait(false);
+                    response = await slot.Tcs.Task.ConfigureAwait(false);
 
                     // Fall back to TCP transport if upstream truncated the UDP response (TC=1).
-                    if (responseBytes.Length >= 4 && (responseBytes[2] & 0x02) != 0)
+                    if (response.Length >= 4 && (response.Buffer[2] & 0x02) != 0)
                     {
                         return null;
                     }
 
-                    var parsed = DnsMessage.Parse(new ArraySegment<byte>(responseBytes));
+                    var parsed = DnsMessage.Parse(new ArraySegment<byte>(response.Buffer, 0, response.Length));
                     parsed.TransactionID = request.TransactionID;
                     return parsed;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    _inflight.TryRemove(txid, out _);
+                    RemoveSlotIfActive(slot);
                     throw;
                 }
                 catch
                 {
-                    _inflight.TryRemove(txid, out _);
+                    RemoveSlotIfActive(slot);
                     return null;
                 }
                 finally
                 {
                     ctReg.Dispose();
+                    if (response.Buffer is not null && response.Buffer.Length > 0)
+                    {
+                        ArrayPool<byte>.Shared.Return(response.Buffer);
+                    }
+                    else
+                    {
+                        slot.DrainBufferIfCompleted();
+                    }
                 }
             }
 
-            private ushort AllocateTxId(out TaskCompletionSource<byte[]> tcs)
+            private bool TryAllocateSlot(out PendingSlot slot)
             {
-                tcs = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var deadline = Environment.TickCount64 + _timeoutMs;
-                var pending = new PendingQuery(tcs, deadline);
-                while (true)
+                for (var attempt = 0; attempt < 65536; attempt++)
                 {
                     var candidate = unchecked((ushort)Interlocked.Increment(ref _nextTxId));
-                    if (_inflight.TryAdd(candidate, pending))
+                    if (Volatile.Read(ref _slots[candidate]) is not null)
                     {
-                        return candidate;
+                        continue;
+                    }
+
+                    var fresh = new PendingSlot(this, candidate, deadline);
+                    if (Interlocked.CompareExchange(ref _slots[candidate], fresh, null) is null)
+                    {
+                        Interlocked.Increment(ref _pendingCount);
+                        slot = fresh;
+                        return true;
                     }
                 }
+
+                slot = null!;
+                return false;
+            }
+
+            private void RemoveSlotIfActive(PendingSlot slot)
+            {
+                if (Interlocked.CompareExchange(ref _slots[slot.TxId], null, slot) == slot)
+                {
+                    Interlocked.Decrement(ref _pendingCount);
+                }
+            }
+
+            private void ReleaseSlot(PendingSlot slot)
+            {
+                RemoveSlotIfActive(slot);
+                slot.DrainBufferIfCompleted();
             }
 
             private async Task TimeoutSweepLoopAsync()
@@ -302,17 +356,21 @@ namespace Mendako.Dns
                 {
                     while (await timer.WaitForNextTickAsync(_disposeCts.Token).ConfigureAwait(false))
                     {
-                        if (_inflight.IsEmpty)
+                        if (Volatile.Read(ref _pendingCount) == 0)
                         {
                             continue;
                         }
 
                         var now = Environment.TickCount64;
-                        foreach (var kvp in _inflight)
+                        for (var i = 0; i < _slots.Length; i++)
                         {
-                            if (now >= kvp.Value.DeadlineTickMs && _inflight.TryRemove(kvp.Key, out var expired))
+                            var slot = Volatile.Read(ref _slots[i]);
+                            if (slot is not null
+                                && now >= slot.DeadlineTickMs
+                                && Interlocked.CompareExchange(ref _slots[i], null, slot) == slot)
                             {
-                                expired.Tcs.TrySetException(new TimeoutException("Upstream UDP query timed out."));
+                                Interlocked.Decrement(ref _pendingCount);
+                                slot.Tcs.TrySetException(new TimeoutException("Upstream UDP query timed out."));
                             }
                         }
                     }
@@ -426,11 +484,16 @@ namespace Mendako.Dns
                         }
 
                         var txid = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(0, 2));
-                        if (_inflight.TryRemove(txid, out var pending))
+                        var pending = Interlocked.Exchange(ref _slots[txid], null);
+                        if (pending is not null)
                         {
-                            var copy = GC.AllocateUninitializedArray<byte>(received);
-                            Buffer.BlockCopy(buffer, 0, copy, 0, received);
-                            pending.Tcs.TrySetResult(copy);
+                            Interlocked.Decrement(ref _pendingCount);
+                            var pooledCopy = ArrayPool<byte>.Shared.Rent(received);
+                            Buffer.BlockCopy(buffer, 0, pooledCopy, 0, received);
+                            if (!pending.TryComplete(pooledCopy, received))
+                            {
+                                ArrayPool<byte>.Shared.Return(pooledCopy);
+                            }
                         }
                     }
                 }
@@ -444,10 +507,12 @@ namespace Mendako.Dns
                 }
                 finally
                 {
-                    foreach (var kvp in _inflight)
+                    for (var i = 0; i < _slots.Length; i++)
                     {
-                        if (_inflight.TryRemove(kvp.Key, out var pending))
+                        var pending = Interlocked.Exchange(ref _slots[i], null);
+                        if (pending is not null)
                         {
+                            Interlocked.Decrement(ref _pendingCount);
                             pending.Tcs.TrySetCanceled();
                         }
                     }
