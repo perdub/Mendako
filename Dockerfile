@@ -57,7 +57,6 @@ RUN npm run build
 
 # Stage 1b: Build Rust ingress native shared library (mendako_ingress)
 FROM rust:1.88-bookworm AS rust-build
-ARG ENABLE_METRICS=true
 WORKDIR /ingress
 
 COPY ingress/Cargo.toml ingress/Cargo.lock ingress/build.rs ./
@@ -65,17 +64,12 @@ COPY ingress/.cargo ./.cargo
 COPY ingress/src ./src
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/ingress/target \
-    if [ "${ENABLE_METRICS}" = "true" ]; then \
-        cargo build --release --jobs "$(nproc)"; \
-    else \
-        cargo build --release --no-default-features --jobs "$(nproc)"; \
-    fi \
+    cargo build --release --jobs "$(nproc)" \
     && cp /ingress/target/release/libmendako_ingress.so /libmendako_ingress.so
 
 # Stage 2: Build & publish .NET 11 backend
 FROM mcr.microsoft.com/dotnet/sdk:11.0 AS backend-build
 ARG BUILD_CONFIGURATION=Release
-ARG ENABLE_METRICS=true
 WORKDIR /build
 
 COPY Mendako.slnx ./
@@ -85,7 +79,7 @@ RUN --mount=type=cache,target=/root/.nuget/packages \
 
 COPY src/ ./src/
 RUN --mount=type=cache,target=/root/.nuget/packages \
-    dotnet publish ./src/Mendako.csproj -c ${BUILD_CONFIGURATION} -p:EnableMetrics=${ENABLE_METRICS} -m -o /app/publish
+    dotnet publish ./src/Mendako.csproj -c ${BUILD_CONFIGURATION} -m -o /app/publish
 
 # Stage 3: Final image
 FROM base AS final

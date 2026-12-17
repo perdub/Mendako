@@ -1,4 +1,3 @@
-#if ENABLE_METRICS
 using System.Diagnostics;
 using Mendako.DTOs;
 using Mendako.Services.Ingress;
@@ -8,7 +7,8 @@ namespace Mendako.Services
     public sealed class SystemMetricsService(
         DnsListenService dnsListenService,
         ProxyEdgeHostedService edgeService,
-        ILogger<SystemMetricsService> logger) : BackgroundService
+        ILogger<SystemMetricsService> logger,
+        RuntimeMetricsState? metricsState = null) : BackgroundService
     {
         private const int MaxSamples = 90;
         private static readonly TimeSpan SampleInterval = TimeSpan.FromSeconds(2);
@@ -26,10 +26,11 @@ namespace Mendako.Services
 
         public MetricsOverviewDto GetOverview()
         {
+            var enabled = metricsState?.IsEnabled ?? true;
             List<MetricsSampleDto> snapshot;
             lock (_lock)
             {
-                if (_history.Count == 0)
+                if (enabled && _history.Count == 0)
                 {
                     SampleOnceLocked();
                 }
@@ -71,9 +72,12 @@ namespace Mendako.Services
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            lock (_lock)
+            if (metricsState?.IsEnabled ?? true)
             {
-                SampleOnceLocked();
+                lock (_lock)
+                {
+                    SampleOnceLocked();
+                }
             }
 
             using var timer = new PeriodicTimer(SampleInterval);
@@ -81,6 +85,11 @@ namespace Mendako.Services
             {
                 while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
                 {
+                    if (!(metricsState?.IsEnabled ?? true))
+                    {
+                        continue;
+                    }
+
                     lock (_lock)
                     {
                         SampleOnceLocked();
@@ -158,4 +167,3 @@ namespace Mendako.Services
         }
     }
 }
-#endif

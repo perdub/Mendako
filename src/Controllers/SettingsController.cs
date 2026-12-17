@@ -9,7 +9,8 @@ namespace Mendako.Controllers
     [Route("api/settings")]
     public class SettingsController(
         SettingsRepository settingsRepository,
-        DnsListenService? dnsListenService = null) : ControllerBase
+        DnsListenService? dnsListenService = null,
+        RuntimeMetricsState? runtimeMetricsState = null) : ControllerBase
     {
         [HttpGet]
         public async Task<ActionResult<IReadOnlyList<SettingDto>>> GetAll(CancellationToken cancellationToken)
@@ -64,6 +65,10 @@ namespace Mendako.Controllers
             }
 
             await settingsRepository.Write(key, request.Value ?? string.Empty).ConfigureAwait(false);
+            if (string.Equals(key, RuntimeMetricsState.SettingKey, StringComparison.Ordinal))
+            {
+                runtimeMetricsState?.SetEnabled(RuntimeMetricsState.ParseBool(request.Value, fallback: true));
+            }
             var updated = await settingsRepository.ReadEntry(key, cancellationToken).ConfigureAwait(false);
 
             return Ok(new SettingDto(key, updated?.Value ?? request.Value, updated?.UpdatedAtUtc));

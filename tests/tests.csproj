@@ -6,8 +6,6 @@
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
 	  <PreserveCompilationContext>true</PreserveCompilationContext>
-    <EnableMetrics Condition="'$(EnableMetrics)' == ''">true</EnableMetrics>
-    <DefineConstants Condition="'$(EnableMetrics)' == 'true'">$(DefineConstants);ENABLE_METRICS</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>

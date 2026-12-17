@@ -98,7 +98,7 @@ jobs:
           DOCKER_BUILDKIT: "1"
         run: |
           mkdir -p _bundle
-          docker build --build-arg ENABLE_METRICS=false -t mendako:bench .
+          docker build -t mendako:bench .
           docker save mendako:bench | gzip -1 > _bundle/mendako-image.tar.gz
           ls -lh _bundle/mendako-image.tar.gz
 

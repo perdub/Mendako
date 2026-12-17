@@ -89,7 +89,8 @@ impl TunnelManager {
 
         telemetry
             .counters
-            .set_active_tunnels(self.running.len() as u64);
+            .active_tunnels
+            .store(self.running.len() as u64, Ordering::Relaxed);
         Ok(())
     }
 
@@ -103,7 +104,7 @@ impl TunnelManager {
         for tracker in trackers {
             let _ = tokio::time::timeout(Duration::from_secs(2), tracker.wait()).await;
         }
-        telemetry.counters.set_active_tunnels(0);
+        telemetry.counters.active_tunnels.store(0, Ordering::Relaxed);
     }
 }
 
@@ -179,7 +180,7 @@ fn spawn_tcp_tunnel(
                             if limits.max_tcp_conns > 0
                                 && telemetry.counters.active_tcp_conns.load(Ordering::Relaxed) >= limits.max_tcp_conns as u64
                             {
-                                telemetry.counters.inc_route_drop();
+                                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
                                 continue;
                             }
 
@@ -190,7 +191,8 @@ fn spawn_tcp_tunnel(
                             tracker.spawn(async move {
                                 let _ = client.set_nodelay(cfg.tcp_nodelay);
                                 let local_addr = client.local_addr().unwrap_or(peer_addr);
-                                telemetry.counters.inc_tcp_conn();
+                                telemetry.counters.active_tcp_conns.fetch_add(1, Ordering::Relaxed);
+                                telemetry.counters.total_tcp_conns.fetch_add(1, Ordering::Relaxed);
 
                                 let default_port = split_host_port(&cfg.listen, 0)
                                     .map(|(_, p)| p)
@@ -221,7 +223,7 @@ fn spawn_tcp_tunnel(
                                     }
                                 }
 
-                                telemetry.counters.dec_tcp_conn();
+                                telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
                             });
                         }
                         Err(err) => {
@@ -273,13 +275,13 @@ fn spawn_udp_tunnel(
                             });
                             if let Some(upstream) = existing_upstream {
                                 if let Ok(sent) = upstream.send(&buf[..len]).await {
-                                    telemetry.counters.add_bytes_tx(sent as u64);
+                                    telemetry.counters.bytes_tx.fetch_add(sent as u64, Ordering::Relaxed);
                                 }
                                 continue;
                             }
 
                             if limits.max_udp_sessions > 0 && sessions.len() >= limits.max_udp_sessions {
-                                telemetry.counters.inc_route_drop();
+                                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
                                 continue;
                             }
 
@@ -316,12 +318,12 @@ fn spawn_udp_tunnel(
                                 });
 
                                 if sessions.insert(client_addr, Arc::clone(&nat)).is_none() {
-                                    telemetry.counters.inc_udp_session();
+                                    telemetry.counters.active_udp_sessions.fetch_add(1, Ordering::Relaxed);
                                 }
-                                telemetry.counters.inc_total_udp_sessions();
+                                telemetry.counters.total_udp_sessions.fetch_add(1, Ordering::Relaxed);
 
                                 if let Ok(sent) = upstream.send(&payload).await {
-                                    telemetry.counters.add_bytes_tx(sent as u64);
+                                    telemetry.counters.bytes_tx.fetch_add(sent as u64, Ordering::Relaxed);
                                 }
 
                                 tracker_inner.spawn(async move {
@@ -347,7 +349,7 @@ fn spawn_udp_tunnel(
                                                         let ts = origin.elapsed().as_millis() as u64;
                                                         nat.last_active_ms.store(ts, Ordering::Relaxed);
                                                         if let Ok(sent) = listener.send_to(&rbuf[..n], client_addr).await {
-                                                            telemetry.counters.add_bytes_rx(sent as u64);
+                                                            telemetry.counters.bytes_rx.fetch_add(sent as u64, Ordering::Relaxed);
                                                         }
                                                     }
                                                     Err(_) => break,
@@ -357,7 +359,7 @@ fn spawn_udp_tunnel(
                                     }
 
                                     if sessions.remove_if(&client_addr, |_, cur| Arc::ptr_eq(cur, &nat)).is_some() {
-                                        telemetry.counters.dec_udp_session();
+                                        telemetry.counters.active_udp_sessions.fetch_sub(1, Ordering::Relaxed);
                                     }
                                 });
                             });

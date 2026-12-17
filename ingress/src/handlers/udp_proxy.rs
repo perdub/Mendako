@@ -131,7 +131,7 @@ pub fn spawn_quic_listener(
                             if let Some(sock) = existing_sock {
                                 match sock.send(&buf[..len]).await {
                                     Ok(sent) => {
-                                        telemetry.counters.add_bytes_tx(sent as u64);
+                                        telemetry.counters.bytes_tx.fetch_add(sent as u64, Ordering::Relaxed);
                                     }
                                     Err(err) => {
                                         debug!(%client_addr, error = %err, "QUIC UDP send error");
@@ -210,7 +210,7 @@ async fn handle_new_quic_datagram(
     let (server_name, has_ech, datagrams_to_send): (Option<String>, bool, Vec<Vec<u8>>) =
         if let Some(init) = extract_initial_crypto_from_datagram(&datagram) {
             if !pending.contains_key(&init.dcid) && pending.len() >= max_pending {
-                telemetry.counters.inc_route_drop();
+                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
                 return;
             }
 
@@ -264,14 +264,14 @@ async fn handle_new_quic_datagram(
     }
 
     if sessions.len() >= table.config.limits.max_udp_sessions {
-        telemetry.counters.inc_route_drop();
+        telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
         return;
     }
 
     let decision = table.resolve(EdgeProtocol::Quic, server_name.as_deref(), false);
     let (target_str, outbound_bind, rule_name, idle_timeout, public_origin_only, require_auth) = match decision {
         RouteDecision::Drop => {
-            telemetry.counters.inc_route_drop();
+            telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
             telemetry.record_event(TrafficEvent {
                 protocol: "quic",
                 client: client_addr.to_string(),
@@ -285,7 +285,7 @@ async fn handle_new_quic_datagram(
         }
         RouteDecision::Kestrel => {
             // Kestrel behind ingress serves HTTP/1.1+HTTP/2 on TCP; drop QUIC UDP so browser uses TCP :443 cleanly
-            telemetry.counters.inc_route_drop();
+            telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
             telemetry.record_event(TrafficEvent {
                 protocol: "quic",
                 client: client_addr.to_string(),
@@ -303,7 +303,7 @@ async fn handle_new_quic_datagram(
             ..
         } => {
             // SOCKS5 (Tor / I2P) requires TCP; drop QUIC UDP so browser falls back to TLS over TCP
-            telemetry.counters.inc_route_drop();
+            telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
             telemetry.record_event(TrafficEvent {
                 protocol: "quic",
                 client: client_addr.to_string(),
@@ -356,7 +356,7 @@ async fn handle_new_quic_datagram(
             server_name.as_deref(),
         )
     {
-        telemetry.counters.inc_route_drop();
+        telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
         telemetry.record_event(TrafficEvent {
             protocol: "quic",
             client: client_addr.to_string(),
@@ -370,7 +370,7 @@ async fn handle_new_quic_datagram(
     }
 
     if target_str.starts_with("unix:") {
-        telemetry.counters.inc_route_drop();
+        telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
         return;
     }
 
@@ -409,9 +409,9 @@ async fn handle_new_quic_datagram(
     });
 
     if sessions.insert(client_addr, Arc::clone(&session)).is_none() {
-        telemetry.counters.inc_udp_session();
+        telemetry.counters.active_udp_sessions.fetch_add(1, Ordering::Relaxed);
     }
-    telemetry.counters.inc_total_udp_sessions();
+    telemetry.counters.total_udp_sessions.fetch_add(1, Ordering::Relaxed);
 
     telemetry.record_event(TrafficEvent {
         protocol: "quic",
@@ -425,7 +425,7 @@ async fn handle_new_quic_datagram(
 
     for pkt in datagrams_to_send {
         if let Ok(sent) = upstream_sock.send(&pkt).await {
-            telemetry.counters.add_bytes_tx(sent as u64);
+            telemetry.counters.bytes_tx.fetch_add(sent as u64, Ordering::Relaxed);
         }
     }
 
@@ -453,7 +453,7 @@ async fn handle_new_quic_datagram(
                             let ts = origin.elapsed().as_millis() as u64;
                             session.last_active_ms.store(ts, Ordering::Relaxed);
                             if let Ok(sent) = listener.send_to(&rbuf[..n], client_addr).await {
-                                telemetry.counters.add_bytes_rx(sent as u64);
+                                telemetry.counters.bytes_rx.fetch_add(sent as u64, Ordering::Relaxed);
                             }
                         }
                         Err(_) => break,
@@ -463,7 +463,7 @@ async fn handle_new_quic_datagram(
         }
 
         if sessions.remove_if(&client_addr, |_, cur| Arc::ptr_eq(cur, &session)).is_some() {
-            telemetry.counters.dec_udp_session();
+            telemetry.counters.active_udp_sessions.fetch_sub(1, Ordering::Relaxed);
         }
     });
 }

@@ -58,10 +58,9 @@ builder.Services.AddSingleton<CertificateSecretProvider>();
 builder.Services.AddHostedServiceAsSingletone<CertificateService>();
 builder.Services.AddHostedServiceAsSingletone<NetworkInterfaceMonitorService>();
 builder.Services.AddSingleton<AcmeService>();
+builder.Services.AddSingleton<RuntimeMetricsState>();
 builder.Services.AddHostedServiceAsSingletone<DnsListenService>();
-#if ENABLE_METRICS
 builder.Services.AddHostedServiceAsSingletone<SystemMetricsService>();
-#endif
 
 var httpsPort = builder.Configuration.GetValue<int?>("WebServer:HttpsPort")
     ?? builder.Configuration.GetValue<int?>("ASPNETCORE_HTTPS_PORT")
@@ -152,6 +151,7 @@ await using (var scope = app.Services.CreateAsyncScope())
 }
 
 await app.Services.GetRequiredService<AuthoritativeDnsStore>().ReloadAsync().ConfigureAwait(false);
+await app.Services.GetRequiredService<RuntimeMetricsState>().InitializeAsync(app.Services).ConfigureAwait(false);
 await app.Services.GetRequiredService<DomainListStore>().ReloadFromDbAsync(fetchExternalUrls: false).ConfigureAwait(false);
 await app.Services.GetRequiredService<DnsClientStore>().ReloadFromDbAsync().ConfigureAwait(false);
 await app.Services.GetRequiredService<ScriptCompiler>().LoadAllFromDbAsync(app.Services).ConfigureAwait(false);

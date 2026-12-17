@@ -20,39 +20,28 @@ namespace tests.Services
     public class MetricsTests
     {
         [Fact]
-        public void MetricsCompilationFlag_ControlsMetricsTypesAndQueryCounterExposure()
-        {
-            var assembly = typeof(DnsListenService).Assembly;
-
-#if ENABLE_METRICS
-            Assert.NotNull(assembly.GetType("Mendako.Services.SystemMetricsService"));
-            Assert.NotNull(assembly.GetType("Mendako.Controllers.MetricsController"));
-            Assert.NotNull(assembly.GetType("Mendako.DTOs.RuntimeGcMetricsDto"));
-            Assert.NotNull(typeof(DnsListenService).GetMethod("GetQueryCounters"));
-#else
-            Assert.Null(assembly.GetType("Mendako.Services.SystemMetricsService"));
-            Assert.Null(assembly.GetType("Mendako.Controllers.MetricsController"));
-            Assert.Null(assembly.GetType("Mendako.DTOs.RuntimeGcMetricsDto"));
-            Assert.Null(typeof(DnsListenService).GetMethod("GetQueryCounters"));
-#endif
-        }
-
-#if ENABLE_METRICS
-        [Fact]
-        public async Task MetricsController_ReturnsOverviewAndRuntimeGcMetrics()
+        public async Task MetricsController_ReturnsOverviewAndRuntimeGcMetrics_AndRespectsRuntimeToggle()
         {
             var dbPath = Path.Combine(Path.GetTempPath(), $"mendako-metrics-{Guid.NewGuid():N}.db");
             try
             {
+                var config = new ConfigurationBuilder()
+                    .AddInMemoryCollection(new Dictionary<string, string?>
+                    {
+                        ["Metrics:Enabled"] = "false",
+                    })
+                    .Build();
+
                 var services = new ServiceCollection();
                 services.AddLogging();
+                services.AddSingleton<IConfiguration>(config);
+                services.AddSingleton<RuntimeMetricsState>();
                 services.AddDbContext<AppContext>(o => o.UseSqlite($"Data Source={dbPath}"));
                 services.AddScoped<SettingsRepository>();
                 services.AddSingleton<ScriptCompiler>();
                 services.AddSingleton<ScriptManager<DnsScript>>();
                 services.AddSingleton<GraphManager<DnsScript>>();
                 services.AddSingleton<DnsListenService>();
-                services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
                 services.AddSingleton<IHostEnvironment>(new StubHostEnvironment());
                 services.AddSingleton<ProxyEdgeHostedService>();
                 services.AddSingleton<SystemMetricsService>();
@@ -63,9 +52,27 @@ namespace tests.Services
                     await scope.ServiceProvider.GetRequiredService<AppContext>().Database.EnsureCreatedAsync();
                 }
 
+                var state = sp.GetRequiredService<RuntimeMetricsState>();
+                await state.InitializeAsync(sp);
+                Assert.False(state.IsEnabled);
+
                 var metricsService = sp.GetRequiredService<SystemMetricsService>();
                 var controller = new MetricsController(metricsService);
 
+                // While disabled, GetOverview does not sample history
+                var disabledOverview = Assert.IsType<OkObjectResult>(controller.Get().Result);
+                var disabledDto = Assert.IsType<MetricsOverviewDto>(disabledOverview.Value);
+                Assert.Empty(disabledDto.History);
+
+                // Toggle ON at runtime via SettingsController
+                await using (var scope = sp.CreateAsyncScope())
+                {
+                    var settingsRepo = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
+                    var settingsController = new SettingsController(settingsRepo, runtimeMetricsState: state);
+                    await settingsController.Set(RuntimeMetricsState.SettingKey, new SetSettingRequest("true"), CancellationToken.None);
+                }
+
+                Assert.True(state.IsEnabled);
                 var overviewResult = Assert.IsType<OkObjectResult>(controller.Get().Result);
                 var overview = Assert.IsType<MetricsOverviewDto>(overviewResult.Value);
                 Assert.True(overview.ProcessorCount >= 1);
@@ -86,16 +93,17 @@ namespace tests.Services
                 }
             }
         }
-#endif
 
         [Fact]
-        public async Task DnsClientStore_RuntimeStatsRespectMetricsFlag()
+        public async Task DnsClientStore_RuntimeStatsRespectRuntimeMetricsToggle()
         {
             var dbPath = Path.Combine(Path.GetTempPath(), $"mendako-client-metrics-{Guid.NewGuid():N}.db");
             try
             {
                 var services = new ServiceCollection();
                 services.AddLogging();
+                services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+                services.AddSingleton<RuntimeMetricsState>();
                 services.AddDbContext<AppContext>(o => o.UseSqlite($"Data Source={dbPath}"));
                 services.AddScoped<SettingsRepository>();
                 services.AddSingleton<DnsClientStore>();
@@ -120,24 +128,25 @@ namespace tests.Services
                     clientId = created.Id;
                 }
 
+                var state = sp.GetRequiredService<RuntimeMetricsState>();
                 var store = sp.GetRequiredService<DnsClientStore>();
-                var identity = await store.ResolveClientAsync("probe123", null, IPAddress.Parse("192.0.2.1"));
-                Assert.NotNull(identity);
 
-                var hasStats = store.TryGetRuntimeStats(clientId, out var lastSeenUtc, out var lastSeenIp, out var matchedBy, out var queriesCount);
-#if ENABLE_METRICS
-                Assert.True(hasStats);
+                // Disabled at runtime: ResolveClientAsync works, stats are not recorded
+                state.SetEnabled(false);
+                var idOff = await store.ResolveClientAsync("probe123", null, IPAddress.Parse("192.0.2.1"));
+                Assert.NotNull(idOff);
+                Assert.False(store.TryGetRuntimeStats(clientId, out _, out _, out _, out var countOff));
+                Assert.Equal(0, countOff);
+
+                // Re-enabled at runtime: stats resume recording
+                state.SetEnabled(true);
+                var idOn = await store.ResolveClientAsync("probe123", null, IPAddress.Parse("192.0.2.1"));
+                Assert.NotNull(idOn);
+                Assert.True(store.TryGetRuntimeStats(clientId, out var lastSeenUtc, out var lastSeenIp, out var matchedBy, out var countOn));
                 Assert.NotNull(lastSeenUtc);
                 Assert.Equal("192.0.2.1", lastSeenIp);
                 Assert.Equal("token", matchedBy);
-                Assert.Equal(1, queriesCount);
-#else
-                Assert.False(hasStats);
-                Assert.Null(lastSeenUtc);
-                Assert.Null(lastSeenIp);
-                Assert.Null(matchedBy);
-                Assert.Equal(0, queriesCount);
-#endif
+                Assert.Equal(1, countOn);
             }
             finally
             {
@@ -149,7 +158,6 @@ namespace tests.Services
             }
         }
 
-#if ENABLE_METRICS
         private sealed class StubHostEnvironment : IHostEnvironment
         {
             public string EnvironmentName { get; set; } = Environments.Development;
@@ -157,6 +165,5 @@ namespace tests.Services
             public string ContentRootPath { get; set; } = Path.GetTempPath();
             public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
         }
-#endif
     }
 }

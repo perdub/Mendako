@@ -69,6 +69,12 @@ const SECTIONS: SectionMeta[] = [
     keywords: 'dns query logging logs history',
   },
   {
+    id: 'metrics-telemetry',
+    title: 'Metrics & Telemetry',
+    group: 'Server',
+    keywords: 'metrics telemetry counters stats cpu memory gc overview',
+  },
+  {
     id: 'security',
     title: 'Admin Password',
     group: 'Server',
@@ -286,6 +292,11 @@ export function SettingsPage({
   const [loggingSaving, setLoggingSaving] = useState(false);
   const [loggingStatus, setLoggingStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // Runtime metrics state
+  const [metricsEnabled, setMetricsEnabled] = useState(true);
+  const [metricsSaving, setMetricsSaving] = useState(false);
+  const [metricsStatus, setMetricsStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
   // Admin password change state
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -324,6 +335,7 @@ export function SettingsPage({
     setDohEnabled(readBool(map, 'doh_enabled', true));
     setQueryLogging(readBool(map, 'dns_query_logging', true));
     setConsoleQueryLogging(readBool(map, 'dns_console_query_logging', false));
+    setMetricsEnabled(readBool(map, 'metrics_enabled', true));
   }, [serverSettings]);
 
   const matchingSectionIds = useMemo(() => {
@@ -502,6 +514,28 @@ export function SettingsPage({
       });
     } finally {
       setLoggingSaving(false);
+    }
+  };
+
+  const handleSaveMetrics = async () => {
+    setMetricsSaving(true);
+    setMetricsStatus(null);
+    try {
+      await api.setServerSetting('metrics_enabled', String(metricsEnabled));
+      setMetricsStatus({
+        ok: true,
+        text: metricsEnabled
+          ? 'Runtime metrics & counters enabled.'
+          : 'Runtime metrics & counters disabled.',
+      });
+      await onServerSettingsChanged();
+    } catch (err) {
+      setMetricsStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to save metrics setting.',
+      });
+    } finally {
+      setMetricsSaving(false);
     }
   };
 
@@ -1149,6 +1183,54 @@ export function SettingsPage({
                   {loggingStatus && (
                     <span className={`text-xs ${loggingStatus.ok ? 'text-zinc-300' : 'text-red-400'}`}>
                       {loggingStatus.text}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* 7b. Metrics & Telemetry */}
+          {showSection('metrics-telemetry') && (
+            <section
+              ref={(el) => {
+                sectionRefs.current['metrics-telemetry'] = el;
+              }}
+              className="rounded border border-[#2a2a2a] p-6"
+            >
+              <h2 className="text-base font-medium text-white">Metrics &amp; telemetry</h2>
+              <p className="mt-1 text-xs text-zinc-400">
+                Enable or disable background CPU/memory sampling and per-query DNS/client counters at runtime without restarting.
+              </p>
+
+              <div className="mt-5 space-y-4">
+                <label className="flex cursor-pointer items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={metricsEnabled}
+                    onChange={(e) => setMetricsEnabled(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
+                  />
+                  <div>
+                    <div className="text-xs font-medium text-zinc-200">Collect runtime metrics &amp; query counters</div>
+                    <div className="mt-0.5 text-xs text-zinc-400">
+                      Populates the Overview charts and per-client query counts. Disable for maximum raw DNS throughput.
+                    </div>
+                  </div>
+                </label>
+
+                <div className="flex items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveMetrics()}
+                    disabled={metricsSaving}
+                    className="rounded bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  >
+                    {metricsSaving ? 'Saving...' : 'Save metrics'}
+                  </button>
+                  {metricsStatus && (
+                    <span className={`text-xs ${metricsStatus.ok ? 'text-zinc-300' : 'text-red-400'}`}>
+                      {metricsStatus.text}
                     </span>
                   )}
                 </div>

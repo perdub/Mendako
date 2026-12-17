@@ -1,4 +1,3 @@
-#if ENABLE_METRICS
 using Mendako.DTOs;
 using Mendako.Services;
 using Microsoft.AspNetCore.Mvc;
@@ -22,4 +21,3 @@ namespace Mendako.Controllers
         }
     }
 }
-#endif
