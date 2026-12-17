@@ -238,15 +238,17 @@ jobs:
         with:
           dotnet-version: '11.0.x'
 
-      - name: Install dotnet-trace, dotnet-dump & dotnet-gcdump
+      - name: Install .NET diagnostic tools (counters, trace, dump, gcdump, stack)
         if: contains(format(',{0},', inputs.servers), ',mendako,')
         run: |
+          dotnet tool install --global dotnet-counters
           dotnet tool install --global dotnet-trace
           dotnet tool install --global dotnet-dump
           dotnet tool install --global dotnet-gcdump
+          dotnet tool install --global dotnet-stack
           echo "${HOME}/.dotnet/tools" >> "$GITHUB_PATH"
 
-      - name: Analyze Mendako GC behavior (dotnet-trace, dotnet-dump, dotnet-gcdump)
+      - name: Analyze Mendako GC, Heap & CPU (counters, trace, stack, gcdump, dump)
         if: contains(format(',{0},', inputs.servers), ',mendako,')
         run: |
           TOTAL_CPUS=$(nproc)
@@ -266,6 +268,7 @@ jobs:
               --work-dir bench-work \
               --out-dir bench-results \
               --preset "${{ inputs.preset }}" \
+              --repeats "${{ inputs.repeats }}" \
               --upstream-delay-ms "${{ inputs.upstream_delay_ms }}" \
               --server-cpus "${SERVER_CPUS}" \
               --load-cpus "${LOAD_CPUS}" \
