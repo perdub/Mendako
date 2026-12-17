@@ -503,7 +503,7 @@ def start_single_server(
     sample_blocked: str | None = None,
 ) -> ServerInstance:
     starter = SERVER_STARTERS[server_name]
-    if server_name == "mendako":
+    if server_name == "mendako" or server_name.startswith("mendako-"):
         target = mendako_target or "mendako:bench"
         return starter(
             work_dir,
@@ -751,6 +751,7 @@ def main() -> None:
     parser.add_argument("--mock-upstream-bin", type=Path, default=Path("benchmarks/work/mock-upstream"))
     parser.add_argument("--mendako-image", default="mendako:bench")
     parser.add_argument("--mendako-dll", type=Path, default=None)
+    parser.add_argument("--summary-name", default="summary.json")
     args = parser.parse_args()
 
     mendako_target: Path | str = args.mendako_dll.resolve() if args.mendako_dll else args.mendako_image
@@ -897,10 +898,11 @@ def main() -> None:
                 if passes
             },
         }
-        (out_dir / "summary.json").write_text(
+        summary_out = out_dir / args.summary_name
+        summary_out.write_text(
             json.dumps(summary, indent=2), encoding="utf-8"
         )
-        print(f"\nSaved benchmark summary to {out_dir / 'summary.json'}")
+        print(f"\nSaved benchmark summary to {summary_out}")
         if not summary["servers"]:
             raise RuntimeError("No DNS servers completed a benchmark pass cleanly.")
     finally:

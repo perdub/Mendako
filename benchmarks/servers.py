@@ -561,6 +561,31 @@ def get_idle_rss_mb(instance: ServerInstance) -> float:
     return 0.0
 
 
+MENDAKO_PROFILE_DEFAULTS: dict[str, dict[str, str]] = {
+    "performance": {
+        "DOTNET_gcServer": "1",
+        "DOTNET_GCDynamicAdaptationMode": "1",
+        "DOTNET_GCConserveMemory": "0",
+        "DOTNET_GCRetainVM": "1",
+        "DOTNET_GCHeapHardLimit": "0x40000000",
+    },
+    "balanced": {
+        "DOTNET_gcServer": "1",
+        "DOTNET_GCDynamicAdaptationMode": "1",
+        "DOTNET_GCConserveMemory": "3",
+        "DOTNET_GCRetainVM": "0",
+        "DOTNET_GCHeapHardLimit": "0x20000000",
+    },
+    "low-memory": {
+        "DOTNET_gcServer": "0",
+        "DOTNET_GCDynamicAdaptationMode": "1",
+        "DOTNET_GCConserveMemory": "7",
+        "DOTNET_GCRetainVM": "0",
+        "DOTNET_GCHeapHardLimit": "0x10000000",
+    },
+}
+
+
 def start_mendako(
     work_dir: Path,
     server_cpus: str,
@@ -571,6 +596,7 @@ def start_mendako(
     extra_env: dict[str, str] | None = None,
     extra_docker_args: list[str] | None = None,
     extra_cmd_args: list[str] | None = None,
+    runtime_profile: str | None = None,
 ) -> ServerInstance:
     run_dir = work_dir / f"run_mendako_{uuid.uuid4().hex[:8]}"
     data_dir = run_dir / "data"
@@ -580,6 +606,9 @@ def start_mendako(
     use_process = isinstance(mendako_target, Path) or (
         isinstance(mendako_target, str) and mendako_target.endswith(".dll") and Path(mendako_target).exists()
     )
+
+    ep_name = f"mendako-{runtime_profile}" if runtime_profile else "mendako"
+    ep_display = f"Mendako ({runtime_profile})" if runtime_profile else "Mendako"
 
     t0 = time.perf_counter()
     if use_process:
@@ -600,10 +629,14 @@ def start_mendako(
         env["Dns__DoqPort"] = "21853"
         env["Dns__QueryLogging"] = "false"
         env["Metrics__Enabled"] = "false"
-        env["DOTNET_gcServer"] = "1"
         env["DOTNET_TieredPGO"] = "1"
         env["DOTNET_ReadyToRun"] = "1"
-        env["DOTNET_GCHeapHardLimit"] = "0x80000000"
+        if runtime_profile:
+            env["MENDAKO_PROFILE"] = runtime_profile
+            env.update(MENDAKO_PROFILE_DEFAULTS[runtime_profile])
+        else:
+            env["DOTNET_gcServer"] = "1"
+            env["DOTNET_GCHeapHardLimit"] = "0x80000000"
         if extra_env:
             env.update(extra_env)
 
@@ -619,8 +652,8 @@ def start_mendako(
         )
         inst = ServerInstance(
             endpoint=ServerEndpoint(
-                name="mendako",
-                display_name="Mendako",
+                name=ep_name,
+                display_name=ep_display,
                 udp_port=21053,
                 tcp_port=21053,
                 dot_port=21853,
@@ -657,12 +690,17 @@ def start_mendako(
             "-e", "Dns__DoqPort=21853",
             "-e", "Dns__QueryLogging=false",
             "-e", "Metrics__Enabled=false",
-            "-e", "DOTNET_gcServer=1",
             "-e", "DOTNET_TieredPGO=1",
             "-e", "DOTNET_ReadyToRun=1",
-            "-e", "DOTNET_GCHeapHardLimit=0x80000000",
-            "-v", f"{data_dir}:/data",
         ]
+        if runtime_profile:
+            docker_cmd.extend(["-e", f"MENDAKO_PROFILE={runtime_profile}"])
+        else:
+            docker_cmd.extend([
+                "-e", "DOTNET_gcServer=1",
+                "-e", "DOTNET_GCHeapHardLimit=0x80000000",
+            ])
+        docker_cmd.extend(["-v", f"{data_dir}:/data"])
         if extra_env:
             for k, v in extra_env.items():
                 docker_cmd.extend(["-e", f"{k}={v}"])
@@ -674,8 +712,8 @@ def start_mendako(
         cid = subprocess.check_output(docker_cmd, text=True).strip()
         inst = ServerInstance(
             endpoint=ServerEndpoint(
-                name="mendako",
-                display_name="Mendako",
+                name=ep_name,
+                display_name=ep_display,
                 udp_port=21053,
                 tcp_port=21053,
                 dot_port=21853,
@@ -1320,8 +1358,33 @@ forward-zone:
         raise
 
 
+def _start_mendako_profile(profile: str):
+    """Create a starter for Mendako configured with a specific MENDAKO_PROFILE preset."""
+    def _starter(
+        work_dir: Path,
+        server_cpus: str,
+        upstream_host: str,
+        upstream_port: int,
+        mendako_target: Path | str = "mendako:bench",
+        sample_blocked: str | None = None,
+    ) -> ServerInstance:
+        return start_mendako(
+            work_dir,
+            server_cpus,
+            upstream_host,
+            upstream_port,
+            mendako_target,
+            sample_blocked=sample_blocked,
+            runtime_profile=profile,
+        )
+    return _starter
+
+
 SERVER_STARTERS = {
     "mendako": start_mendako,
+    "mendako-performance": _start_mendako_profile("performance"),
+    "mendako-balanced": _start_mendako_profile("balanced"),
+    "mendako-low-memory": _start_mendako_profile("low-memory"),
     "adguard": start_adguard,
     "technitium": start_technitium,
     "pihole": start_pihole,

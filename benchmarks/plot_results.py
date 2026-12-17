@@ -195,6 +195,11 @@ TEXTS: dict[str, dict[str, Any]] = {
         "h1": ["Сервер", "Cold RPS ± σ", "Cold Valid", "Hot RPS ± σ", "Hot Valid", "Кэш-хиты", "Ускорение"],
         "s_rel": "Относительная разница ({base} к конкурентам: × и %)",
         "h_rel": ["Конкурент", "Cold", "Hot", "UDP", "TCP", "DoT", "DoH", "DoQ", "CPU эфф."],
+        "s_prof": "Сравнение профилей GC и памяти Mendako (MENDAKO_PROFILE)",
+        "h_prof": ["Профиль", "Cold RPS", "Hot RPS", "p99 мс", "CPU Ср/Пик", "RSS Прост/Пик/Спад", "Δ Пик RSS"],
+        "prof_title1": "Mendako: Пропускная способность по профилям (RPS)",
+        "prof_title2": "Mendako: Память ОС по профилям (RSS, МБ)",
+        "prof_cap": "Сравнение профилей запуска Mendako (performance, balanced, low-memory): пропускная способность и RSS.",
         "s2": "2. Процентили задержек (Hot Zipf UDP, мс)",
         "h2": ["Сервер", "p50", "p75", "p95", "p99", "p99.9", "Среднее ± σ", "Ошибки"],
         "s3": "3. Сравнение протоколов (Hot Zipf RPS / задержка p99 мс)",
@@ -349,6 +354,11 @@ TEXTS: dict[str, dict[str, Any]] = {
         "h1": ["Server", "Cold RPS ± σ", "Cold Valid", "Hot RPS ± σ", "Hot Valid", "Cache Hit", "Speedup"],
         "s_rel": "Relative Difference ({base} vs Competitors: × and %)",
         "h_rel": ["Competitor", "Cold", "Hot", "UDP", "TCP", "DoT", "DoH", "DoQ", "CPU Eff."],
+        "s_prof": "Mendako GC & Memory Profile Comparison (MENDAKO_PROFILE)",
+        "h_prof": ["Profile", "Cold RPS", "Hot RPS", "p99 ms", "CPU Avg/Peak", "RSS Idle/Peak/Set", "Peak RSS Δ"],
+        "prof_title1": "Mendako Profiles: Throughput (Cold vs Hot Zipf RPS)",
+        "prof_title2": "Mendako Profiles: OS Memory Usage (RSS, MB)",
+        "prof_cap": "Comparison of Mendako startup GC profiles (performance, balanced, low-memory): throughput vs OS RSS.",
         "s2": "2. Latency Percentiles (Hot Zipf UDP, ms)",
         "h2": ["Server", "p50", "p75", "p95", "p99", "p99.9", "Mean ± σ", "Error %"],
         "s3": "3. Transport Comparison (Hot Zipf RPS / p99 ms)",
@@ -1435,6 +1445,132 @@ def plot_radar_and_pareto(servers: dict[str, Any], out_dir: Path, tr: dict[str, 
     return out
 
 
+_PROFILE_ORDER = ("mendako-performance", "mendako-balanced", "mendako-low-memory")
+
+
+def _ordered_profile_items(prof_servers: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    items = [(k, prof_servers[k]) for k in _PROFILE_ORDER if k in prof_servers]
+    for k, v in prof_servers.items():
+        if k not in _PROFILE_ORDER:
+            items.append((k, v))
+    return items
+
+
+def _pct_delta_str(val: float, base: float) -> str:
+    if base <= 0 or val <= 0:
+        return "—"
+    pct = ((val - base) / base) * 100.0
+    return f"{pct:+.1f}%"
+
+
+def _profile_comparison_rows(prof_servers: dict[str, Any], tr: dict[str, Any]) -> list[list[str]]:
+    items = _ordered_profile_items(prof_servers)
+    if not items:
+        return []
+    base_srv = prof_servers.get("mendako-performance") or items[0][1]
+    base_cold = float((base_srv.get("cold") or {}).get("qps", 0) or 0)
+    base_hot = float((base_srv.get("hot") or {}).get("qps", 0) or 0)
+    base_peak_rss = float((base_srv.get("hot") or {}).get("peak_rss_mb", 0) or 0)
+    is_base = lambda key, srv: srv is base_srv
+
+    rows: list[list[str]] = []
+    for key, srv in items:
+        c = srv.get("cold") or {}
+        h = srv.get("hot") or {}
+        cq = float(c.get("qps", 0) or 0)
+        hq = float(h.get("qps", 0) or 0)
+        p99 = float(h.get("p99_ms", 0) or 0)
+        idle_r = float(srv.get("idle_rss_mb", 0) or 0)
+        peak_r = float(h.get("peak_rss_mb", 0) or 0)
+        set_r = float(h.get("settled_rss_mb", 0) or 0)
+
+        cold_cell = _fmt_int(cq) if is_base(key, srv) else f"{_fmt_int(cq)} ({_pct_delta_str(cq, base_cold)})"
+        hot_cell = _fmt_int(hq) if is_base(key, srv) else f"{_fmt_int(hq)} ({_pct_delta_str(hq, base_hot)})"
+        if is_base(key, srv):
+            rss_delta = "base"
+        elif base_peak_rss > 0 and peak_r > 0:
+            diff_mb = peak_r - base_peak_rss
+            rss_delta = f"{_pct_delta_str(peak_r, base_peak_rss)} ({diff_mb:+.0f} {tr['mb']})"
+        else:
+            rss_delta = "—"
+
+        rows.append([
+            str(srv.get("display_name") or key),
+            cold_cell,
+            hot_cell,
+            f"{p99:.2f}",
+            f"{h.get('avg_cpu_pct', 0):.1f}% / {h.get('peak_cpu_pct', 0):.1f}%",
+            f"{idle_r:.0f} / {peak_r:.0f} / {set_r:.0f} {tr['mb']}",
+            rss_delta,
+        ])
+    return rows
+
+
+def plot_mendako_profiles(
+    prof_servers: dict[str, Any],
+    out_dir: Path,
+    tr: dict[str, Any],
+) -> Path | None:
+    items = _ordered_profile_items(prof_servers)
+    if not items:
+        return None
+
+    labels = [str(srv.get("display_name") or key).replace("Mendako (", "").rstrip(")") for key, srv in items]
+    cold_qps = [float((srv.get("cold") or {}).get("qps", 0) or 0) for _, srv in items]
+    hot_qps = [float((srv.get("hot") or {}).get("qps", 0) or 0) for _, srv in items]
+    idle_rss = [float(srv.get("idle_rss_mb", 0) or 0) for _, srv in items]
+    peak_rss = [float((srv.get("hot") or {}).get("peak_rss_mb", 0) or 0) for _, srv in items]
+    set_rss = [float((srv.get("hot") or {}).get("settled_rss_mb", 0) or 0) for _, srv in items]
+
+    base_srv = prof_servers.get("mendako-performance") or items[0][1]
+    base_hot = float((base_srv.get("hot") or {}).get("qps", 0) or 0)
+    base_peak = float((base_srv.get("hot") or {}).get("peak_rss_mb", 0) or 0)
+
+    x = np.arange(len(items))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 5.2))
+
+    w1 = 0.34
+    b_cold = ax1.bar(x - w1 / 2, cold_qps, w1, label="Cold UDP", color="#0EA5E9", edgecolor="#0F172A", linewidth=0.7)
+    b_hot = ax1.bar(x + w1 / 2, hot_qps, w1, label="Hot Zipf UDP", color="#16A34A", edgecolor="#0F172A", linewidth=0.7)
+    for bar, val in zip(b_cold, cold_qps):
+        ax1.text(bar.get_x() + bar.get_width() / 2, val, _fmt_int(val), ha="center", va="bottom", fontsize=7.8)
+    for idx_b, (bar, val) in enumerate(zip(b_hot, hot_qps)):
+        srv_i = items[idx_b][1]
+        suffix = "" if srv_i is base_srv else f"\n({_pct_delta_str(val, base_hot)})"
+        ax1.text(bar.get_x() + bar.get_width() / 2, val, f"{_fmt_int(val)}{suffix}", ha="center", va="bottom", fontsize=7.8, fontweight="bold")
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(labels, fontweight="bold")
+    ax1.set_ylabel(tr["rps"])
+    ax1.set_title(tr["prof_title1"], pad=12, fontweight="bold")
+    ax1.set_ylim(0, max([100.0] + hot_qps + cold_qps) * 1.22)
+    ax1.legend(loc="upper right", fontsize=8.5)
+
+    w2 = 0.25
+    b_idle = ax2.bar(x - w2, idle_rss, w2, label="Idle RSS", color="#94A3B8", edgecolor="#0F172A", linewidth=0.7)
+    b_peak = ax2.bar(x, peak_rss, w2, label="Peak RSS", color="#EA580C", edgecolor="#0F172A", linewidth=0.7)
+    b_set = ax2.bar(x + w2, set_rss, w2, label="Settled RSS", color="#2563EB", edgecolor="#0F172A", linewidth=0.7)
+    for bar, val in zip(b_idle, idle_rss):
+        ax2.text(bar.get_x() + bar.get_width() / 2, val, f"{val:.0f}", ha="center", va="bottom", fontsize=7.6)
+    for idx_b, (bar, val) in enumerate(zip(b_peak, peak_rss)):
+        srv_i = items[idx_b][1]
+        suffix = "" if srv_i is base_srv else f"\n({_pct_delta_str(val, base_peak)})"
+        ax2.text(bar.get_x() + bar.get_width() / 2, val, f"{val:.0f}{suffix}", ha="center", va="bottom", fontsize=7.6, fontweight="bold")
+    for bar, val in zip(b_set, set_rss):
+        ax2.text(bar.get_x() + bar.get_width() / 2, val, f"{val:.0f}", ha="center", va="bottom", fontsize=7.6)
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(labels, fontweight="bold")
+    ax2.set_ylabel(tr["mb"])
+    ax2.set_title(tr["prof_title2"], pad=12, fontweight="bold")
+    ax2.set_ylim(0, max([50.0] + peak_rss) * 1.24)
+    ax2.legend(loc="upper right", fontsize=8.5)
+
+    fig.tight_layout()
+    out = out_dir / "09b_mendako_profiles.png"
+    fig.savefig(out)
+    plt.close(fig)
+    return out
+
+
 def _format_host_lines(meta: dict[str, Any], tr: dict[str, Any]) -> list[str]:
     host = meta.get("host") or {}
     if not host:
@@ -1612,6 +1748,7 @@ def write_markdown_report(
     out_path: Path,
     tr: dict[str, Any],
     gc_analysis: dict[str, Any] | None = None,
+    profiles_summary: dict[str, Any] | None = None,
 ) -> None:
     meta = summary.get("meta", {})
     servers = summary.get("servers", {})
@@ -1630,36 +1767,37 @@ def write_markdown_report(
     ]
     for hl in host_lines:
         lines.append(f"- **{hl.split(':', 1)[0]}**: {hl.split(':', 1)[1].strip()}")
-    lines.extend(["", f"## {tr['s1']}", "", "| " + " | ".join(tr["h1"]) + " |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"])
-    for srv in servers.values():
-        c, h = srv.get("cold", {}), srv.get("hot", {})
-        cq, hq = float(c.get("qps", 0)), float(h.get("qps", 0))
-        sp = (hq / cq) if cq > 0 else 0.0
-        lines.append(
-            f"| {srv['display_name']} | {cq:,.0f} ± {c.get('qps_std', 0):,.0f} | {c.get('valid_success_pct', 0):.1f}% "
-            f"| {hq:,.0f} ± {h.get('qps_std', 0):,.0f} | {h.get('valid_success_pct', 0):.1f}% "
-            f"| {h.get('cache_hit_ratio_pct', 0):.1f}% | ×{sp:.2f} |"
-        )
+    if servers:
+        lines.extend(["", f"## {tr['s1']}", "", "| " + " | ".join(tr["h1"]) + " |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"])
+        for srv in servers.values():
+            c, h = srv.get("cold", {}), srv.get("hot", {})
+            cq, hq = float(c.get("qps", 0)), float(h.get("qps", 0))
+            sp = (hq / cq) if cq > 0 else 0.0
+            lines.append(
+                f"| {srv['display_name']} | {cq:,.0f} ± {c.get('qps_std', 0):,.0f} | {c.get('valid_success_pct', 0):.1f}% "
+                f"| {hq:,.0f} ± {h.get('qps_std', 0):,.0f} | {h.get('valid_success_pct', 0):.1f}% "
+                f"| {h.get('cache_hit_ratio_pct', 0):.1f}% | ×{sp:.2f} |"
+            )
 
-    lines.extend(["", f"## {tr['s2']}", "", "| " + " | ".join(tr["h2"]) + " |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
-    for srv in servers.values():
-        h = srv.get("hot", {})
-        lines.append(
-            f"| {srv['display_name']} | {h.get('p50_ms', 0):.2f} | {h.get('p75_ms', 0):.2f} "
-            f"| {h.get('p95_ms', 0):.2f} | {h.get('p99_ms', 0):.2f} | {h.get('p999_ms', 0):.2f} "
-            f"| {h.get('mean_ms', 0):.2f} ± {h.get('std_ms', 0):.2f} | {h.get('error_rate_pct', 0):.2f}% |"
-        )
+        lines.extend(["", f"## {tr['s2']}", "", "| " + " | ".join(tr["h2"]) + " |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
+        for srv in servers.values():
+            h = srv.get("hot", {})
+            lines.append(
+                f"| {srv['display_name']} | {h.get('p50_ms', 0):.2f} | {h.get('p75_ms', 0):.2f} "
+                f"| {h.get('p95_ms', 0):.2f} | {h.get('p99_ms', 0):.2f} | {h.get('p999_ms', 0):.2f} "
+                f"| {h.get('mean_ms', 0):.2f} ± {h.get('std_ms', 0):.2f} | {h.get('error_rate_pct', 0):.2f}% |"
+            )
 
-    lines.extend(["", f"## {tr['s4']}", "", "| " + " | ".join(tr["h4"]) + " |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"])
-    for srv in servers.values():
-        h = srv.get("hot", {})
-        lines.append(
-            f"| {srv['display_name']} | {h.get('avg_cpu_pct', 0):.1f}% / {h.get('peak_cpu_pct', 0):.1f}% "
-            f"| {h.get('cpu_user_pct', 0):.0f}% / {h.get('cpu_sys_pct', 0):.0f}% "
-            f"| {srv.get('idle_rss_mb', 0):.1f} / {h.get('peak_rss_mb', 0):.1f} / {h.get('settled_rss_mb', 0):.1f} "
-            f"| {h.get('rss_alloc_rate_mb_s', 0):.2f} / {h.get('rss_cleanup_rate_mb_s', 0):.2f} "
-            f"| {h.get('minflt_per_s', 0):,.0f} | {h.get('max_threads', 0):.0f} |"
-        )
+        lines.extend(["", f"## {tr['s4']}", "", "| " + " | ".join(tr["h4"]) + " |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"])
+        for srv in servers.values():
+            h = srv.get("hot", {})
+            lines.append(
+                f"| {srv['display_name']} | {h.get('avg_cpu_pct', 0):.1f}% / {h.get('peak_cpu_pct', 0):.1f}% "
+                f"| {h.get('cpu_user_pct', 0):.0f}% / {h.get('cpu_sys_pct', 0):.0f}% "
+                f"| {srv.get('idle_rss_mb', 0):.1f} / {h.get('peak_rss_mb', 0):.1f} / {h.get('settled_rss_mb', 0):.1f} "
+                f"| {h.get('rss_alloc_rate_mb_s', 0):.2f} / {h.get('rss_cleanup_rate_mb_s', 0):.2f} "
+                f"| {h.get('minflt_per_s', 0):,.0f} | {h.get('max_threads', 0):.0f} |"
+            )
 
     mendako = servers.get("mendako")
     if gc_analysis:
@@ -1695,27 +1833,40 @@ def write_markdown_report(
                 f"| {d.get('dotnet_time_in_gc_pct', 0):.2f}% |"
             )
 
-    lines.extend(["", f"## {tr['s3']}", "", "| Server | UDP | TCP | DoT | DoH | DoQ |", "| --- | ---: | ---: | ---: | ---: | ---: |"])
-    for srv in servers.values():
-        t_map = srv.get("transports", {})
-        cells = [
-            f"{t_map[p].get('qps', 0):,.0f} / {t_map[p].get('p99_ms', 0):.1f} {tr['ms']}" if p in t_map else "—"
-            for p in TRANSPORT_ORDER
-        ]
-        lines.append(f"| {srv['display_name']} | " + " | ".join(cells) + " |")
+    if servers:
+        lines.extend(["", f"## {tr['s3']}", "", "| Server | UDP | TCP | DoT | DoH | DoQ |", "| --- | ---: | ---: | ---: | ---: | ---: |"])
+        for srv in servers.values():
+            t_map = srv.get("transports", {})
+            cells = [
+                f"{t_map[p].get('qps', 0):,.0f} / {t_map[p].get('p99_ms', 0):.1f} {tr['ms']}" if p in t_map else "—"
+                for p in TRANSPORT_ORDER
+            ]
+            lines.append(f"| {srv['display_name']} | " + " | ".join(cells) + " |")
 
-    base_name, rel_rows = _relative_comparison_rows(servers)
-    if rel_rows:
+        base_name, rel_rows = _relative_comparison_rows(servers)
+        if rel_rows:
+            lines.extend([
+                "",
+                f"### {tr['s_rel'].format(base=base_name)}",
+                "",
+                "| " + " | ".join(tr["h_rel"]) + " |",
+                "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            ])
+            for row in rel_rows:
+                md_cells = [c.replace("\n", " ") for c in row]
+                lines.append("| " + " | ".join(md_cells) + " |")
+
+    prof_rows = _profile_comparison_rows((profiles_summary or {}).get("servers") or {}, tr)
+    if prof_rows:
         lines.extend([
             "",
-            f"### {tr['s_rel'].format(base=base_name)}",
+            f"## {tr['s_prof']}",
             "",
-            "| " + " | ".join(tr["h_rel"]) + " |",
-            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| " + " | ".join(tr["h_prof"]) + " |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
         ])
-        for row in rel_rows:
-            md_cells = [c.replace("\n", " ") for c in row]
-            lines.append("| " + " | ".join(md_cells) + " |")
+        for row in prof_rows:
+            lines.append("| " + " | ".join(row) + " |")
 
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -1734,6 +1885,7 @@ def write_pdf_report(
     out_path: Path,
     tr: dict[str, Any],
     gc_analysis: dict[str, Any] | None = None,
+    profiles_summary: dict[str, Any] | None = None,
 ) -> Path | None:
     try:
         from fpdf import FPDF
@@ -1905,76 +2057,77 @@ def write_pdf_report(
         pdf.multi_cell(0, 5.2, ml, border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
     pdf.ln(2)
 
-    section_title(tr["s1"])
-    t1_rows = []
-    for srv in servers.values():
-        c, h = srv.get("cold", {}), srv.get("hot", {})
-        cq, hq = float(c.get("qps", 0)), float(h.get("qps", 0))
-        sp = hq / cq if cq > 0 else 0.0
-        t1_rows.append([
-            srv["display_name"],
-            f"{_fmt_int(cq)} ± {c.get('qps_std', 0):.0f}",
-            f"{c.get('valid_success_pct', 0):.1f}%",
-            f"{_fmt_int(hq)} ± {h.get('qps_std', 0):.0f}",
-            f"{h.get('valid_success_pct', 0):.1f}%",
-            f"{h.get('cache_hit_ratio_pct', 0):.1f}%",
-            f"×{sp:.2f}",
-        ])
-    draw_table(tr["h1"], t1_rows, [32, 34, 21, 36, 21, 22, 20], ["L", "R", "R", "R", "R", "R", "R"])
+    if servers:
+        section_title(tr["s1"])
+        t1_rows = []
+        for srv in servers.values():
+            c, h = srv.get("cold", {}), srv.get("hot", {})
+            cq, hq = float(c.get("qps", 0)), float(h.get("qps", 0))
+            sp = hq / cq if cq > 0 else 0.0
+            t1_rows.append([
+                srv["display_name"],
+                f"{_fmt_int(cq)} ± {c.get('qps_std', 0):.0f}",
+                f"{c.get('valid_success_pct', 0):.1f}%",
+                f"{_fmt_int(hq)} ± {h.get('qps_std', 0):.0f}",
+                f"{h.get('valid_success_pct', 0):.1f}%",
+                f"{h.get('cache_hit_ratio_pct', 0):.1f}%",
+                f"×{sp:.2f}",
+            ])
+        draw_table(tr["h1"], t1_rows, [32, 34, 21, 36, 21, 22, 20], ["L", "R", "R", "R", "R", "R", "R"])
 
-    section_title(tr["s2"])
-    t2_rows = []
-    for srv in servers.values():
-        h = srv.get("hot", {})
-        t2_rows.append([
-            srv["display_name"],
-            f"{h.get('p50_ms', 0):.2f}", f"{h.get('p75_ms', 0):.2f}", f"{h.get('p95_ms', 0):.2f}",
-            f"{h.get('p99_ms', 0):.2f}", f"{h.get('p999_ms', 0):.2f}",
-            f"{h.get('mean_ms', 0):.2f} ± {h.get('std_ms', 0):.2f}", f"{h.get('error_rate_pct', 0):.2f}%",
-        ])
-    draw_table(tr["h2"], t2_rows, [34, 18, 18, 18, 18, 20, 40, 20], ["L", "R", "R", "R", "R", "R", "R", "R"])
+        section_title(tr["s2"])
+        t2_rows = []
+        for srv in servers.values():
+            h = srv.get("hot", {})
+            t2_rows.append([
+                srv["display_name"],
+                f"{h.get('p50_ms', 0):.2f}", f"{h.get('p75_ms', 0):.2f}", f"{h.get('p95_ms', 0):.2f}",
+                f"{h.get('p99_ms', 0):.2f}", f"{h.get('p999_ms', 0):.2f}",
+                f"{h.get('mean_ms', 0):.2f} ± {h.get('std_ms', 0):.2f}", f"{h.get('error_rate_pct', 0):.2f}%",
+            ])
+        draw_table(tr["h2"], t2_rows, [34, 18, 18, 18, 18, 20, 40, 20], ["L", "R", "R", "R", "R", "R", "R", "R"])
 
-    section_title(tr["s3"])
-    t3_rows = []
-    for srv in servers.values():
-        t_map = srv.get("transports", {})
-        row = [srv["display_name"]] + [
-            f"{_fmt_int(t_map[p].get('qps', 0))} / {t_map[p].get('p99_ms', 0):.1f}" if p in t_map else "—"
-            for p in TRANSPORT_ORDER
-        ]
-        t3_rows.append(row)
-    draw_table([tr["h1"][0], "UDP", "TCP", "DoT", "DoH", "DoQ"], t3_rows, [36, 30, 30, 30, 30, 30], ["L", "R", "R", "R", "R", "R"])
+        section_title(tr["s3"])
+        t3_rows = []
+        for srv in servers.values():
+            t_map = srv.get("transports", {})
+            row = [srv["display_name"]] + [
+                f"{_fmt_int(t_map[p].get('qps', 0))} / {t_map[p].get('p99_ms', 0):.1f}" if p in t_map else "—"
+                for p in TRANSPORT_ORDER
+            ]
+            t3_rows.append(row)
+        draw_table([tr["h1"][0], "UDP", "TCP", "DoT", "DoH", "DoQ"], t3_rows, [36, 30, 30, 30, 30, 30], ["L", "R", "R", "R", "R", "R"])
 
-    base_name, rel_rows = _relative_comparison_rows(servers)
-    if rel_rows:
-        pdf.set_font("DejaVu", "B", 9.5)
-        pdf.set_text_color(30, 41, 59)
-        if pdf.get_y() > 268:
-            pdf.add_page()
-        pdf.cell(0, 6.5, tr["s_rel"].format(base=base_name), new_x="LMARGIN", new_y="NEXT")
-        pdf.ln(1)
-        draw_wrapped_table(
-            tr["h_rel"],
-            rel_rows,
-            [30, 20, 20, 19, 19, 19, 19, 19, 21],
-            ["L", "R", "R", "R", "R", "R", "R", "R", "R"],
-            font_size=6.8,
-        )
+        base_name, rel_rows = _relative_comparison_rows(servers)
+        if rel_rows:
+            pdf.set_font("DejaVu", "B", 9.5)
+            pdf.set_text_color(30, 41, 59)
+            if pdf.get_y() > 268:
+                pdf.add_page()
+            pdf.cell(0, 6.5, tr["s_rel"].format(base=base_name), new_x="LMARGIN", new_y="NEXT")
+            pdf.ln(1)
+            draw_wrapped_table(
+                tr["h_rel"],
+                rel_rows,
+                [30, 20, 20, 19, 19, 19, 19, 19, 21],
+                ["L", "R", "R", "R", "R", "R", "R", "R", "R"],
+                font_size=6.8,
+            )
 
-    section_title(tr["s4"])
-    t4_rows = []
-    for srv in servers.values():
-        h = srv.get("hot", {})
-        t4_rows.append([
-            srv["display_name"],
-            f"{h.get('avg_cpu_pct', 0):.1f}% / {h.get('peak_cpu_pct', 0):.1f}%",
-            f"{h.get('cpu_user_pct', 0):.0f}% / {h.get('cpu_sys_pct', 0):.0f}%",
-            f"{srv.get('idle_rss_mb', 0):.0f} / {h.get('peak_rss_mb', 0):.0f} / {h.get('settled_rss_mb', 0):.0f}",
-            f"{h.get('rss_alloc_rate_mb_s', 0):.2f} / {h.get('rss_cleanup_rate_mb_s', 0):.2f}",
-            _fmt_int(h.get("minflt_per_s", 0)),
-            f"{h.get('max_threads', 0):.0f}",
-        ])
-    draw_table(tr["h4"], t4_rows, [30, 27, 25, 38, 30, 20, 16], ["L", "R", "R", "R", "R", "R", "R"])
+        section_title(tr["s4"])
+        t4_rows = []
+        for srv in servers.values():
+            h = srv.get("hot", {})
+            t4_rows.append([
+                srv["display_name"],
+                f"{h.get('avg_cpu_pct', 0):.1f}% / {h.get('peak_cpu_pct', 0):.1f}%",
+                f"{h.get('cpu_user_pct', 0):.0f}% / {h.get('cpu_sys_pct', 0):.0f}%",
+                f"{srv.get('idle_rss_mb', 0):.0f} / {h.get('peak_rss_mb', 0):.0f} / {h.get('settled_rss_mb', 0):.0f}",
+                f"{h.get('rss_alloc_rate_mb_s', 0):.2f} / {h.get('rss_cleanup_rate_mb_s', 0):.2f}",
+                _fmt_int(h.get("minflt_per_s", 0)),
+                f"{h.get('max_threads', 0):.0f}",
+            ])
+        draw_table(tr["h4"], t4_rows, [30, 27, 25, 38, 30, 20, 16], ["L", "R", "R", "R", "R", "R", "R"])
 
     mendako = servers.get("mendako")
     if gc_analysis:
@@ -2005,6 +2158,7 @@ def write_pdf_report(
             pdf.cell(0, 6.5, tr["s5_cpu"], new_x="LMARGIN", new_y="NEXT")
             pdf.ln(1)
             draw_wrapped_table(tr["h5_cpu"], cpu_rows, [10, 96, 24, 24, 32], ["R", "L", "R", "R", "R"], font_size=6.8)
+
     elif mendako and "dotnet_alloc_rate_mb_s" in mendako.get("hot", {}):
         section_title(tr["s5"])
         t5_rows = []
@@ -2025,6 +2179,11 @@ def write_pdf_report(
                 f"{d.get('dotnet_time_in_gc_pct', 0):.2f}%",
             ])
         draw_table(tr["h5"], t5_rows, [26, 26, 28, 22, 22, 40, 22], ["L", "R", "R", "R", "R", "R", "R"])
+
+    prof_rows = _profile_comparison_rows((profiles_summary or {}).get("servers") or {}, tr)
+    if prof_rows:
+        section_title(tr["s_prof"])
+        draw_table(tr["h_prof"], prof_rows, [34, 24, 26, 18, 22, 34, 28], ["L", "R", "R", "R", "R", "R", "R"])
 
     pdf.add_page()
     section_title(tr["s6"])
@@ -2062,6 +2221,7 @@ def render_language_bundle(
     target_dir: Path,
     suffix_in_root: Path | None = None,
     gc_analysis: dict[str, Any] | None = None,
+    profiles_summary: dict[str, Any] | None = None,
 ) -> int:
     tr = TEXTS[lang]
     caps = tr["captions"]
@@ -2069,20 +2229,22 @@ def render_language_bundle(
     servers = summary.get("servers", {})
     meta = summary.get("meta", {})
 
-    ramp_qps_img, ramp_log_img, ramp_res_img = plot_ramp(servers, meta, target_dir, tr)
-    chart_entries: list[tuple[Path, str]] = [
-        (plot_cold_vs_hot(servers, target_dir, tr), caps[0]),
-        (ramp_qps_img, caps[1]),
-        (ramp_log_img, caps[2]),
-        (ramp_res_img, caps[3]),
-        (plot_transports(servers, target_dir, tr), caps[4]),
-        (plot_detailed_percentiles(servers, target_dir, tr), caps[5]),
-        (plot_memory_and_cpu_over_time(servers, target_dir, tr), caps[6]),
-        (plot_cpu_per_core_and_split(servers, meta, target_dir, tr), caps[7]),
-        (plot_memory_alloc_and_cleanup(servers, target_dir, tr), caps[8]),
-    ]
+    chart_entries: list[tuple[Path, str]] = []
+    if servers:
+        ramp_qps_img, ramp_log_img, ramp_res_img = plot_ramp(servers, meta, target_dir, tr)
+        chart_entries.extend([
+            (plot_cold_vs_hot(servers, target_dir, tr), caps[0]),
+            (ramp_qps_img, caps[1]),
+            (ramp_log_img, caps[2]),
+            (ramp_res_img, caps[3]),
+            (plot_transports(servers, target_dir, tr), caps[4]),
+            (plot_detailed_percentiles(servers, target_dir, tr), caps[5]),
+            (plot_memory_and_cpu_over_time(servers, target_dir, tr), caps[6]),
+            (plot_cpu_per_core_and_split(servers, meta, target_dir, tr), caps[7]),
+            (plot_memory_alloc_and_cleanup(servers, target_dir, tr), caps[8]),
+        ])
     gc_img = plot_mendako_gc_diagnostics(gc_analysis, target_dir, tr)
-    if gc_img is None:
+    if gc_img is None and servers:
         gc_img = plot_mendako_dotnet_gc(servers, target_dir, tr)
     if gc_img is not None:
         chart_entries.append((gc_img, caps[9]))
@@ -2092,12 +2254,18 @@ def render_language_bundle(
     cnt_img = plot_mendako_counters_timeline(gc_analysis, target_dir, tr)
     if cnt_img is not None:
         chart_entries.append((cnt_img, tr["c8c_cap_cnt"]))
-    chart_entries.append((plot_radar_and_pareto(servers, target_dir, tr), caps[10]))
+    if servers:
+        chart_entries.append((plot_radar_and_pareto(servers, target_dir, tr), caps[10]))
+    prof_servers = (profiles_summary or {}).get("servers") or {}
+    if prof_servers:
+        prof_img = plot_mendako_profiles(prof_servers, target_dir, tr)
+        if prof_img is not None:
+            chart_entries.append((prof_img, tr["prof_cap"]))
 
     md_path = target_dir / f"REPORT_{lang}.md"
     pdf_path = target_dir / f"REPORT_{lang}.pdf"
-    write_markdown_report(summary, md_path, tr, gc_analysis=gc_analysis)
-    write_pdf_report(summary, chart_entries, pdf_path, tr, gc_analysis=gc_analysis)
+    write_markdown_report(summary, md_path, tr, gc_analysis=gc_analysis, profiles_summary=profiles_summary)
+    write_pdf_report(summary, chart_entries, pdf_path, tr, gc_analysis=gc_analysis, profiles_summary=profiles_summary)
 
     if suffix_in_root is not None:
         (suffix_in_root / f"REPORT_{lang}.md").write_text(md_path.read_text(encoding="utf-8"), encoding="utf-8")
@@ -2117,10 +2285,22 @@ def main() -> None:
 
     results_dir = args.results_dir.resolve()
     summary_path = results_dir / "summary.json"
-    summary = json.loads(summary_path.read_text(encoding="utf-8"))
-    if not summary.get("servers"):
-        print("No server results found in summary.json")
+    summary = (
+        json.loads(summary_path.read_text(encoding="utf-8"))
+        if summary_path.exists()
+        else {"meta": {}, "servers": {}}
+    )
+    profiles_path = results_dir / "profiles_summary.json"
+    profiles_summary = (
+        json.loads(profiles_path.read_text(encoding="utf-8"))
+        if profiles_path.exists()
+        else None
+    )
+    if not summary.get("servers") and not (profiles_summary or {}).get("servers"):
+        print("No server results found in summary.json or profiles_summary.json")
         return
+    if not summary.get("meta") and profiles_summary:
+        summary["meta"] = profiles_summary.get("meta", {})
 
     gc_analysis_path = results_dir / "gc_analysis.json"
     gc_analysis = (
@@ -2132,11 +2312,24 @@ def main() -> None:
     setup_theme()
     langs = ["ru", "en"] if args.lang == "both" else [args.lang]
     if len(langs) == 1:
-        cnt = render_language_bundle(summary, langs[0], results_dir, gc_analysis=gc_analysis)
+        cnt = render_language_bundle(
+            summary,
+            langs[0],
+            results_dir,
+            gc_analysis=gc_analysis,
+            profiles_summary=profiles_summary,
+        )
         print(f"Generated {cnt} charts + REPORT_{langs[0]}.md + REPORT_{langs[0]}.pdf in {results_dir}")
     else:
         for lg in langs:
-            cnt = render_language_bundle(summary, lg, results_dir / lg, suffix_in_root=results_dir, gc_analysis=gc_analysis)
+            cnt = render_language_bundle(
+                summary,
+                lg,
+                results_dir / lg,
+                suffix_in_root=results_dir,
+                gc_analysis=gc_analysis,
+                profiles_summary=profiles_summary,
+            )
             print(f"[{lg.upper()}] Generated {cnt} charts + REPORT_{lg}.pdf in {results_dir / lg}")
 
 
