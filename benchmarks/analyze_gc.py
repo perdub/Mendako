@@ -123,14 +123,56 @@ def parse_dnspyre_summary(stdout: str) -> dict[str, Any]:
     }
 
 
+def _load_counters_json_resilient(text: str) -> Any:
+    """Load `dotnet-counters --format json` output, recovering cleanly if truncated at EOF."""
+    stripped = text.strip()
+    if not stripped:
+        return {}
+    try:
+        return json.loads(stripped)
+    except json.JSONDecodeError:
+        pass
+
+    # If SIGINT truncated the JSON mid-event, trim back to the last complete event object.
+    last_sep = stripped.rfind("},")
+    if last_sep > 0:
+        candidate = stripped[: last_sep + 1] + "]}"
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            pass
+
+    decoder = json.JSONDecoder()
+    events: list[dict[str, Any]] = []
+    idx = stripped.find('"Events"')
+    arr_start = stripped.find("[", idx if idx >= 0 else 0)
+    pos = arr_start + 1 if arr_start >= 0 else 0
+    while pos < len(stripped):
+        nxt = stripped.find("{", pos)
+        if nxt < 0:
+            break
+        try:
+            obj, end = decoder.raw_decode(stripped, nxt)
+            if isinstance(obj, dict):
+                events.append(obj)
+            pos = end
+        except json.JSONDecodeError:
+            pos = nxt + 1
+    return {"Events": events}
+
+
+def _extract_unit_from_name(name: str, explicit_unit: str) -> str:
+    if explicit_unit:
+        return explicit_unit
+    m = re.search(r"\(([^()]+)\)\s*$", name)
+    return m.group(1).strip() if m else ""
+
+
 def parse_dotnet_counters_json(path: Path) -> dict[str, Any]:
     """Parse `dotnet-counters collect --format json` output into counter summaries and timelines."""
     if not path.exists():
         return {}
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
-    except Exception:
-        return {}
+    raw = _load_counters_json_resilient(path.read_text(encoding="utf-8", errors="ignore"))
 
     if isinstance(raw, dict):
         events = raw.get("Events") or raw.get("events") or raw.get("Counters") or []
@@ -158,15 +200,20 @@ def parse_dotnet_counters_json(path: Path) -> dict[str, Any]:
         except (TypeError, ValueError):
             continue
 
+        tags = str(ev.get("tags") or ev.get("Tags") or "").strip()
         ts_str = str(ev.get("timestamp") or ev.get("Timestamp") or "")
-        t_rel = float(len(series.get(name, [])))
+        t_rel = float(len(series.get(f"{name.lower()} [{tags.lower()}]" if tags else name.lower(), [])))
         if ts_str:
             try:
                 from datetime import datetime
                 ts_norm = ts_str.rstrip("Z")
                 if "." in ts_norm:
                     head, frac = ts_norm.split(".", 1)
-                    ts_norm = f"{head}.{frac[:6]}"
+                    if "+" in frac:
+                        f_part, tz_part = frac.split("+", 1)
+                        ts_norm = f"{head}.{f_part[:6]}+{tz_part}"
+                    else:
+                        ts_norm = f"{head}.{frac[:6]}"
                 dt = datetime.fromisoformat(ts_norm)
                 ts_sec = dt.timestamp()
                 if t0 is None:
@@ -175,12 +222,13 @@ def parse_dotnet_counters_json(path: Path) -> dict[str, Any]:
             except Exception:
                 pass
 
-        key = name.lower()
+        key = f"{name.lower()} [{tags.lower()}]" if tags else name.lower()
         series.setdefault(key, []).append((round(t_rel, 2), val))
         if key not in units:
-            units[key] = str(ev.get("unit") or ev.get("Unit") or "")
+            units[key] = _extract_unit_from_name(name, str(ev.get("unit") or ev.get("Unit") or ""))
         if key not in display_names:
-            display_names[key] = str(ev.get("displayName") or ev.get("DisplayName") or name)
+            base_disp = str(ev.get("displayName") or ev.get("DisplayName") or name)
+            display_names[key] = f"{base_disp} [{tags}]" if tags else base_disp
 
     summary_counters: dict[str, Any] = {}
     for key, pts in series.items():
@@ -195,25 +243,78 @@ def parse_dotnet_counters_json(path: Path) -> dict[str, Any]:
             "last": round(vals[-1], 3),
         }
 
-    # Build clean timeline arrays for key counters
-    def pick_series(*candidates: str) -> list[list[float]]:
+    # Build clean timeline arrays for key counters (supporting both legacy DisplayNames and .NET OTel names)
+    def pick_series(*candidates: str, scale: float = 1.0) -> list[list[float]]:
         for cand in candidates:
             for k, pts in series.items():
                 if cand in k:
-                    return [[t, round(v, 3)] for t, v in pts]
+                    return [[t, round(v * scale, 3)] for t, v in pts]
         return []
+
+    alloc_tl = pick_series("allocation rate", "alloc-rate", "dotnet.gc.heap.total_allocated")
+    time_in_gc_tl = pick_series("% time in gc", "time-in-gc")
+    if not time_in_gc_tl:
+        time_in_gc_tl = pick_series("dotnet.gc.pause.time", scale=100.0)
+
+    cpu_tl = pick_series("cpu usage", "cpu-usage")
+    if not cpu_tl:
+        cpu_user = pick_series("dotnet.process.cpu.time", scale=1.0) if not any("cpu.mode=" in k for k in series) else []
+        user_pts = [pts for k, pts in series.items() if "dotnet.process.cpu.time" in k and "cpu.mode=user" in k]
+        sys_pts = [pts for k, pts in series.items() if "dotnet.process.cpu.time" in k and "cpu.mode=system" in k]
+        cpu_cnt_pts = [pts for k, pts in series.items() if "dotnet.process.cpu.count" in k]
+        cpu_count = max(1.0, float(cpu_cnt_pts[0][-1][1])) if cpu_cnt_pts and cpu_cnt_pts[0] else 1.0
+        if user_pts:
+            u_list = user_pts[0]
+            s_list = sys_pts[0] if sys_pts else []
+            for idx, (t, u_val) in enumerate(u_list):
+                s_val = s_list[idx][1] if idx < len(s_list) else 0.0
+                cpu_tl.append([t, round(((u_val + s_val) / cpu_count) * 100.0, 2)])
+        elif cpu_user:
+            cpu_tl = cpu_user
+
+    heap_tl = pick_series("gc heap size", "gc-heap-size")
+    if not heap_tl:
+        gen_series = [pts for k, pts in series.items() if "dotnet.gc.last_collection.heap.size" in k]
+        if gen_series:
+            min_len = min(len(pts) for pts in gen_series)
+            for idx in range(min_len):
+                t = gen_series[0][idx][0]
+                total_mb = sum(pts[idx][1] for pts in gen_series) / (1024.0 * 1024.0)
+                heap_tl.append([t, round(total_mb, 3)])
+
+    ws_tl = pick_series("working set", "working-set")
+    if not ws_tl:
+        ws_tl = pick_series("dotnet.process.memory.working_set", scale=1.0 / (1024.0 * 1024.0))
 
     return {
         "counters": summary_counters,
         "timelines": {
-            "alloc_rate_b_s": pick_series("allocation rate", "alloc-rate"),
-            "gc_heap_mb": pick_series("gc heap size", "gc-heap-size"),
-            "time_in_gc_pct": pick_series("% time in gc", "time-in-gc"),
-            "cpu_usage_pct": pick_series("cpu usage", "cpu-usage"),
-            "working_set_mb": pick_series("working set", "working-set"),
-            "gen0_gc_count": pick_series("gen 0 gc count", "gen-0-gc-count"),
-            "gen1_gc_count": pick_series("gen 1 gc count", "gen-1-gc-count"),
-            "gen2_gc_count": pick_series("gen 2 gc count", "gen-2-gc-count"),
+            "alloc_rate_b_s": alloc_tl,
+            "gc_heap_mb": heap_tl,
+            "time_in_gc_pct": time_in_gc_tl,
+            "cpu_usage_pct": cpu_tl,
+            "working_set_mb": ws_tl,
+            "gen0_gc_count": pick_series("gen 0 gc count", "gen-0-gc-count")
+            or [
+                [t, round(v, 3)]
+                for k, pts in series.items()
+                if "dotnet.gc.collections" in k and "gc.heap.generation=gen0" in k
+                for t, v in pts
+            ],
+            "gen1_gc_count": pick_series("gen 1 gc count", "gen-1-gc-count")
+            or [
+                [t, round(v, 3)]
+                for k, pts in series.items()
+                if "dotnet.gc.collections" in k and "gc.heap.generation=gen1" in k
+                for t, v in pts
+            ],
+            "gen2_gc_count": pick_series("gen 2 gc count", "gen-2-gc-count")
+            or [
+                [t, round(v, 3)]
+                for k, pts in series.items()
+                if "dotnet.gc.collections" in k and "gc.heap.generation=gen2" in k
+                for t, v in pts
+            ],
         },
     }
 
@@ -854,7 +955,7 @@ def run_one_diagnostic_pass(
             f"\n=== [Diagnostics pass {pass_idx + 1}/{total_passes}] Starting isolated Mendako instance ===",
             flush=True,
         )
-        # Share host PID namespace + /tmp so all dotnet-* tools attach reliably via -p <host_pid>.
+        # Share host PID namespace, disable seccomp/apparmor & mount /tmp so createdump and all dotnet-* tools work cleanly.
         inst = start_mendako(
             work_dir=work_dir,
             server_cpus=args.server_cpus,
@@ -863,7 +964,13 @@ def run_one_diagnostic_pass(
             mendako_target=mendako_target,
             sample_blocked=sample_blocked,
             extra_env={"DOTNET_EnableDiagnostics": "1"},
-            extra_docker_args=["--pid=host", "--cap-add=SYS_PTRACE", "-v", "/tmp:/tmp"],
+            extra_docker_args=[
+                "--pid=host",
+                "--cap-add=SYS_PTRACE",
+                "--security-opt", "seccomp=unconfined",
+                "--security-opt", "apparmor=unconfined",
+                "-v", "/tmp:/tmp",
+            ],
         )
         host_pid = resolve_mendako_host_pid(inst)
         diag_sock = wait_for_pid_socket(host_pid, container_id=inst.container_id, timeout_s=30.0)
@@ -944,8 +1051,17 @@ def run_one_diagnostic_pass(
 
         counters_stdout = ""
         try:
-            send_sigint(counters_proc, use_sudo)
-            counters_stdout, _ = counters_proc.communicate(timeout=20)
+            if counters_proc.stdin:
+                try:
+                    counters_proc.stdin.write("q\n")
+                    counters_proc.stdin.flush()
+                except Exception:
+                    pass
+            try:
+                counters_stdout, _ = counters_proc.communicate(timeout=8)
+            except subprocess.TimeoutExpired:
+                send_sigint(counters_proc, use_sudo)
+                counters_stdout, _ = counters_proc.communicate(timeout=15)
         except subprocess.TimeoutExpired:
             if use_sudo:
                 subprocess.run(["sudo", "-n", "pkill", "-TERM", "-P", str(counters_proc.pid)], capture_output=True)
@@ -967,14 +1083,14 @@ def run_one_diagnostic_pass(
             subprocess.run(["sudo", "-n", "chmod", "0644", str(counters_json)], capture_output=True)
         counters_parsed = parse_dotnet_counters_json(counters_json)
 
-        # 1b. dotnet-trace (cpu-sampling) + dotnet-stack
+        # 1b. dotnet-trace (dotnet-sampled-thread-time) + dotnet-stack
         cpu_trace_path = gc_dir / "mendako_cpu.nettrace"
-        print(f"  -> [2/5] Collecting CPU call-stack profile (dotnet-trace --profile cpu-sampling, {trace_secs}s)...", flush=True)
+        print(f"  -> [2/5] Collecting CPU call-stack profile (dotnet-trace --profile dotnet-sampled-thread-time, {trace_secs}s)...", flush=True)
         cpu_trace_cmd = build_diag_cmd(
             [
                 trace_bin, "collect",
                 "-p", str(host_pid),
-                "--profile", "cpu-sampling",
+                "--profile", "dotnet-sampled-thread-time",
                 "--duration", dur_str,
                 "--output", str(cpu_trace_path),
             ],
@@ -1179,7 +1295,7 @@ def run_one_diagnostic_pass(
                 "captured": stack_captured,
             },
             "cpu_profile": {
-                "profile": "cpu-sampling",
+                "profile": "dotnet-sampled-thread-time",
                 "file": str(cpu_trace_path.relative_to(out_dir)) if cpu_trace_path.exists() else None,
                 "speedscope_file": str(speedscope_path.relative_to(out_dir)) if speedscope_path.exists() else None,
                 "size_mb": cpu_trace_size_mb,

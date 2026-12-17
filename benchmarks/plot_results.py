@@ -1593,7 +1593,7 @@ def _gc_diag_rows(
         [
             "dotnet-trace",
             f"gc={trace_info.get('size_mb', 0):.2f} MB, cpu={cpu_info.get('size_mb', 0):.2f} MB",
-            f"gc-collect + cpu-sampling ({gc_analysis.get('trace_duration_s', 0)}s, p99={load_info.get('p99_ms', 0):.2f} ms)",
+            f"gc-collect + {cpu_info.get('profile') or 'dotnet-sampled-thread-time'} ({gc_analysis.get('trace_duration_s', 0)}s, p99={load_info.get('p99_ms', 0):.2f} ms)",
         ],
         [
             "dotnet-stack",
@@ -1619,12 +1619,18 @@ def _gc_diag_rows(
         mx_val = float(entry.get("max", 0.0))
         lst_val = float(entry.get("last", 0.0))
         unit = str(entry.get("unit") or "")
-        if "allocation rate" in k or "alloc-rate" in k:
+        if "allocation rate" in k or "alloc-rate" in k or "total_allocated" in k or unit == "By / 1 sec":
             m_val /= 1024.0 * 1024.0
             s_val /= 1024.0 * 1024.0
             mx_val /= 1024.0 * 1024.0
             lst_val /= 1024.0 * 1024.0
             unit = "MB / sec"
+        elif unit == "By":
+            m_val /= 1024.0 * 1024.0
+            s_val /= 1024.0 * 1024.0
+            mx_val /= 1024.0 * 1024.0
+            lst_val /= 1024.0 * 1024.0
+            unit = "MB"
         counter_rows.append([
             str(entry.get("display_name") or k),
             f"{m_val:,.2f} ± {s_val:.2f}",
