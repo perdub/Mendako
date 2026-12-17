@@ -199,8 +199,7 @@ jobs:
           retention-days: 3
 
   benchmark:
-    needs: [prepare, diagnostics]
-    if: always() && needs.prepare.result == 'success' && (needs.diagnostics.result == 'success' || needs.diagnostics.result == 'skipped')
+    needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
