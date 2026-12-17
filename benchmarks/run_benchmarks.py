@@ -144,7 +144,6 @@ def run_dnspyre(
     probability: float | None = None,
     instance: ServerInstance | None = None,
     settle_secs: float = 0.0,
-    collect_dotnet: bool = False,
     work_dir: Path | None = None,
 ) -> dict[str, Any]:
     cmd = [
@@ -172,7 +171,6 @@ def run_dnspyre(
         ResourceSampler(
             instance,
             interval=0.25,
-            collect_dotnet=collect_dotnet,
             work_dir=work_dir,
         )
         if instance
@@ -272,7 +270,7 @@ def run_cold_sharded(
     probe_file.write_text("\n".join(probe_pool) + "\n", encoding="utf-8")
 
     reset_upstream_counter()
-    sampler = ResourceSampler(instance, interval=0.25, collect_dotnet=True, work_dir=work_dir)
+    sampler = ResourceSampler(instance, interval=0.25, work_dir=work_dir)
     sampler.start()
     t0 = time.perf_counter()
     procs: list[subprocess.Popen[str]] = []
@@ -413,16 +411,6 @@ def aggregate_metrics(samples: list[dict[str, Any]]) -> dict[str, Any]:
         "nonvol_ctx_per_s",
         "max_threads",
         "upstream_misses",
-        "dotnet_alloc_rate_mb_s",
-        "dotnet_gc_cleanup_rate_mb_s",
-        "dotnet_gc_heap_mb",
-        "dotnet_loh_mb",
-        "dotnet_gen0_gc_per_s",
-        "dotnet_gen1_gc_per_s",
-        "dotnet_gen2_gc_per_s",
-        "dotnet_time_in_gc_pct",
-        "dotnet_tp_threads",
-        "dotnet_tp_queue_len",
     ]
     out: dict[str, Any] = {"repeats": len(samples), "raw": samples}
     for k in numeric_keys:
@@ -623,7 +611,6 @@ def run_one_pass_for_server(
             duration=hot_dur,
             instance=inst,
             settle_secs=2.0,
-            collect_dotnet=True,
             work_dir=work_dir,
         )
         hot_probe = run_micro_probe(
@@ -680,7 +667,6 @@ def run_one_pass_for_server(
                     concurrency=16,
                     duration=tr_dur,
                     instance=inst,
-                    collect_dotnet=(proto in ("udp", "dot", "doh", "doq")),
                     work_dir=work_dir,
                 )
             except Exception as exc:

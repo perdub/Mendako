@@ -139,6 +139,13 @@ TEXTS: dict[str, dict[str, Any]] = {
         "c8_ylabel2r": "Частота сборок GC (сборок / сек)",
         "c8_ylabel2": "Размер управляемой памяти (МБ)",
         "c8_title2": "Mendako .NET: Куча (Heap/LOH) и поколения GC",
+        "c8_diag_title1": "Mendako .NET: Сегменты GC-кучи (dotnet-dump eeheap -gc)",
+        "c8_diag_ylabel1": "Размер (МБ)",
+        "c8_diag_title2": "Mendako .NET: Топ живых типов в куче (dotnet-gcdump)",
+        "c8_diag_xlabel2": "Занимаемая память (МБ)",
+        "s5_diag": "5. Анализ работы .NET GC (dotnet-trace / dotnet-gcdump / dotnet-dump)",
+        "h5_diag": ["Инструмент", "Артефакт / статус", "Основные показатели"],
+        "h5_types": ["Тип .NET", "Память (МБ)", "Экземпляров"],
         # 09
         "c9_cats": ["Холодный\nRPS", "Горячий\nRPS", "Низкая p99\nзадержка", "Экономия\nпамяти", "Эффективность\nCPU"],
         "c9_title1": "Интегральный профиль серверов (больше = лучше)",
@@ -272,6 +279,13 @@ TEXTS: dict[str, dict[str, Any]] = {
         "c8_ylabel2r": "GC Collections / sec",
         "c8_ylabel2": "Managed Memory Size (MB)",
         "c8_title2": "Mendako .NET: Heap / LOH & GC Generations",
+        "c8_diag_title1": "Mendako .NET: GC Heap Segments (dotnet-dump eeheap -gc)",
+        "c8_diag_ylabel1": "Size (MB)",
+        "c8_diag_title2": "Mendako .NET: Top Retained Managed Types (dotnet-gcdump)",
+        "c8_diag_xlabel2": "Retained Size (MB)",
+        "s5_diag": "5. Standalone .NET GC Analysis (dotnet-trace / dotnet-gcdump / dotnet-dump)",
+        "h5_diag": ["Tool", "Artifact / Status", "Key Findings"],
+        "h5_types": ["Managed Type", "Size (MB)", "Objects"],
         # 09
         "c9_cats": ["Cold\nRPS", "Hot\nRPS", "Low p99\nLatency", "Memory\nEfficiency", "CPU\nEfficiency"],
         "c9_title1": "Normalized Server Profile (higher = better)",
@@ -1046,6 +1060,81 @@ def plot_memory_alloc_and_cleanup(servers: dict[str, Any], out_dir: Path, tr: di
     return out
 
 
+def plot_mendako_gc_diagnostics(gc_analysis: dict[str, Any] | None, out_dir: Path, tr: dict[str, Any]) -> Path | None:
+    if not gc_analysis:
+        return None
+    dump_info = gc_analysis.get("dotnet_dump", {}) or {}
+    gcdump_info = gc_analysis.get("dotnet_gcdump", {}) or {}
+    top_types = (gcdump_info.get("top_types") or dump_info.get("dumpheap_top_types") or [])[:10]
+
+    seg_labels = ["Gen0", "Gen1", "Gen2", "LOH", "POH", "Total GC"]
+    seg_vals = [
+        float(dump_info.get("gen0_mb", 0.0)),
+        float(dump_info.get("gen1_mb", 0.0)),
+        float(dump_info.get("gen2_mb", 0.0)),
+        float(dump_info.get("loh_mb", 0.0)),
+        float(dump_info.get("poh_mb", 0.0)),
+        float(dump_info.get("gc_heap_mb", 0.0)),
+    ]
+    if sum(seg_vals) <= 0 and not top_types:
+        return None
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15.0, 5.8))
+
+    colors = ["#22C55E", "#3B82F6", "#6366F1", "#A855F7", "#EC4899", "#0F172A"]
+    x = np.arange(len(seg_labels))
+    bars = ax1.bar(x, seg_vals, width=0.55, color=colors, alpha=0.9)
+    for b in bars:
+        h = b.get_height()
+        ax1.annotate(
+            f"{h:.2f}",
+            xy=(b.get_x() + b.get_width() / 2, h),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="center",
+            fontsize=8,
+        )
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(seg_labels)
+    ax1.set_ylim(0, max(seg_vals + [1.0]) * 1.2)
+    ax1.set_ylabel(tr["c8_diag_ylabel1"])
+    ax1.set_title(tr["c8_diag_title1"], pad=10, fontweight="bold")
+
+    if top_types:
+        shown = list(reversed(top_types))
+        t_names = [
+            (t["type"] if len(t["type"]) <= 38 else "…" + t["type"][-37:])
+            for t in shown
+        ]
+        t_mbs = [float(t.get("mb", 0.0)) for t in shown]
+        t_cnts = [int(t.get("count", 0)) for t in shown]
+        y = np.arange(len(shown))
+        hbars = ax2.barh(y, t_mbs, color="#2563EB", alpha=0.88)
+        for i, b in enumerate(hbars):
+            w = b.get_width()
+            ax2.annotate(
+                f"{w:.2f} MB ({t_cnts[i]:,})",
+                xy=(w, b.get_y() + b.get_height() / 2),
+                xytext=(4, 0),
+                textcoords="offset points",
+                va="center",
+                fontsize=7.5,
+            )
+        ax2.set_yticks(y)
+        ax2.set_yticklabels(t_names, fontsize=7.8)
+        ax2.set_xlim(0, max(t_mbs + [0.1]) * 1.38)
+        ax2.set_xlabel(tr["c8_diag_xlabel2"])
+        ax2.set_title(tr["c8_diag_title2"], pad=10, fontweight="bold")
+    else:
+        ax2.axis("off")
+
+    fig.tight_layout()
+    out = out_dir / "08_mendako_dotnet_gc.png"
+    fig.savefig(out)
+    plt.close(fig)
+    return out
+
+
 def plot_mendako_dotnet_gc(servers: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> Path | None:
     mendako = servers.get("mendako")
     if not mendako:
@@ -1207,7 +1296,43 @@ def _format_host_lines(meta: dict[str, Any], tr: dict[str, Any]) -> list[str]:
     return [line1, line2]
 
 
-def write_markdown_report(summary: dict[str, Any], out_path: Path, tr: dict[str, Any]) -> None:
+def _gc_diag_rows(gc_analysis: dict[str, Any]) -> tuple[list[list[str]], list[list[str]]]:
+    trace_info = gc_analysis.get("dotnet_trace", {}) or {}
+    gcdump_info = gc_analysis.get("dotnet_gcdump", {}) or {}
+    dump_info = gc_analysis.get("dotnet_dump", {}) or {}
+    load_info = gc_analysis.get("load", {}) or {}
+
+    tool_rows = [
+        [
+            "dotnet-trace",
+            f"{trace_info.get('file') or 'none'} ({trace_info.get('size_mb', 0):.2f} MB)",
+            f"profile={trace_info.get('profile', 'gc-collect')}, dur={gc_analysis.get('trace_duration_s', 0)}s, load={load_info.get('qps', 0):,.0f} RPS (p99={load_info.get('p99_ms', 0):.2f} ms)",
+        ],
+        [
+            "dotnet-gcdump",
+            f"{gcdump_info.get('file') or 'none'} ({gcdump_info.get('size_mb', 0):.2f} MB)",
+            f"live={gcdump_info.get('total_mb', 0):.2f} MB, objects={gcdump_info.get('total_objects', 0):,}",
+        ],
+        [
+            "dotnet-dump",
+            f"eeheap+dumpheap ({dump_info.get('dump_size_mb', 0):.1f} MB)",
+            f"GC Heap={dump_info.get('gc_heap_mb', 0):.2f} MB (Gen0={dump_info.get('gen0_mb', 0):.2f}, Gen1={dump_info.get('gen1_mb', 0):.2f}, Gen2={dump_info.get('gen2_mb', 0):.2f}, LOH={dump_info.get('loh_mb', 0):.2f}, POH={dump_info.get('poh_mb', 0):.2f}), threads={dump_info.get('thread_count', 0)}",
+        ],
+    ]
+    top_types = (gcdump_info.get("top_types") or dump_info.get("dumpheap_top_types") or [])[:10]
+    type_rows = [
+        [t["type"], f"{t.get('mb', 0):.3f}", f"{t.get('count', 0):,}"]
+        for t in top_types
+    ]
+    return tool_rows, type_rows
+
+
+def write_markdown_report(
+    summary: dict[str, Any],
+    out_path: Path,
+    tr: dict[str, Any],
+    gc_analysis: dict[str, Any] | None = None,
+) -> None:
     meta = summary.get("meta", {})
     servers = summary.get("servers", {})
     host_lines = _format_host_lines(meta, tr)
@@ -1257,7 +1382,16 @@ def write_markdown_report(summary: dict[str, Any], out_path: Path, tr: dict[str,
         )
 
     mendako = servers.get("mendako")
-    if mendako and "dotnet_alloc_rate_mb_s" in mendako.get("hot", {}):
+    if gc_analysis:
+        tool_rows, type_rows = _gc_diag_rows(gc_analysis)
+        lines.extend(["", f"## {tr['s5_diag']}", "", "| " + " | ".join(tr["h5_diag"]) + " |", "| --- | --- | --- |"])
+        for row in tool_rows:
+            lines.append(f"| {row[0]} | {row[1]} | {row[2]} |")
+        if type_rows:
+            lines.extend(["", "| " + " | ".join(tr["h5_types"]) + " |", "| --- | ---: | ---: |"])
+            for row in type_rows:
+                lines.append(f"| `{row[0]}` | {row[1]} | {row[2]} |")
+    elif mendako and "dotnet_alloc_rate_mb_s" in mendako.get("hot", {}):
         lines.extend(["", f"## {tr['s5']}", "", "| " + " | ".join(tr["h5"]) + " |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"])
         rows_src = [("Cold UDP", mendako.get("cold", {})), ("Hot UDP", mendako.get("hot", {}))]
         for proto in TRANSPORT_ORDER:
@@ -1298,6 +1432,7 @@ def write_pdf_report(
     chart_entries: list[tuple[Path, str]],
     out_path: Path,
     tr: dict[str, Any],
+    gc_analysis: dict[str, Any] | None = None,
 ) -> Path | None:
     try:
         from fpdf import FPDF
@@ -1465,7 +1600,17 @@ def write_pdf_report(
     draw_table(tr["h4"], t4_rows, [30, 27, 25, 38, 30, 20, 16], ["L", "R", "R", "R", "R", "R", "R"])
 
     mendako = servers.get("mendako")
-    if mendako and "dotnet_alloc_rate_mb_s" in mendako.get("hot", {}):
+    if gc_analysis:
+        section_title(tr["s5_diag"])
+        tool_rows, type_rows = _gc_diag_rows(gc_analysis)
+        draw_table(tr["h5_diag"], tool_rows, [28, 48, 110], ["L", "L", "L"])
+        if type_rows:
+            trimmed_types = [
+                [r[0] if len(r[0]) <= 55 else "…" + r[0][-54:], r[1], r[2]]
+                for r in type_rows
+            ]
+            draw_table(tr["h5_types"], trimmed_types, [120, 33, 33], ["L", "R", "R"])
+    elif mendako and "dotnet_alloc_rate_mb_s" in mendako.get("hot", {}):
         section_title(tr["s5"])
         t5_rows = []
         rows_src = [("Cold UDP", mendako.get("cold", {})), ("Hot UDP", mendako.get("hot", {}))]
@@ -1516,7 +1661,13 @@ def write_pdf_report(
     return out_path
 
 
-def render_language_bundle(summary: dict[str, Any], lang: str, target_dir: Path, suffix_in_root: Path | None = None) -> int:
+def render_language_bundle(
+    summary: dict[str, Any],
+    lang: str,
+    target_dir: Path,
+    suffix_in_root: Path | None = None,
+    gc_analysis: dict[str, Any] | None = None,
+) -> int:
     tr = TEXTS[lang]
     caps = tr["captions"]
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -1535,15 +1686,17 @@ def render_language_bundle(summary: dict[str, Any], lang: str, target_dir: Path,
         (plot_cpu_per_core_and_split(servers, meta, target_dir, tr), caps[7]),
         (plot_memory_alloc_and_cleanup(servers, target_dir, tr), caps[8]),
     ]
-    gc_img = plot_mendako_dotnet_gc(servers, target_dir, tr)
+    gc_img = plot_mendako_gc_diagnostics(gc_analysis, target_dir, tr)
+    if gc_img is None:
+        gc_img = plot_mendako_dotnet_gc(servers, target_dir, tr)
     if gc_img is not None:
         chart_entries.append((gc_img, caps[9]))
     chart_entries.append((plot_radar_and_pareto(servers, target_dir, tr), caps[10]))
 
     md_path = target_dir / f"REPORT_{lang}.md"
     pdf_path = target_dir / f"REPORT_{lang}.pdf"
-    write_markdown_report(summary, md_path, tr)
-    write_pdf_report(summary, chart_entries, pdf_path, tr)
+    write_markdown_report(summary, md_path, tr, gc_analysis=gc_analysis)
+    write_pdf_report(summary, chart_entries, pdf_path, tr, gc_analysis=gc_analysis)
 
     if suffix_in_root is not None:
         (suffix_in_root / f"REPORT_{lang}.md").write_text(md_path.read_text(encoding="utf-8"), encoding="utf-8")
@@ -1568,14 +1721,21 @@ def main() -> None:
         print("No server results found in summary.json")
         return
 
+    gc_analysis_path = results_dir / "gc_analysis.json"
+    gc_analysis = (
+        json.loads(gc_analysis_path.read_text(encoding="utf-8"))
+        if gc_analysis_path.exists()
+        else None
+    )
+
     setup_theme()
     langs = ["ru", "en"] if args.lang == "both" else [args.lang]
     if len(langs) == 1:
-        cnt = render_language_bundle(summary, langs[0], results_dir)
+        cnt = render_language_bundle(summary, langs[0], results_dir, gc_analysis=gc_analysis)
         print(f"Generated {cnt} charts + REPORT_{langs[0]}.md + REPORT_{langs[0]}.pdf in {results_dir}")
     else:
         for lg in langs:
-            cnt = render_language_bundle(summary, lg, results_dir / lg, suffix_in_root=results_dir)
+            cnt = render_language_bundle(summary, lg, results_dir / lg, suffix_in_root=results_dir, gc_analysis=gc_analysis)
             print(f"[{lg.upper()}] Generated {cnt} charts + REPORT_{lg}.pdf in {results_dir / lg}")
 
 

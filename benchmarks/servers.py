@@ -372,63 +372,11 @@ def sample_docker_stats(container_id: str) -> tuple[float, float] | None:
         return None
 
 
-class MendakoRuntimeGcMonitor:
-    """Exact .NET managed allocation & GC cleanup rate via Mendako /api/metrics/runtime."""
-
-    def __init__(self, session: HttpSession) -> None:
-        self.session = session
-        self.before: dict[str, Any] | None = None
-
-    def start(self) -> None:
-        try:
-            res = self.session.request_json("GET", "/api/metrics/runtime", timeout=5)
-            if isinstance(res, dict):
-                self.before = res
-        except Exception:
-            self.before = None
-
-    def stop_and_parse(self, active_duration_s: float) -> dict[str, float]:
-        if self.before is None:
-            return {}
-        try:
-            after = self.session.request_json("GET", "/api/metrics/runtime", timeout=5)
-            if not isinstance(after, dict):
-                return {}
-        except Exception:
-            return {}
-
-        dur = max(0.05, active_duration_s)
-        alloc_delta_bytes = max(0, int(after.get("totalAllocatedBytes", 0)) - int(self.before.get("totalAllocatedBytes", 0)))
-        alloc_mb_s = alloc_delta_bytes / (1024.0 * 1024.0) / dur
-        heap_before = float(self.before.get("gcHeapMb", 0.0))
-        heap_after = float(after.get("gcHeapMb", 0.0))
-        heap_delta_mb = heap_after - heap_before
-        cleanup_mb_s = max(0.0, alloc_mb_s - (heap_delta_mb / dur))
-
-        gen0_delta = max(0, int(after.get("gen0Collections", 0)) - int(self.before.get("gen0Collections", 0)))
-        gen1_delta = max(0, int(after.get("gen1Collections", 0)) - int(self.before.get("gen1Collections", 0)))
-        gen2_delta = max(0, int(after.get("gen2Collections", 0)) - int(self.before.get("gen2Collections", 0)))
-
-        return {
-            "dotnet_alloc_rate_mb_s": round(alloc_mb_s, 3),
-            "dotnet_gc_cleanup_rate_mb_s": round(cleanup_mb_s, 3),
-            "dotnet_gc_heap_mb": round(heap_after, 2),
-            "dotnet_loh_mb": round(float(after.get("gcLohMb", 0.0)), 2),
-            "dotnet_gen0_gc_per_s": round(gen0_delta / dur, 3),
-            "dotnet_gen1_gc_per_s": round(gen1_delta / dur, 3),
-            "dotnet_gen2_gc_per_s": round(gen2_delta / dur, 3),
-            "dotnet_time_in_gc_pct": round(float(after.get("gcPauseTimePct", 0.0)), 3),
-            "dotnet_tp_threads": float(after.get("threadPoolThreads", 0)),
-            "dotnet_tp_queue_len": float(after.get("threadPoolPendingWorkItems", 0)),
-        }
-
-
 class ResourceSampler:
     def __init__(
         self,
         instance: ServerInstance,
         interval: float = 0.25,
-        collect_dotnet: bool = False,
         work_dir: Path | None = None,
     ) -> None:
         self.instance = instance
@@ -453,14 +401,8 @@ class ResourceSampler:
         self._clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"]) if hasattr(os, "sysconf") else 100
         self.thread = threading.Thread(target=self._run, daemon=True)
 
-        self.dotnet_monitor: MendakoRuntimeGcMonitor | None = None
-        if collect_dotnet and instance.endpoint.name == "mendako" and instance.http_session is not None:
-            self.dotnet_monitor = MendakoRuntimeGcMonitor(instance.http_session)
-
     def start(self) -> None:
         self._start_ts = time.perf_counter()
-        if self.dotnet_monitor is not None:
-            self.dotnet_monitor.start()
         self.thread.start()
 
     def stop(self, settle_secs: float = 0.0) -> dict[str, Any]:
@@ -479,7 +421,6 @@ class ResourceSampler:
         self.thread.join(timeout=6)
 
         active_dur = max(0.25, self._load_end_ts - self._start_ts)
-        dotnet_stats = self.dotnet_monitor.stop_and_parse(active_dur) if self.dotnet_monitor else {}
 
         avg_cpu = sum(self.cpu_samples) / len(self.cpu_samples) if self.cpu_samples else 0.0
         peak_cpu = max(self.cpu_samples) if self.cpu_samples else 0.0
@@ -553,7 +494,6 @@ class ResourceSampler:
             "rss_timeline": [[t, v] for t, v in self.rss_timeline],
             "cpu_timeline": [[t, v] for t, v in self.cpu_timeline],
         }
-        out.update(dotnet_stats)
         return out
 
     def _run(self) -> None:
@@ -628,6 +568,8 @@ def start_mendako(
     upstream_port: int,
     mendako_target: Path | str = "mendako:bench",
     sample_blocked: str | None = None,
+    extra_env: dict[str, str] | None = None,
+    extra_docker_args: list[str] | None = None,
 ) -> ServerInstance:
     run_dir = work_dir / f"run_mendako_{uuid.uuid4().hex[:8]}"
     data_dir = run_dir / "data"
@@ -660,6 +602,8 @@ def start_mendako(
         env["DOTNET_TieredPGO"] = "1"
         env["DOTNET_ReadyToRun"] = "1"
         env["DOTNET_GCHeapHardLimit"] = "0x80000000"
+        if extra_env:
+            env.update(extra_env)
 
         cmd = ["taskset", "-c", server_cpus, "dotnet", str(dll_path)]
         log_fp = log_path.open("w", encoding="utf-8")
@@ -688,38 +632,41 @@ def start_mendako(
         )
     else:
         image_name = str(mendako_target)
-        cid = subprocess.check_output(
-            [
-                "docker",
-                "run",
-                "-d",
-                "--rm",
-                "--network=host",
-                f"--cpuset-cpus={server_cpus}",
-                "--memory=2g",
-                "-e", "MENDAKO_DATA_DIR=/data",
-                "-e", "WebServer__HttpPort=21080",
-                "-e", "WebServer__HttpsPort=21443",
-                "-e", "ASPNETCORE_URLS=http://127.0.0.1:21080;https://127.0.0.1:21443",
-                "-e", "ASPNETCORE_ENVIRONMENT=Production",
-                "-e", "Logging__LogLevel__Default=Warning",
-                "-e", "Logging__LogLevel__Microsoft.AspNetCore=Warning",
-                "-e", "WebServer__DisableHttpsRedirection=true",
-                "-e", "Ingress__Disable=true",
-                "-e", "Dns__ListenAddress=127.0.0.1",
-                "-e", "Dns__Port=21053",
-                "-e", "Dns__DotPort=21853",
-                "-e", "Dns__DoqPort=21853",
-                "-e", "Dns__QueryLogging=false",
-                "-e", "DOTNET_gcServer=1",
-                "-e", "DOTNET_TieredPGO=1",
-                "-e", "DOTNET_ReadyToRun=1",
-                "-e", "DOTNET_GCHeapHardLimit=0x80000000",
-                "-v", f"{data_dir}:/data",
-                image_name,
-            ],
-            text=True,
-        ).strip()
+        docker_cmd = [
+            "docker",
+            "run",
+            "-d",
+            "--rm",
+            "--network=host",
+            f"--cpuset-cpus={server_cpus}",
+            "--memory=2g",
+            "-e", "MENDAKO_DATA_DIR=/data",
+            "-e", "WebServer__HttpPort=21080",
+            "-e", "WebServer__HttpsPort=21443",
+            "-e", "ASPNETCORE_URLS=http://127.0.0.1:21080;https://127.0.0.1:21443",
+            "-e", "ASPNETCORE_ENVIRONMENT=Production",
+            "-e", "Logging__LogLevel__Default=Warning",
+            "-e", "Logging__LogLevel__Microsoft.AspNetCore=Warning",
+            "-e", "WebServer__DisableHttpsRedirection=true",
+            "-e", "Ingress__Disable=true",
+            "-e", "Dns__ListenAddress=127.0.0.1",
+            "-e", "Dns__Port=21053",
+            "-e", "Dns__DotPort=21853",
+            "-e", "Dns__DoqPort=21853",
+            "-e", "Dns__QueryLogging=false",
+            "-e", "DOTNET_gcServer=1",
+            "-e", "DOTNET_TieredPGO=1",
+            "-e", "DOTNET_ReadyToRun=1",
+            "-e", "DOTNET_GCHeapHardLimit=0x80000000",
+            "-v", f"{data_dir}:/data",
+        ]
+        if extra_env:
+            for k, v in extra_env.items():
+                docker_cmd.extend(["-e", f"{k}={v}"])
+        if extra_docker_args:
+            docker_cmd.extend(extra_docker_args)
+        docker_cmd.append(image_name)
+        cid = subprocess.check_output(docker_cmd, text=True).strip()
         inst = ServerInstance(
             endpoint=ServerEndpoint(
                 name="mendako",
