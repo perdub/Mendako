@@ -30,7 +30,7 @@ namespace Mendako.Scripts
             return MefHostServices.Create(assemblies);
         });
 
-        private readonly Lazy<IReadOnlyList<MetadataReference>> _references = new(ScriptCompiler.GetMetadataReferences);
+        private readonly Lazy<IReadOnlyList<MetadataReference>> _references = new(RoslynScriptCompiler.GetMetadataReferences);
         private readonly Lazy<ProviderCatalog> _providers = new(DiscoverProviders);
 
         public ScriptLanguageSession CreateSession()

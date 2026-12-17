@@ -1,13 +1,11 @@
 ﻿using System.Collections.Concurrent;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text;
 using Mendako.Utils;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyModel;
 
 namespace Mendako.Scripts
 {
@@ -46,11 +44,6 @@ namespace Mendako.Scripts
             _assembliesDirectory = string.IsNullOrWhiteSpace(assembliesDirectory)
                 ? AppPaths.AssembliesDirectory
                 : assembliesDirectory;
-        }
-
-        public static IReadOnlyList<MetadataReference> GetMetadataReferences()
-        {
-            return GetReferences();
         }
 
         public string ComputeContentHash(string sourceCode)
@@ -92,7 +85,7 @@ namespace Mendako.Scripts
                 }
             }
 
-            var assemblyBytes = EmitAssemblyBytes(sourceCode, $"mendako.runtime.plugin.{Guid.NewGuid():N}");
+            var assemblyBytes = CompileWithRoslyn(sourceCode, $"mendako.runtime.plugin.{Guid.NewGuid():N}");
             if (!string.IsNullOrWhiteSpace(targetDir))
             {
                 Directory.CreateDirectory(targetDir);
@@ -248,32 +241,11 @@ namespace Mendako.Scripts
             }
         }
 
-        private static byte[] EmitAssemblyBytes(string sourceCode, string assemblyName)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static byte[] CompileWithRoslyn(string sourceCode, string assemblyName)
         {
-            var syntaxTree = CSharpSyntaxTree.ParseText(sourceCode, new CSharpParseOptions(LanguageVersion.Latest));
-            var usings = CSharpSyntaxTree.ParseText(GlobalUsings, new CSharpParseOptions(LanguageVersion.Latest));
-            var references = GetReferences();
-
-            var compilation = CSharpCompilation.Create(
-                assemblyName,
-                [syntaxTree, usings],
-                references,
-                new CSharpCompilationOptions(
-                    OutputKind.DynamicallyLinkedLibrary,
-                    allowUnsafe: false,
-                    optimizationLevel: OptimizationLevel.Release));
-
-            using var mem = new MemoryStream();
-            var result = compilation.Emit(mem);
-            if (!result.Success)
-            {
-                var errors = result.Diagnostics
-                    .Where(x => x.Severity == DiagnosticSeverity.Error)
-                    .Select(x => x.ToString());
-                throw new InvalidOperationException(string.Join(Environment.NewLine, errors));
-            }
-
-            return mem.ToArray();
+            // Keep Microsoft.CodeAnalysis in a separate non-inlined assembly/type boundary so startup and cached DLL loads do not load Roslyn.
+            return RoslynScriptCompiler.EmitAssemblyBytes(sourceCode, assemblyName, GlobalUsings);
         }
 
         private object LoadFromStream(Stream stream, string? contextName = null)
@@ -285,25 +257,6 @@ namespace Mendako.Scripts
             _contexts.TryAdd(key, context);
             _assemblies.TryAdd(key, assembly);
             return key;
-        }
-
-        private static IReadOnlyList<MetadataReference> GetReferences()
-        {
-            var context = DependencyContext.Default!;
-            var comparer = OperatingSystem.IsWindows()
-                ? StringComparer.OrdinalIgnoreCase
-                : StringComparer.Ordinal;
-
-            var paths = new HashSet<string>(comparer);
-            foreach (var library in context.CompileLibraries)
-            {
-                foreach (var path in library.ResolveReferencePaths().Where(File.Exists))
-                {
-                    paths.Add(Path.GetFullPath(path));
-                }
-            }
-
-            return paths.Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToList();
         }
     }
 }
