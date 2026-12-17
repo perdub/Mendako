@@ -598,6 +598,7 @@ def start_mendako(
         env["Dns__DotPort"] = "21853"
         env["Dns__DoqPort"] = "21853"
         env["Dns__QueryLogging"] = "false"
+        env["Metrics__Enabled"] = "false"
         env["DOTNET_gcServer"] = "1"
         env["DOTNET_TieredPGO"] = "1"
         env["DOTNET_ReadyToRun"] = "1"
@@ -654,6 +655,7 @@ def start_mendako(
             "-e", "Dns__DotPort=21853",
             "-e", "Dns__DoqPort=21853",
             "-e", "Dns__QueryLogging=false",
+            "-e", "Metrics__Enabled=false",
             "-e", "DOTNET_gcServer=1",
             "-e", "DOTNET_TieredPGO=1",
             "-e", "DOTNET_ReadyToRun=1",
@@ -712,6 +714,7 @@ def start_mendako(
             ("dns_doq_enabled", "true"),
             ("doh_enabled", "true"),
             ("dns_query_logging", "false"),
+            ("metrics_enabled", "false"),
         ]:
             sess.request_json("PUT", f"/api/settings/{key}/set", {"value": val})
 
