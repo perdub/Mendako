@@ -570,6 +570,7 @@ def start_mendako(
     sample_blocked: str | None = None,
     extra_env: dict[str, str] | None = None,
     extra_docker_args: list[str] | None = None,
+    extra_cmd_args: list[str] | None = None,
 ) -> ServerInstance:
     run_dir = work_dir / f"run_mendako_{uuid.uuid4().hex[:8]}"
     data_dir = run_dir / "data"
@@ -668,6 +669,8 @@ def start_mendako(
         if extra_docker_args:
             docker_cmd.extend(extra_docker_args)
         docker_cmd.append(image_name)
+        if extra_cmd_args:
+            docker_cmd.extend(extra_cmd_args)
         cid = subprocess.check_output(docker_cmd, text=True).strip()
         inst = ServerInstance(
             endpoint=ServerEndpoint(

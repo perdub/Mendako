@@ -955,7 +955,7 @@ def run_one_diagnostic_pass(
             f"\n=== [Diagnostics pass {pass_idx + 1}/{total_passes}] Starting isolated Mendako instance ===",
             flush=True,
         )
-        # Share host PID namespace, disable seccomp/apparmor & mount /tmp so createdump and all dotnet-* tools work cleanly.
+        # Share host PID namespace, run as root with --privileged (bypassing setcap dumpable=0 lock) & mount /tmp so createdump and all dotnet-* tools work cleanly.
         inst = start_mendako(
             work_dir=work_dir,
             server_cpus=args.server_cpus,
@@ -966,11 +966,12 @@ def run_one_diagnostic_pass(
             extra_env={"DOTNET_EnableDiagnostics": "1"},
             extra_docker_args=[
                 "--pid=host",
-                "--cap-add=SYS_PTRACE",
-                "--security-opt", "seccomp=unconfined",
-                "--security-opt", "apparmor=unconfined",
+                "--privileged",
+                "--user", "0:0",
+                "--entrypoint", "dotnet",
                 "-v", "/tmp:/tmp",
             ],
+            extra_cmd_args=["Mendako.dll"],
         )
         host_pid = resolve_mendako_host_pid(inst)
         diag_sock = wait_for_pid_socket(host_pid, container_id=inst.container_id, timeout_s=30.0)
@@ -1168,22 +1169,56 @@ def run_one_diagnostic_pass(
                 capture_output=True, text=True, timeout=120,
             )
 
-        # 4. dotnet-gcdump collect + report
+        # 4 & 5: Collect dotnet-gcdump and dotnet-dump UNDER ACTIVE DNS LOAD so transient allocations, buffers & gcroot chains are live
         gcdump_path = gc_dir / "mendako_heap.gcdump"
-        print("  -> [4/5] Collecting dotnet-gcdump and generating managed heap report...", flush=True)
-        gcdump_collect = subprocess.run(
-            build_diag_cmd(
-                [
-                    gcdump_bin, "collect",
-                    "-p", str(host_pid),
-                    "--output", str(gcdump_path),
-                ],
-                use_sudo=use_sudo,
-            ),
-            capture_output=True, text=True, timeout=120,
+        heap_load_proc = subprocess.Popen(
+            [
+                "taskset", "-c", args.load_cpus,
+                args.dnspyre_bin, *udp_target,
+                "--concurrency", str(concurrency),
+                "--duration", "60s",
+                "--json", f"@{hot_file}",
+            ],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
-        if use_sudo and gcdump_path.exists():
-            subprocess.run(["sudo", "-n", "chmod", "0644", str(gcdump_path)], capture_output=True)
+        try:
+            time.sleep(2.0)
+
+            print("  -> [4/5] Collecting dotnet-gcdump under active load...", flush=True)
+            gcdump_collect = subprocess.run(
+                build_diag_cmd(
+                    [
+                        gcdump_bin, "collect",
+                        "-p", str(host_pid),
+                        "--output", str(gcdump_path),
+                    ],
+                    use_sudo=use_sudo,
+                ),
+                capture_output=True, text=True, timeout=120,
+            )
+            if use_sudo and gcdump_path.exists():
+                subprocess.run(["sudo", "-n", "chmod", "0644", str(gcdump_path)], capture_output=True)
+
+            print("  -> [5/5] Collecting dotnet-dump (--type Heap) under active load...", flush=True)
+            dump_collect = subprocess.run(
+                build_diag_cmd(
+                    [
+                        dump_bin, "collect",
+                        "-p", str(host_pid),
+                        "--type", "Heap",
+                        "--output", str(dmp_path),
+                    ],
+                    use_sudo=use_sudo,
+                ),
+                capture_output=True, text=True, timeout=180,
+            )
+        finally:
+            if heap_load_proc.poll() is None:
+                heap_load_proc.terminate()
+            try:
+                heap_load_proc.communicate(timeout=10)
+            except Exception:
+                heap_load_proc.kill()
 
         gcdump_report_text = ""
         if gcdump_path.exists():
@@ -1196,21 +1231,6 @@ def run_one_diagnostic_pass(
             gcdump_report_text = gcdump_collect.stdout + "\n" + gcdump_collect.stderr
         (gc_dir / "gcdump_report.txt").write_text(gcdump_report_text, encoding="utf-8")
         gcdump_parsed = parse_gcdump_report(gcdump_report_text)
-
-        # 5. dotnet-dump collect + analyze + gcroot
-        print("  -> [5/5] Collecting dotnet-dump (--type Heap), SOS stats & gcroot chains...", flush=True)
-        dump_collect = subprocess.run(
-            build_diag_cmd(
-                [
-                    dump_bin, "collect",
-                    "-p", str(host_pid),
-                    "--type", "Heap",
-                    "--output", str(dmp_path),
-                ],
-                use_sudo=use_sudo,
-            ),
-            capture_output=True, text=True, timeout=180,
-        )
 
         dump_analyze_text = ""
         dmp_size_mb = 0.0
@@ -1246,9 +1266,13 @@ def run_one_diagnostic_pass(
             if args.keep_dump and pass_idx == total_passes - 1:
                 shutil.move(str(dmp_path), str(gc_dir / "mendako_heap.dmp"))
             else:
-                dmp_path.unlink(missing_ok=True)
+                if use_sudo:
+                    subprocess.run(["sudo", "-n", "rm", "-f", str(dmp_path)], capture_output=True)
+                else:
+                    dmp_path.unlink(missing_ok=True)
         else:
             dump_analyze_text = dump_collect.stdout + "\n" + dump_collect.stderr
+            print(f"  -> [warn] dotnet-dump failed to produce dump:\n{dump_analyze_text}", flush=True)
             dump_parsed = parse_dump_analyze(dump_analyze_text)
 
         if not consumption_report:
