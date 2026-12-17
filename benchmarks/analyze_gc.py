@@ -54,13 +54,51 @@ def can_use_sudo() -> bool:
     return res.returncode == 0
 
 
-def wait_for_socket(sock_path: Path, timeout_s: float = 30.0) -> None:
+def resolve_mendako_host_pid(inst: Any) -> int:
+    """Resolve the host OS PID of the Mendako process (Docker container or local process)."""
+    if getattr(inst, "process", None) is not None:
+        return int(inst.process.pid)
+    cid = getattr(inst, "container_id", None)
+    if not cid:
+        raise RuntimeError("Cannot resolve Mendako PID: neither process nor container_id is set.")
+    out = subprocess.check_output(
+        ["docker", "inspect", "-f", "{{.State.Pid}}", cid],
+        text=True,
+        timeout=15,
+    ).strip()
+    pid = int(out)
+    if pid <= 0:
+        raise RuntimeError(f"Mendako container {cid[:12]} is not running (State.Pid={pid}).")
+    return pid
+
+
+def wait_for_pid_socket(host_pid: int, container_id: str | None = None, timeout_s: float = 30.0) -> Path:
+    """Wait for the runtime's default /tmp/dotnet-diagnostic-<pid>-*-socket to appear."""
     deadline = time.perf_counter() + timeout_s
+    pattern = f"dotnet-diagnostic-{host_pid}-*-socket"
+    tmp_dir = Path("/tmp")
     while time.perf_counter() < deadline:
-        if sock_path.exists():
-            return
+        matches = sorted(tmp_dir.glob(pattern))
+        if matches:
+            return matches[0]
         time.sleep(0.1)
-    raise TimeoutError(f"Diagnostic port socket did not appear at {sock_path} within {timeout_s}s.")
+    if container_id:
+        logs = subprocess.run(["docker", "logs", "--tail", "40", container_id], capture_output=True, text=True)
+        print(f"Mendako container logs before socket timeout:\n{logs.stdout}\n{logs.stderr}", flush=True)
+    raise TimeoutError(
+        f"Diagnostic IPC socket matching /tmp/{pattern} did not appear within {timeout_s}s."
+    )
+
+
+def send_sigint(proc: subprocess.Popen[str], use_sudo: bool) -> None:
+    """Send SIGINT cleanly to a running diagnostic tool (including sudo-wrapped children)."""
+    if proc.poll() is not None:
+        return
+    if use_sudo:
+        subprocess.run(["sudo", "-n", "pkill", "-INT", "-P", str(proc.pid)], capture_output=True)
+        subprocess.run(["sudo", "-n", "kill", "-INT", str(proc.pid)], capture_output=True)
+    else:
+        proc.send_signal(signal.SIGINT)
 
 
 def parse_dnspyre_summary(stdout: str) -> dict[str, Any]:
@@ -806,10 +844,9 @@ def run_one_diagnostic_pass(
     sample_blocked: str | None,
     hot_file: Path,
 ) -> dict[str, Any]:
-    diag_dir = (work_dir / f"gc_diag_{uuid.uuid4().hex[:8]}").resolve()
-    diag_dir.mkdir(parents=True, exist_ok=True)
-    os.chmod(diag_dir, 0o777)
-    diag_sock = diag_dir / "mendako.sock"
+    pass_tag = uuid.uuid4().hex[:8]
+    dmp_path = Path(f"/tmp/mendako_heap_{pass_tag}.dmp")
+    use_sudo = False
 
     inst = None
     try:
@@ -817,6 +854,7 @@ def run_one_diagnostic_pass(
             f"\n=== [Diagnostics pass {pass_idx + 1}/{total_passes}] Starting isolated Mendako instance ===",
             flush=True,
         )
+        # Share host PID namespace + /tmp so all dotnet-* tools attach reliably via -p <host_pid>.
         inst = start_mendako(
             work_dir=work_dir,
             server_cpus=args.server_cpus,
@@ -824,12 +862,13 @@ def run_one_diagnostic_pass(
             upstream_port=20053,
             mendako_target=mendako_target,
             sample_blocked=sample_blocked,
-            extra_env={"DOTNET_DiagnosticPorts": f"{diag_sock},listen,nosuspend"},
-            extra_docker_args=["-v", f"{diag_dir}:{diag_dir}"],
+            extra_env={"DOTNET_EnableDiagnostics": "1"},
+            extra_docker_args=["--pid=host", "--cap-add=SYS_PTRACE", "-v", "/tmp:/tmp"],
         )
-        wait_for_socket(diag_sock, timeout_s=30.0)
-
+        host_pid = resolve_mendako_host_pid(inst)
+        diag_sock = wait_for_pid_socket(host_pid, container_id=inst.container_id, timeout_s=30.0)
         use_sudo = not os.access(diag_sock, os.R_OK | os.W_OK) and can_use_sudo()
+        print(f"  -> Attached to Mendako host PID {host_pid} (socket={diag_sock.name}, sudo={use_sudo})", flush=True)
         ep = inst.endpoint
         udp_target = ["--server", f"{ep.host}:{ep.udp_port}"]
 
@@ -856,7 +895,7 @@ def run_one_diagnostic_pass(
         counters_cmd = build_diag_cmd(
             [
                 counters_bin, "collect",
-                "--diagnostic-port", f"{diag_sock},connect",
+                "-p", str(host_pid),
                 "--format", "json",
                 "--refresh-interval", "1",
                 "--counters", "System.Runtime",
@@ -875,7 +914,7 @@ def run_one_diagnostic_pass(
         trace_cmd = build_diag_cmd(
             [
                 trace_bin, "collect",
-                "--diagnostic-port", f"{diag_sock},connect",
+                "-p", str(host_pid),
                 "--profile", "gc-collect",
                 "--duration", dur_str,
                 "--output", str(nettrace_path),
@@ -900,18 +939,19 @@ def run_one_diagnostic_pass(
         try:
             trace_stdout, _ = trace_proc.communicate(timeout=30)
         except subprocess.TimeoutExpired:
-            trace_proc.send_signal(signal.SIGINT)
+            send_sigint(trace_proc, use_sudo)
             trace_stdout, _ = trace_proc.communicate(timeout=30)
 
         counters_stdout = ""
         try:
-            if use_sudo:
-                subprocess.run(["sudo", "-n", "kill", "-INT", str(counters_proc.pid)], capture_output=True)
-            else:
-                counters_proc.send_signal(signal.SIGINT)
+            send_sigint(counters_proc, use_sudo)
             counters_stdout, _ = counters_proc.communicate(timeout=20)
         except subprocess.TimeoutExpired:
-            counters_proc.terminate()
+            if use_sudo:
+                subprocess.run(["sudo", "-n", "pkill", "-TERM", "-P", str(counters_proc.pid)], capture_output=True)
+                subprocess.run(["sudo", "-n", "kill", "-TERM", str(counters_proc.pid)], capture_output=True)
+            else:
+                counters_proc.terminate()
             try:
                 counters_stdout, _ = counters_proc.communicate(timeout=10)
             except Exception:
@@ -933,7 +973,7 @@ def run_one_diagnostic_pass(
         cpu_trace_cmd = build_diag_cmd(
             [
                 trace_bin, "collect",
-                "--diagnostic-port", f"{diag_sock},connect",
+                "-p", str(host_pid),
                 "--profile", "cpu-sampling",
                 "--duration", dur_str,
                 "--output", str(cpu_trace_path),
@@ -961,7 +1001,7 @@ def run_one_diagnostic_pass(
             print("  -> [3/5] Capturing live thread call stacks (dotnet-stack)...", flush=True)
             stack_res = subprocess.run(
                 build_diag_cmd(
-                    [stack_bin, "report", "--diagnostic-port", f"{diag_sock},connect"],
+                    [stack_bin, "report", "-p", str(host_pid)],
                     use_sudo=use_sudo,
                 ),
                 capture_output=True, text=True, timeout=30,
@@ -976,7 +1016,7 @@ def run_one_diagnostic_pass(
         try:
             cpu_trace_stdout, _ = cpu_trace_proc.communicate(timeout=30)
         except subprocess.TimeoutExpired:
-            cpu_trace_proc.send_signal(signal.SIGINT)
+            send_sigint(cpu_trace_proc, use_sudo)
             cpu_trace_stdout, _ = cpu_trace_proc.communicate(timeout=30)
 
         (gc_dir / "dotnet_trace_cpu.log").write_text(cpu_trace_stdout or "", encoding="utf-8")
@@ -1019,7 +1059,7 @@ def run_one_diagnostic_pass(
             build_diag_cmd(
                 [
                     gcdump_bin, "collect",
-                    "--diagnostic-port", f"{diag_sock},connect",
+                    "-p", str(host_pid),
                     "--output", str(gcdump_path),
                 ],
                 use_sudo=use_sudo,
@@ -1042,13 +1082,12 @@ def run_one_diagnostic_pass(
         gcdump_parsed = parse_gcdump_report(gcdump_report_text)
 
         # 5. dotnet-dump collect + analyze + gcroot
-        dmp_path = diag_dir / "mendako_heap.dmp"
         print("  -> [5/5] Collecting dotnet-dump (--type Heap), SOS stats & gcroot chains...", flush=True)
         dump_collect = subprocess.run(
             build_diag_cmd(
                 [
                     dump_bin, "collect",
-                    "--diagnostic-port", f"{diag_sock},connect",
+                    "-p", str(host_pid),
                     "--type", "Heap",
                     "--output", str(dmp_path),
                 ],
@@ -1168,7 +1207,11 @@ def run_one_diagnostic_pass(
         if inst is not None:
             inst.stop()
             cleanup_run_dir(inst)
-        shutil.rmtree(diag_dir, ignore_errors=True)
+        if dmp_path.exists():
+            if use_sudo:
+                subprocess.run(["sudo", "-n", "rm", "-f", str(dmp_path)], capture_output=True)
+            else:
+                dmp_path.unlink(missing_ok=True)
 
 
 def main() -> None:
