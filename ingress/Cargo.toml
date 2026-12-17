@@ -7,6 +7,10 @@ edition = "2024"
 name = "mendako_ingress"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["metrics"]
+metrics = []
+
 [dependencies]
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }

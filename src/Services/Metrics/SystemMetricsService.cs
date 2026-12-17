@@ -1,3 +1,4 @@
+#if ENABLE_METRICS
 using System.Diagnostics;
 using Mendako.DTOs;
 using Mendako.Services.Ingress;
@@ -157,3 +158,4 @@ namespace Mendako.Services
         }
     }
 }
+#endif

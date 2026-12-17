@@ -1,3 +1,4 @@
+#if ENABLE_METRICS
 namespace Mendako.DTOs
 {
     public sealed record MetricsSampleDto(
@@ -37,3 +38,4 @@ namespace Mendako.DTOs
         int ProcessThreads,
         double WorkingSetMb);
 }
+#endif

@@ -515,8 +515,16 @@ mod tests {
         });
 
         let snap = engine.stats_snapshot();
-        assert!(snap.total_tcp_conns >= 1);
-        assert!(snap.total_udp_sessions >= 2);
+        #[cfg(feature = "metrics")]
+        {
+            assert!(snap.total_tcp_conns >= 1);
+            assert!(snap.total_udp_sessions >= 2);
+        }
+        #[cfg(not(feature = "metrics"))]
+        {
+            assert_eq!(snap.total_tcp_conns, 0);
+            assert_eq!(snap.total_udp_sessions, 0);
+        }
         engine.stop();
     }
 

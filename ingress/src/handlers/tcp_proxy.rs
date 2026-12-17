@@ -156,12 +156,11 @@ async fn handle_tcp_connection(
     if max_conns > 0
         && telemetry.counters.active_tcp_conns.load(Ordering::Relaxed) >= max_conns as u64
     {
-        telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+        telemetry.counters.inc_route_drop();
         return;
     }
 
-    telemetry.counters.active_tcp_conns.fetch_add(1, Ordering::Relaxed);
-    telemetry.counters.total_tcp_conns.fetch_add(1, Ordering::Relaxed);
+    telemetry.counters.inc_tcp_conn();
 
     let handshake_timeout = Duration::from_millis(table.config.limits.handshake_timeout_ms.clamp(250, 15_000));
     let mut peek_buf = BytesMut::with_capacity(4096);
@@ -169,7 +168,7 @@ async fn handle_tcp_connection(
     let (server_name, is_acme_challenge, has_ech) = match peek_protocol_header(&mut client, protocol, handshake_timeout, &mut peek_buf).await {
         Some(res) => res,
         None => {
-            telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+            telemetry.counters.dec_tcp_conn();
             return;
         }
     };
@@ -180,7 +179,7 @@ async fn handle_tcp_connection(
 
     match decision {
         RouteDecision::Drop => {
-            telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+            telemetry.counters.inc_route_drop();
             telemetry.record_event(TrafficEvent {
                 protocol: protocol_label(protocol),
                 client: peer_addr.to_string(),
@@ -248,7 +247,7 @@ async fn handle_tcp_connection(
                     server_name.as_deref(),
                 )
             {
-                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+                telemetry.counters.inc_route_drop();
                 telemetry.record_event(TrafficEvent {
                     protocol: protocol_label(protocol),
                     client: peer_addr.to_string(),
@@ -258,7 +257,7 @@ async fn handle_tcp_connection(
                     rule: rule_name,
                     status: "unauthorized",
                 });
-                telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+                telemetry.counters.dec_tcp_conn();
                 return;
             }
 
@@ -316,7 +315,7 @@ async fn handle_tcp_connection(
                     server_name.as_deref(),
                 )
             {
-                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+                telemetry.counters.inc_route_drop();
                 telemetry.record_event(TrafficEvent {
                     protocol: protocol_label(protocol),
                     client: peer_addr.to_string(),
@@ -326,7 +325,7 @@ async fn handle_tcp_connection(
                     rule: rule_name,
                     status: "unauthorized",
                 });
-                telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+                telemetry.counters.dec_tcp_conn();
                 return;
             }
 
@@ -367,7 +366,7 @@ async fn handle_tcp_connection(
         }
     }
 
-    telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+    telemetry.counters.dec_tcp_conn();
 }
 
 async fn peek_protocol_header(
@@ -509,7 +508,9 @@ async fn forward_to_target(
 struct IdleActivityTracker {
     origin: Instant,
     last_active_ms: AtomicU64,
+    #[cfg(feature = "metrics")]
     tx_bytes: AtomicU64,
+    #[cfg(feature = "metrics")]
     rx_bytes: AtomicU64,
 }
 
@@ -518,7 +519,9 @@ impl IdleActivityTracker {
         Arc::new(Self {
             origin: Instant::now(),
             last_active_ms: AtomicU64::new(0),
+            #[cfg(feature = "metrics")]
             tx_bytes: AtomicU64::new(0),
+            #[cfg(feature = "metrics")]
             rx_bytes: AtomicU64::new(0),
         })
     }
@@ -538,6 +541,7 @@ impl IdleActivityTracker {
 struct IdleTrackingStream<S> {
     inner: S,
     tracker: Arc<IdleActivityTracker>,
+    #[cfg(feature = "metrics")]
     is_upstream: bool,
 }
 
@@ -567,6 +571,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for IdleTrackingStream<S> {
             && *n > 0
         {
             self.tracker.touch();
+            #[cfg(feature = "metrics")]
             if self.is_upstream {
                 self.tracker.tx_bytes.fetch_add(*n as u64, Ordering::Relaxed);
             } else {
@@ -585,20 +590,22 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for IdleTrackingStream<S> {
     }
 }
 
+#[cfg(feature = "metrics")]
 struct CountersFlushGuard<'a> {
     telemetry: &'a TelemetryHub,
     tracker: &'a IdleActivityTracker,
 }
 
+#[cfg(feature = "metrics")]
 impl Drop for CountersFlushGuard<'_> {
     fn drop(&mut self) {
         let tx = self.tracker.tx_bytes.load(Ordering::Relaxed);
         let rx = self.tracker.rx_bytes.load(Ordering::Relaxed);
         if tx > 0 {
-            self.telemetry.counters.bytes_tx.fetch_add(tx, Ordering::Relaxed);
+            self.telemetry.counters.add_bytes_tx(tx);
         }
         if rx > 0 {
-            self.telemetry.counters.bytes_rx.fetch_add(rx, Ordering::Relaxed);
+            self.telemetry.counters.add_bytes_rx(rx);
         }
     }
 }
@@ -615,18 +622,23 @@ where
     B: AsyncRead + AsyncWrite + Unpin,
 {
     let tracker = IdleActivityTracker::new();
+    #[cfg(feature = "metrics")]
     let _flush_guard = CountersFlushGuard {
         telemetry,
         tracker: &tracker,
     };
+    #[cfg(not(feature = "metrics"))]
+    let _ = telemetry;
     let mut wrapped_a = IdleTrackingStream {
         inner: a,
         tracker: Arc::clone(&tracker),
+        #[cfg(feature = "metrics")]
         is_upstream: false,
     };
     let mut wrapped_b = IdleTrackingStream {
         inner: b,
         tracker: Arc::clone(&tracker),
+        #[cfg(feature = "metrics")]
         is_upstream: true,
     };
 

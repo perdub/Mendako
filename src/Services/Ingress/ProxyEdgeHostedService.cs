@@ -233,6 +233,7 @@ namespace Mendako.Services.Ingress
         public IngressStatusDto GetStatusSnapshot()
         {
             IngressRuntimeStatsDto stats = new(0, 0, 0, 0, 0, 0, 0, 0, 0);
+#if ENABLE_METRICS
             if (_engineHandle != 0)
             {
                 var jsonPtr = ProxyEdgeNative.GetStatsJson(_engineHandle);
@@ -262,6 +263,7 @@ namespace Mendako.Services.Ingress
                     }
                 }
             }
+#endif
 
             return new IngressStatusDto(
                 NativeLibraryLoaded: _nativeAvailable,
@@ -448,6 +450,7 @@ namespace Mendako.Services.Ingress
             }
         }
 
+#if ENABLE_METRICS
         private sealed record NativeStatsPayload(
             ulong active_tcp_conns,
             ulong total_tcp_conns,
@@ -458,6 +461,7 @@ namespace Mendako.Services.Ingress
             ulong bytes_tx,
             ulong bytes_rx,
             ulong dropped_events);
+#endif
 
         private sealed record NativeTrafficEventPayload(
             string protocol,

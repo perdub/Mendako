@@ -31,8 +31,10 @@ namespace Mendako.Services
         private volatile bool _queryLoggingEnabled = true;
         private volatile bool _consoleQueryLoggingEnabled = false;
         private volatile bool _dohEnabled = true;
+#if ENABLE_METRICS
         private long _totalQueries;
         private long _blockedQueries;
+#endif
 
         public bool IsPlainEnabled => _plainEnabled;
         public bool IsDotEnabled => _dotEnabled;
@@ -41,8 +43,10 @@ namespace Mendako.Services
         public bool IsQueryLoggingEnabled => _queryLoggingEnabled;
         public bool IsConsoleQueryLoggingEnabled => _consoleQueryLoggingEnabled;
 
+#if ENABLE_METRICS
         public (long TotalQueries, long BlockedQueries) GetQueryCounters() =>
             (Volatile.Read(ref _totalQueries), Volatile.Read(ref _blockedQueries));
+#endif
 
         public Task StartAsync(CancellationToken cancellationToken)
         {
@@ -364,11 +368,13 @@ namespace Mendako.Services
                     await enter.Process(dnsContext, cancellationToken).ConfigureAwait(false);
                 }
 
+#if ENABLE_METRICS
                 Interlocked.Increment(ref _totalQueries);
                 if (dnsContext.Verdict.IsBlocked)
                 {
                     Interlocked.Increment(ref _blockedQueries);
                 }
+#endif
 
                 if (!dnsContext.SkipCasingRestore)
                 {

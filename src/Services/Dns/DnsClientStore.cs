@@ -20,7 +20,9 @@ namespace Mendako.Services
         private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
         private readonly SemaphoreSlim _reloadLock = new(1, 1);
+#if ENABLE_METRICS
         private readonly ConcurrentDictionary<Guid, ClientRuntimeStats> _runtimeStats = new();
+#endif
         private readonly FusionCache _cache = new(new FusionCacheOptions
         {
             DefaultEntryOptions = new FusionCacheEntryOptions
@@ -92,7 +94,9 @@ namespace Mendako.Services
                 return null;
             }
 
+#if ENABLE_METRICS
             RecordMatch(identity.Id, canonicalIp, identity.MatchedBy);
+#endif
             return identity;
         }
 
@@ -103,6 +107,7 @@ namespace Mendako.Services
             out string? lastMatchedBy,
             out long queriesCount)
         {
+#if ENABLE_METRICS
             if (_runtimeStats.TryGetValue(clientId, out var stats))
             {
                 lastSeenUtc = stats.LastSeenUtc;
@@ -111,6 +116,7 @@ namespace Mendako.Services
                 queriesCount = stats.QueriesCount;
                 return true;
             }
+#endif
 
             lastSeenUtc = null;
             lastSeenIp = null;
@@ -307,6 +313,7 @@ namespace Mendako.Services
                 matchedBy,
                 matchedKey);
 
+#if ENABLE_METRICS
         private void RecordMatch(Guid clientId, IPAddress? remoteIp, string matchedBy)
         {
             var now = DateTime.UtcNow;
@@ -320,6 +327,7 @@ namespace Mendako.Services
                     matchedBy,
                     prev.QueriesCount + 1));
         }
+#endif
 
         public static string? NormalizeToken(string? raw)
         {
@@ -430,11 +438,13 @@ namespace Mendako.Services
             IPNetwork Network,
             ClientRecord Client);
 
+#if ENABLE_METRICS
         private sealed record ClientRuntimeStats(
             DateTime LastSeenUtc,
             string? LastSeenIp,
             string LastMatchedBy,
             long QueriesCount);
+#endif
 
         private sealed record CompiledClientCatalog(
             bool IsEmpty,

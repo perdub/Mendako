@@ -41,17 +41,25 @@ impl CallbackSink {
 #[derive(Debug, Default)]
 pub struct EdgeStatsCounters {
     pub active_tcp_conns: AtomicU64,
+    #[cfg(feature = "metrics")]
     pub total_tcp_conns: AtomicU64,
+    #[cfg(feature = "metrics")]
     pub active_udp_sessions: AtomicU64,
+    #[cfg(feature = "metrics")]
     pub total_udp_sessions: AtomicU64,
+    #[cfg(feature = "metrics")]
     pub active_tunnels: AtomicU64,
+    #[cfg(feature = "metrics")]
     pub route_drops: AtomicU64,
+    #[cfg(feature = "metrics")]
     pub dropped_events: AtomicU64,
+    #[cfg(feature = "metrics")]
     pub bytes_tx: AtomicU64,
+    #[cfg(feature = "metrics")]
     pub bytes_rx: AtomicU64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct EdgeStatsSnapshot {
     pub active_tcp_conns: u64,
     pub total_tcp_conns: u64,
@@ -65,17 +73,90 @@ pub struct EdgeStatsSnapshot {
 }
 
 impl EdgeStatsCounters {
+    #[inline]
+    pub fn inc_tcp_conn(&self) {
+        self.active_tcp_conns.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        self.total_tcp_conns.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn dec_tcp_conn(&self) {
+        self.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn inc_udp_session(&self) {
+        #[cfg(feature = "metrics")]
+        self.active_udp_sessions.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn dec_udp_session(&self) {
+        #[cfg(feature = "metrics")]
+        self.active_udp_sessions.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn inc_total_udp_sessions(&self) {
+        #[cfg(feature = "metrics")]
+        self.total_udp_sessions.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn set_active_tunnels(&self, count: u64) {
+        #[cfg(feature = "metrics")]
+        self.active_tunnels.store(count, Ordering::Relaxed);
+        #[cfg(not(feature = "metrics"))]
+        let _ = count;
+    }
+
+    #[inline]
+    pub fn inc_route_drop(&self) {
+        #[cfg(feature = "metrics")]
+        self.route_drops.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn inc_dropped_event(&self) {
+        #[cfg(feature = "metrics")]
+        self.dropped_events.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn add_bytes_tx(&self, bytes: u64) {
+        #[cfg(feature = "metrics")]
+        self.bytes_tx.fetch_add(bytes, Ordering::Relaxed);
+        #[cfg(not(feature = "metrics"))]
+        let _ = bytes;
+    }
+
+    #[inline]
+    pub fn add_bytes_rx(&self, bytes: u64) {
+        #[cfg(feature = "metrics")]
+        self.bytes_rx.fetch_add(bytes, Ordering::Relaxed);
+        #[cfg(not(feature = "metrics"))]
+        let _ = bytes;
+    }
+
     pub fn snapshot(&self) -> EdgeStatsSnapshot {
-        EdgeStatsSnapshot {
-            active_tcp_conns: self.active_tcp_conns.load(Ordering::Relaxed),
-            total_tcp_conns: self.total_tcp_conns.load(Ordering::Relaxed),
-            active_udp_sessions: self.active_udp_sessions.load(Ordering::Relaxed),
-            total_udp_sessions: self.total_udp_sessions.load(Ordering::Relaxed),
-            active_tunnels: self.active_tunnels.load(Ordering::Relaxed),
-            route_drops: self.route_drops.load(Ordering::Relaxed),
-            dropped_events: self.dropped_events.load(Ordering::Relaxed),
-            bytes_tx: self.bytes_tx.load(Ordering::Relaxed),
-            bytes_rx: self.bytes_rx.load(Ordering::Relaxed),
+        #[cfg(feature = "metrics")]
+        {
+            EdgeStatsSnapshot {
+                active_tcp_conns: self.active_tcp_conns.load(Ordering::Relaxed),
+                total_tcp_conns: self.total_tcp_conns.load(Ordering::Relaxed),
+                active_udp_sessions: self.active_udp_sessions.load(Ordering::Relaxed),
+                total_udp_sessions: self.total_udp_sessions.load(Ordering::Relaxed),
+                active_tunnels: self.active_tunnels.load(Ordering::Relaxed),
+                route_drops: self.route_drops.load(Ordering::Relaxed),
+                dropped_events: self.dropped_events.load(Ordering::Relaxed),
+                bytes_tx: self.bytes_tx.load(Ordering::Relaxed),
+                bytes_rx: self.bytes_rx.load(Ordering::Relaxed),
+            }
+        }
+        #[cfg(not(feature = "metrics"))]
+        {
+            EdgeStatsSnapshot::default()
         }
     }
 }
@@ -111,7 +192,7 @@ impl TelemetryHub {
 
     pub fn record_event(&self, event: TrafficEvent) {
         if self.event_tx.try_send(event).is_err() {
-            self.counters.dropped_events.fetch_add(1, Ordering::Relaxed);
+            self.counters.inc_dropped_event();
         }
     }
 }

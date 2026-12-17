@@ -59,7 +59,9 @@ builder.Services.AddHostedServiceAsSingletone<CertificateService>();
 builder.Services.AddHostedServiceAsSingletone<NetworkInterfaceMonitorService>();
 builder.Services.AddSingleton<AcmeService>();
 builder.Services.AddHostedServiceAsSingletone<DnsListenService>();
+#if ENABLE_METRICS
 builder.Services.AddHostedServiceAsSingletone<SystemMetricsService>();
+#endif
 
 var httpsPort = builder.Configuration.GetValue<int?>("WebServer:HttpsPort")
     ?? builder.Configuration.GetValue<int?>("ASPNETCORE_HTTPS_PORT")

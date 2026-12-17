@@ -98,7 +98,7 @@ jobs:
           DOCKER_BUILDKIT: "1"
         run: |
           mkdir -p _bundle
-          docker build -t mendako:bench .
+          docker build --build-arg ENABLE_METRICS=false -t mendako:bench .
           docker save mendako:bench | gzip -1 > _bundle/mendako-image.tar.gz
           ls -lh _bundle/mendako-image.tar.gz
 
@@ -232,6 +232,50 @@ jobs:
             --mock-upstream-bin "${PWD}/bench-work/bin/mock-upstream" \
             --mendako-image "mendako:bench"
 
+      - name: Set up .NET for standalone GC analysis
+        if: contains(format(',{0},', inputs.servers), ',mendako,')
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Install dotnet-trace, dotnet-dump & dotnet-gcdump
+        if: contains(format(',{0},', inputs.servers), ',mendako,')
+        run: |
+          dotnet tool install --global dotnet-trace
+          dotnet tool install --global dotnet-dump
+          dotnet tool install --global dotnet-gcdump
+          echo "${HOME}/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Analyze Mendako GC behavior (dotnet-trace, dotnet-dump, dotnet-gcdump)
+        if: contains(format(',{0},', inputs.servers), ',mendako,')
+        run: |
+          TOTAL_CPUS=$(nproc)
+          if [ "$TOTAL_CPUS" -ge 4 ]; then
+            SERVER_CPUS="0-1"
+            LOAD_CPUS="2-$((TOTAL_CPUS - 1))"
+          elif [ "$TOTAL_CPUS" -ge 2 ]; then
+            SERVER_CPUS="0"
+            LOAD_CPUS="1"
+          else
+            SERVER_CPUS="0"
+            LOAD_CPUS="0"
+          fi
+
+          if [ -f bench-work/scripts/analyze_gc.py ]; then
+            python3 bench-work/scripts/analyze_gc.py \
+              --work-dir bench-work \
+              --out-dir bench-results \
+              --preset "${{ inputs.preset }}" \
+              --upstream-delay-ms "${{ inputs.upstream_delay_ms }}" \
+              --server-cpus "${SERVER_CPUS}" \
+              --load-cpus "${LOAD_CPUS}" \
+              --dnspyre-bin "${PWD}/bench-work/bin/dnspyre" \
+              --mock-upstream-bin "${PWD}/bench-work/bin/mock-upstream" \
+              --mendako-image "mendako:bench"
+          else
+            echo "analyze_gc.py not found in bench-work/scripts, skipping GC analysis."
+          fi
+
       - name: Upload raw benchmark JSON
         if: always()
         uses: actions/upload-artifact@v4
@@ -293,3 +337,4 @@ jobs:
             bench-results/REPORT.md
             bench-results/REPORT_ru.pdf
             bench-results/REPORT_en.pdf
+            bench-results/gc/**
