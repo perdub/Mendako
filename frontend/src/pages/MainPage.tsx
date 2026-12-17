@@ -1,8 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import * as echarts from 'echarts/core';
-import { LineChart } from 'echarts/charts';
-import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
-import { CanvasRenderer } from 'echarts/renderers';
+import { useEffect, useMemo, useState } from 'react';
 import type { EChartsCoreOption } from 'echarts/core';
 import {
   api,
@@ -11,8 +7,12 @@ import {
   type StatusAddress,
   type StatusInterface,
 } from '../api/client';
-
-echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
+import {
+  buildTelemetryBaseOption,
+  EChartCard,
+  formatBytesCompact,
+  formatChartTime,
+} from '../components/EChartCard';
 
 interface MainPageProps {
   status: ServiceStatus | null;
@@ -38,13 +38,6 @@ function formatTimestamp(iso: string): string {
     return iso;
   }
   return new Date(parsed).toLocaleString();
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes.toFixed(0)} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 function formatScopeLabel(scope: StatusAddress['scope']): string {
@@ -73,84 +66,38 @@ function scopeTextClass(scope: StatusAddress['scope']): string {
   }
 }
 
-function EChartCard({
-  title,
-  subtitle,
-  option,
-}: {
-  title: string;
-  subtitle: string;
-  option: EChartsCoreOption;
-}) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const chartRef = useRef<echarts.ECharts | null>(null);
-
-  useEffect(() => {
-    const el = hostRef.current;
-    if (!el) return;
-
-    const instance = echarts.init(el);
-    chartRef.current = instance;
-
-    const observer = new ResizeObserver(() => {
-      instance.resize();
-    });
-    observer.observe(el);
-
-    return () => {
-      observer.disconnect();
-      instance.dispose();
-      chartRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    chartRef.current?.setOption(option, { notMerge: false, lazyUpdate: true });
-  }, [option]);
-
-  return (
-    <div className="border border-neutral-800 bg-[#181818] p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 pb-2">
-        <div className="text-xs font-medium text-neutral-100">{title}</div>
-        <div className="font-mono text-[11px] text-neutral-400">{subtitle}</div>
-      </div>
-      <div ref={hostRef} className="h-44 w-full" />
-    </div>
-  );
-}
-
 function PrimaryInterfaceRow({ iface }: { iface: StatusInterface }) {
   const routableAddresses = iface.addresses.filter((addr) => addr.scope !== 'link-local');
   const visibleAddresses = routableAddresses.length > 0 ? routableAddresses : iface.addresses;
   const showDesc = Boolean(iface.description && iface.description !== iface.name);
 
   return (
-    <div className="border border-neutral-800 bg-[#181818] px-4 py-3.5">
+    <div className="ui-card px-4 py-3.5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div className="flex flex-wrap items-baseline gap-2.5">
-          <span className="font-mono text-sm font-medium text-neutral-100">{iface.name}</span>
-          <span className="text-xs text-neutral-500">{iface.type}</span>
-          {showDesc && <span className="text-xs text-neutral-500">{iface.description}</span>}
+          <span className="font-mono text-sm font-medium text-white">{iface.name}</span>
+          <span className="text-xs text-zinc-400">{iface.type}</span>
+          {showDesc && <span className="text-xs text-zinc-400">{iface.description}</span>}
         </div>
-        <span className="text-xs text-neutral-500">
+        <span className="text-xs text-zinc-400">
           {iface.status.toLowerCase() === 'up' ? 'Online' : iface.status}
         </span>
       </div>
 
       {visibleAddresses.length === 0 ? (
-        <div className="mt-2.5 text-xs text-neutral-500">No assigned IP addresses</div>
+        <div className="mt-2.5 text-xs text-zinc-400">No assigned IP addresses</div>
       ) : (
-        <div className="mt-3 divide-y divide-neutral-800/80 border-t border-neutral-800/80">
+        <div className="mt-3 divide-y divide-[#2b2b2b] border-t border-[#2b2b2b]">
           {visibleAddresses.map((addr) => (
             <div
               key={`${iface.name}-${addr.address}-${addr.prefixLength}`}
               className="flex flex-wrap items-center justify-between gap-3 py-1.5 text-xs"
             >
-              <span className="font-mono text-neutral-200">
+              <span className="font-mono text-zinc-200">
                 {addr.address}/{addr.prefixLength}
               </span>
               <div className="flex items-center gap-3">
-                <span className="text-neutral-500">{addr.family}</span>
+                <span className="text-zinc-400">{addr.family}</span>
                 <span className={`w-16 text-right font-mono ${scopeTextClass(addr.scope)}`}>
                   {formatScopeLabel(addr.scope)}
                 </span>
@@ -161,39 +108,6 @@ function PrimaryInterfaceRow({ iface }: { iface: StatusInterface }) {
       )}
     </div>
   );
-}
-
-function buildBaseOption(labels: string[]): Partial<EChartsCoreOption> {
-  return {
-    animationDurationUpdate: 250,
-    backgroundColor: 'transparent',
-    grid: { top: 28, right: 12, bottom: 22, left: 44 },
-    tooltip: {
-      trigger: 'axis',
-      backgroundColor: '#141414',
-      borderColor: '#333',
-      textStyle: { color: '#e5e5e5', fontSize: 11 },
-    },
-    legend: {
-      top: 0,
-      right: 4,
-      textStyle: { color: '#a3a3a3', fontSize: 10 },
-      itemWidth: 10,
-      itemHeight: 6,
-    },
-    xAxis: {
-      type: 'category',
-      boundaryGap: false,
-      data: labels,
-      axisLine: { lineStyle: { color: '#333' } },
-      axisLabel: { color: '#737373', fontSize: 10 },
-    },
-    yAxis: {
-      type: 'value',
-      splitLine: { lineStyle: { color: '#262626' } },
-      axisLabel: { color: '#737373', fontSize: 10 },
-    },
-  };
 }
 
 export function MainPage({ status, clockOffsetMs }: MainPageProps) {
@@ -248,13 +162,10 @@ export function MainPage({ status, clockOffsetMs }: MainPageProps) {
 
   const chartOptions = useMemo(() => {
     const history = metrics?.history ?? [];
-    const labels = history.map((p) => {
-      const d = new Date(p.timestampUtc);
-      return d.toLocaleTimeString([], { hour12: false, minute: '2-digit', second: '2-digit' });
-    });
+    const labels = history.map((p) => formatChartTime(p.timestampUtc));
 
     const dnsOption: EChartsCoreOption = {
-      ...buildBaseOption(labels),
+      ...buildTelemetryBaseOption(labels),
       series: [
         {
           name: 'Total req/s',
@@ -278,7 +189,7 @@ export function MainPage({ status, clockOffsetMs }: MainPageProps) {
     };
 
     const trafficOption: EChartsCoreOption = {
-      ...buildBaseOption(labels),
+      ...buildTelemetryBaseOption(labels),
       series: [
         {
           name: 'RX KB/s',
@@ -301,14 +212,8 @@ export function MainPage({ status, clockOffsetMs }: MainPageProps) {
       ],
     };
 
-    const cpuBase = buildBaseOption(labels);
     const cpuOption: EChartsCoreOption = {
-      ...cpuBase,
-      yAxis: {
-        ...(cpuBase.yAxis as Record<string, unknown>),
-        min: 0,
-        max: 100,
-      },
+      ...buildTelemetryBaseOption(labels, { min: 0, max: 100 }),
       series: [
         {
           name: 'CPU %',
@@ -323,7 +228,7 @@ export function MainPage({ status, clockOffsetMs }: MainPageProps) {
     };
 
     const memoryOption: EChartsCoreOption = {
-      ...buildBaseOption(labels),
+      ...buildTelemetryBaseOption(labels),
       series: [
         {
           name: 'Working Set MB',
@@ -352,44 +257,44 @@ export function MainPage({ status, clockOffsetMs }: MainPageProps) {
 
   return (
     <main className="min-h-0 flex-1 overflow-y-auto bg-[#1e1e1e]">
-      <div className="mx-auto max-w-5xl space-y-6 px-6 py-6">
-        <div className="border-b border-neutral-800 pb-4">
-          <h1 className="text-lg font-semibold text-neutral-100">Overview</h1>
-          <p className="mt-1 text-xs text-neutral-400">
+      <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
+        <div className="border-b border-[#2b2b2b] pb-4">
+          <h1 className="text-lg font-semibold text-white">Overview</h1>
+          <p className="mt-1 text-xs text-zinc-400">
             Live telemetry, service uptime, build version, and primary network interfaces.
           </p>
         </div>
 
         {!status ? (
-          <div className="border border-neutral-800 bg-[#181818] px-4 py-6 text-sm text-neutral-400">
+          <div className="ui-card px-4 py-6 text-sm text-zinc-400">
             Loading service status...
           </div>
         ) : (
           <>
-            <section className="border border-neutral-800 bg-[#1b1b1b] p-5">
-              <div className="border-b border-neutral-800 pb-3">
-                <h2 className="text-sm font-medium text-neutral-100">Runtime</h2>
-                <p className="mt-0.5 text-xs text-neutral-400">
+            <section className="ui-card-elevated p-5">
+              <div className="border-b border-[#2b2b2b] pb-3">
+                <h2 className="text-sm font-medium text-white">Runtime</h2>
+                <p className="mt-0.5 text-xs text-zinc-400">
                   Started at {formatTimestamp(status.startedAtUtc)}
                 </p>
               </div>
 
               <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4">
-                <div className="border border-neutral-800 bg-[#181818] px-4 py-3">
-                  <div className="text-[11px] text-neutral-500">Uptime</div>
-                  <div className="mt-1 font-mono text-base font-medium text-neutral-100">
+                <div className="ui-card px-4 py-3">
+                  <div className="text-[11px] text-zinc-400">Uptime</div>
+                  <div className="mt-1 font-mono text-base font-medium text-white">
                     {formatUptime(liveUptimeSeconds)}
                   </div>
                 </div>
 
-                <div className="border border-neutral-800 bg-[#181818] px-4 py-3">
-                  <div className="text-[11px] text-neutral-500">Version</div>
+                <div className="ui-card px-4 py-3">
+                  <div className="text-[11px] text-zinc-400">Version</div>
                   <div className="mt-1 flex items-baseline gap-2">
-                    <span className="font-mono text-base font-medium text-neutral-100">
+                    <span className="font-mono text-base font-medium text-white">
                       {status.version}
                     </span>
                     <span
-                      className="font-mono text-xs text-neutral-400"
+                      className="font-mono text-xs text-zinc-400"
                       title={status.commit ?? 'No commit metadata'}
                     >
                       {shortCommit}
@@ -397,9 +302,9 @@ export function MainPage({ status, clockOffsetMs }: MainPageProps) {
                   </div>
                 </div>
 
-                <div className="border border-neutral-800 bg-[#181818] px-4 py-3">
-                  <div className="text-[11px] text-neutral-500">DNS Queries (Total / Blocked)</div>
-                  <div className="mt-1 font-mono text-base font-medium text-neutral-100">
+                <div className="ui-card px-4 py-3">
+                  <div className="text-[11px] text-zinc-400">DNS Queries (Total / Blocked)</div>
+                  <div className="mt-1 font-mono text-base font-medium text-white">
                     {(current?.dnsTotalQueries ?? 0).toLocaleString()} /{' '}
                     <span className="text-rose-400">
                       {(current?.dnsBlockedQueries ?? 0).toLocaleString()}
@@ -407,26 +312,26 @@ export function MainPage({ status, clockOffsetMs }: MainPageProps) {
                   </div>
                 </div>
 
-                <div className="border border-neutral-800 bg-[#181818] px-4 py-3">
-                  <div className="text-[11px] text-neutral-500">Ingress Traffic (RX / TX)</div>
-                  <div className="mt-1 font-mono text-base font-medium text-neutral-100">
-                    {formatBytes(current?.ingressTotalBytesRx ?? 0)} /{' '}
-                    {formatBytes(current?.ingressTotalBytesTx ?? 0)}
+                <div className="ui-card px-4 py-3">
+                  <div className="text-[11px] text-zinc-400">Ingress Traffic (RX / TX)</div>
+                  <div className="mt-1 font-mono text-base font-medium text-white">
+                    {formatBytesCompact(current?.ingressTotalBytesRx ?? 0)} /{' '}
+                    {formatBytesCompact(current?.ingressTotalBytesTx ?? 0)}
                   </div>
                 </div>
               </div>
             </section>
 
-            <section className="border border-neutral-800 bg-[#1b1b1b] p-5">
-              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-neutral-800 pb-3">
+            <section className="ui-card-elevated p-5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[#2b2b2b] pb-3">
                 <div>
-                  <h2 className="text-sm font-medium text-neutral-100">Live Telemetry</h2>
-                  <p className="mt-0.5 text-xs text-neutral-400">
+                  <h2 className="text-sm font-medium text-white">Live Telemetry</h2>
+                  <p className="mt-0.5 text-xs text-zinc-400">
                     Last 3 minutes sampled every 2 seconds ({metrics?.processorCount ?? 1} CPU core(s)).
                   </p>
                 </div>
                 {current && (
-                  <div className="font-mono text-[11px] text-neutral-400">
+                  <div className="font-mono text-[11px] text-zinc-400">
                     Active TCP: {current.ingressActiveTcp} · QUIC/UDP: {current.ingressActiveUdp} · Drops:{' '}
                     {current.ingressDrops}
                   </div>
@@ -438,36 +343,40 @@ export function MainPage({ status, clockOffsetMs }: MainPageProps) {
                   title="DNS Requests"
                   subtitle={`${current?.dnsQps ?? 0} req/s (${current?.dnsBlockedQps ?? 0} blocked/s)`}
                   option={chartOptions.dnsOption}
+                  heightClass="h-44"
                 />
                 <EChartCard
                   title="Ingress Traffic (RX / TX)"
                   subtitle={`RX ${((current?.ingressRxBytesPerSec ?? 0) / 1024).toFixed(1)} KB/s · TX ${((current?.ingressTxBytesPerSec ?? 0) / 1024).toFixed(1)} KB/s`}
                   option={chartOptions.trafficOption}
+                  heightClass="h-44"
                 />
                 <EChartCard
                   title="Process CPU Usage"
                   subtitle={`${current?.cpuPercent ?? 0}%`}
                   option={chartOptions.cpuOption}
+                  heightClass="h-44"
                 />
                 <EChartCard
                   title="Process Memory Usage"
                   subtitle={`${current?.memoryWorkingSetMb ?? 0} MB RSS · ${current?.memoryManagedMb ?? 0} MB GC`}
                   option={chartOptions.memoryOption}
+                  heightClass="h-44"
                 />
               </div>
             </section>
 
-            <section className="border border-neutral-800 bg-[#1b1b1b] p-5">
-              <div className="border-b border-neutral-800 pb-3">
-                <h2 className="text-sm font-medium text-neutral-100">Network Interfaces</h2>
-                <p className="mt-0.5 text-xs text-neutral-400">
+            <section className="ui-card-elevated p-5">
+              <div className="border-b border-[#2b2b2b] pb-3">
+                <h2 className="text-sm font-medium text-white">Network Interfaces</h2>
+                <p className="mt-0.5 text-xs text-zinc-400">
                   Primary host interfaces used for external and LAN traffic.
                 </p>
               </div>
 
               <div className="mt-4 space-y-2.5">
                 {primaryInterfaces.length === 0 ? (
-                  <div className="border border-neutral-800 bg-[#181818] px-4 py-3 text-xs text-neutral-500">
+                  <div className="ui-card px-4 py-3 text-xs text-zinc-400">
                     No primary interfaces detected.
                   </div>
                 ) : (

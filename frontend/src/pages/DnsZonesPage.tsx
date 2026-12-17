@@ -388,9 +388,9 @@ export function DnsZonesPage() {
                   <button
                     type="button"
                     onClick={() => setEditingZone((v) => !v)}
-                    className="inline-flex items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-zinc-200 hover:border-white"
+                    className="btn-secondary"
                   >
-                    <Pencil className="h-3.5 w-3.5" />
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                     Zone SOA
                   </button>
                   <button

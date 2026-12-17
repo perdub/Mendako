@@ -71,7 +71,7 @@ export function AuthPage({ configured, onAuthenticated }: AuthPageProps) {
               {configured ? 'Password' : 'New administrator password'}
             </label>
             <div className="relative mt-1.5">
-              <Lock className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-zinc-500" />
+              <Lock className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
               <input
                 type="password"
                 autoFocus
@@ -79,7 +79,7 @@ export function AuthPage({ configured, onAuthenticated }: AuthPageProps) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder={configured ? 'Enter password' : 'At least 6 characters'}
-                className="w-full rounded border border-[#363636] bg-[#1e1e1e] py-2 pl-9 pr-3 text-xs text-white placeholder-zinc-500 focus:border-[var(--accent)] focus:outline-none"
+                className="ui-input py-2 pl-9 pr-3"
               />
             </div>
           </div>
@@ -95,7 +95,7 @@ export function AuthPage({ configured, onAuthenticated }: AuthPageProps) {
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Repeat password"
-                className="mt-1.5 w-full rounded border border-[#363636] bg-[#1e1e1e] px-3 py-2 text-xs text-white placeholder-zinc-500 focus:border-[var(--accent)] focus:outline-none"
+                className="ui-input mt-1.5 px-3 py-2"
               />
             </div>
           )}
@@ -105,7 +105,7 @@ export function AuthPage({ configured, onAuthenticated }: AuthPageProps) {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded bg-[var(--accent)] px-4 py-2 text-xs font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+            className="btn-primary w-full py-2"
           >
             {submitting
               ? configured

@@ -740,7 +740,7 @@ export function SingupPage({
                       className={`rounded border px-2.5 py-1.5 font-mono text-[11px] transition ${
                         listenAddress.trim() === '::'
                           ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-white'
-                          : 'border-[#333] bg-[#1a1a1a] text-zinc-300 hover:border-zinc-500'
+                          : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-300 hover:border-[var(--accent)] hover:text-white'
                       }`}
                     >
                       :: (Dual-stack IPv4 + IPv6)
@@ -751,7 +751,7 @@ export function SingupPage({
                       className={`rounded border px-2.5 py-1.5 font-mono text-[11px] transition ${
                         listenAddress.trim() === '0.0.0.0'
                           ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-white'
-                          : 'border-[#333] bg-[#1a1a1a] text-zinc-300 hover:border-zinc-500'
+                          : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-300 hover:border-[var(--accent)] hover:text-white'
                       }`}
                     >
                       0.0.0.0 (IPv4 only)
@@ -1232,18 +1232,18 @@ export function SingupPage({
                       type="button"
                       disabled={completing}
                       onClick={() => void finishWizard('/settings')}
-                      className="inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#181818] px-3.5 py-2 text-xs font-medium text-zinc-200 hover:border-white disabled:opacity-50"
+                      className="btn-secondary px-3.5 py-2"
                     >
-                      <Settings className="h-3.5 w-3.5" />
+                      <Settings className="h-3.5 w-3.5" aria-hidden="true" />
                       Settings
                     </button>
                     <button
                       type="button"
                       disabled={completing}
                       onClick={() => void finishWizard('/dnspipeline')}
-                      className="inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#181818] px-3.5 py-2 text-xs font-medium text-zinc-200 hover:border-white disabled:opacity-50"
+                      className="btn-secondary px-3.5 py-2"
                     >
-                      <Sparkles className="h-3.5 w-3.5" />
+                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                       DNS Pipeline
                     </button>
                     <button

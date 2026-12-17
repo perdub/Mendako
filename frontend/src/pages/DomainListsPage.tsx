@@ -397,7 +397,7 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
               type="button"
               onClick={() => void handleRefreshAll()}
               disabled={refreshingId === 'all' || lists.length === 0}
-              className="inline-flex items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-[11px] text-zinc-300 hover:border-white hover:text-white disabled:opacity-40"
+              className="btn-secondary px-2 py-1 text-[11px]"
               title="Download and rebuild all lists"
             >
               <RefreshCw
@@ -429,7 +429,7 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
             value={newDescription}
             onChange={(e) => setNewDescription(e.target.value)}
             placeholder="Description (optional)"
-            className="w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-zinc-200 placeholder-zinc-500 focus:border-zinc-500 focus:outline-none"
+            className="ui-input"
           />
           <button
             type="submit"
@@ -554,7 +554,7 @@ youtube.com # video traffic
                       value={description}
                       onChange={(e) => setDescription(e.target.value)}
                       placeholder="Optional description..."
-                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-zinc-200 focus:border-zinc-500 focus:outline-none"
+                      className="ui-input mt-1 text-zinc-200"
                     />
                   </div>
                 </div>
@@ -573,7 +573,7 @@ youtube.com # video traffic
                     type="button"
                     onClick={() => void handleRefreshOne()}
                     disabled={refreshingId === selectedList.id}
-                    className="inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-zinc-200 hover:border-white disabled:opacity-50"
+                    className="btn-secondary"
                   >
                     <RefreshCw
                       className={`h-3.5 w-3.5 ${
@@ -602,7 +602,8 @@ youtube.com # video traffic
                     type="button"
                     onClick={() => setSelectedId(null)}
                     title="Close editor"
-                    className="rounded border border-[#3c3c3c] bg-[#1e1e1e] p-1.5 text-zinc-400 hover:border-white hover:text-white"
+                    aria-label="Close editor"
+                    className="btn-icon border border-[#3c3c3c] bg-[#1e1e1e]"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -672,7 +673,7 @@ youtube.com # video traffic
                   <button
                     type="button"
                     onClick={() => insertLineSnippet('# [Section Name]')}
-                    className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-0.5 font-mono text-[11px] text-zinc-300 hover:border-white"
+                    className="btn-secondary px-2 py-0.5 font-mono text-[11px]"
                   >
                     + # Tag
                   </button>
@@ -742,7 +743,7 @@ youtube.com # video traffic
                 <button
                   type="button"
                   onClick={(e) => void handleTestDomain(e)}
-                  className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-3 py-1.5 text-xs font-medium text-white hover:border-white"
+                  className="btn-secondary font-medium text-white"
                 >
                   Test Domain
                 </button>

@@ -4,16 +4,17 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  ExternalLink,
   KeyRound,
   Plus,
   RefreshCw,
   Save,
-  Shield,
-  Trash2,
   Users,
   X,
 } from 'lucide-react';
 import { api, type DnsClientDto, type DnsZoneDto } from '../api/client';
+import { TwoStepDeleteButton } from '../components/TwoStepDeleteButton';
+import { buildIpLookupUrl, extractCleanIp } from '../utils/ipLookup';
 
 interface ClientsPageProps {
   onClientsChanged?: () => Promise<void> | void;
@@ -66,33 +67,38 @@ export function ClientsPage({ onClientsChanged }: ClientsPageProps) {
     setTagsText(c.tags.join(', '));
   }, []);
 
-  const loadAll = useCallback(async (forceSelectId?: string | null) => {
-    setLoading(true);
-    try {
-      const [list, dnsZones] = await Promise.all([
-        api.getDnsClients(),
-        api.getDnsZones(),
-      ]);
-      setClients(list);
-      setZones(dnsZones);
+  const loadAll = useCallback(
+    async (forceSelectId?: string | null) => {
+      setLoading(true);
+      try {
+        const [list, dnsZones] = await Promise.all([
+          api.getDnsClients(),
+          api.getDnsZones(),
+        ]);
+        setClients(list);
+        setZones(dnsZones);
 
-      if (forceSelectId !== undefined) {
-        setSelectedId(forceSelectId);
-      } else {
-        setSelectedId((prev) => (prev && list.some((c) => c.id === prev) ? prev : null));
+        if (forceSelectId !== undefined) {
+          setSelectedId(forceSelectId);
+        } else {
+          setSelectedId((prev) =>
+            prev && list.some((c) => c.id === prev) ? prev : (list[0]?.id ?? null),
+          );
+        }
+      } catch (err) {
+        setFeedback({
+          ok: false,
+          text: err instanceof Error ? err.message : 'Failed to load clients.',
+        });
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      setFeedback({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Failed to load clients.',
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [],
+  );
 
   useEffect(() => {
-    void loadAll(null);
+    void loadAll();
   }, [loadAll]);
 
   useEffect(() => {
@@ -181,7 +187,6 @@ export function ClientsPage({ onClientsChanged }: ClientsPageProps) {
 
   const handleDelete = async () => {
     if (!selectedClient) return;
-    if (!window.confirm(`Delete client '${selectedClient.name}'?`)) return;
     setFeedback(null);
     try {
       const deletedName = selectedClient.name;
@@ -261,6 +266,10 @@ export function ClientsPage({ onClientsChanged }: ClientsPageProps) {
     return items;
   }, [currentDomains, currentTokens, effectiveBaseDomains]);
 
+  const lastSeenCleanIp = selectedClient?.lastSeenIp
+    ? extractCleanIp(selectedClient.lastSeenIp)
+    : null;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#1e1e1e] md:flex-row">
       {/* Mobile collapsible header */}
@@ -271,11 +280,11 @@ export function ClientsPage({ onClientsChanged }: ClientsPageProps) {
           className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-white"
         >
           {mobileListOpen ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           )}
-          <Users className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+          <Users className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" aria-hidden="true" />
           <span className="truncate">
             {selectedClient ? selectedClient.name : `Clients (${clients.length})`}
           </span>
@@ -283,67 +292,76 @@ export function ClientsPage({ onClientsChanged }: ClientsPageProps) {
         <button
           type="button"
           onClick={() => void loadAll()}
-          className="rounded p-1 text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
+          className="btn-icon"
           title="Refresh clients"
+          aria-label="Refresh clients"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
         </button>
       </div>
 
-      {/* Left sidebar: clients */}
+      {/* Left List */}
       <aside
         className={`${
           mobileListOpen ? 'flex max-h-80 border-b' : 'hidden'
-        } w-full shrink-0 flex-col border-r border-[#2b2b2b] bg-[#181818] md:flex md:max-h-none md:w-72 md:border-b-0`}
+        } w-full shrink-0 flex-col border-r border-[#2b2b2b] bg-[#181818] md:flex md:max-h-none md:w-64 md:border-b-0`}
       >
-        <div className="flex items-center justify-between border-b border-[#2b2b2b] px-4 py-3">
-          <div className="flex items-center gap-2 text-xs font-semibold text-white">
-            <Users className="h-4 w-4 text-[var(--accent)]" />
-            Clients ({clients.length})
-          </div>
-          <button
-            type="button"
-            onClick={() => void loadAll()}
-            className="rounded p-1 text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
-            title="Reload clients"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-
         <form onSubmit={handleCreate} className="space-y-2 border-b border-[#2b2b2b] p-3">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-medium text-zinc-400">
+              Clients ({clients.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadAll()}
+              className="btn-icon hidden md:inline-flex"
+              title="Reload clients"
+              aria-label="Reload clients"
+            >
+              <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            </button>
+          </div>
           <input
             type="text"
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
-            placeholder="Client name (e.g. Mama, iPhone)"
-            className="w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-[var(--accent)] focus:outline-none"
+            placeholder="Client name (e.g. Mama)"
+            aria-label="New client name"
+            className="ui-input"
           />
           <input
             type="text"
             value={newToken}
             onChange={(e) => setNewToken(e.target.value)}
-            placeholder="Alias / token (optional, auto if empty)"
-            className="w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 font-mono text-xs text-zinc-200 placeholder-zinc-500 focus:border-[var(--accent)] focus:outline-none"
+            placeholder="Token / alias (optional)"
+            aria-label="Initial token or alias"
+            className="ui-input font-mono"
           />
           <button
             type="submit"
             disabled={!newName.trim() || saving}
-            className="flex w-full items-center justify-center gap-1.5 rounded bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-40"
+            className="btn-primary w-full"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             Add Client
           </button>
         </form>
 
         <div className="flex-1 space-y-1 overflow-y-auto p-2">
-          {clients.length === 0 ? (
-            <div className="p-3 text-xs text-zinc-500">
-              No clients yet. Create one above to generate private DoH/DoT/DoQ endpoints and SNI Proxy access rules.
+          {loading && clients.length === 0 ? (
+            <div className="p-3 text-xs text-zinc-400">Loading clients...</div>
+          ) : clients.length === 0 ? (
+            <div className="p-3 text-xs text-zinc-400">
+              No clients configured yet. Create one above to bind private DoH/DoT/DoQ endpoints and SNI access.
             </div>
           ) : (
             clients.map((client) => {
               const active = client.id === selectedId;
+              const identifier =
+                client.tokens[0] ?? client.domains[0] ?? client.allowedCidrs[0] ?? 'no identifiers';
+              const subtitle = client.allowSniProxyAccess
+                ? `${identifier} · SNI Proxy`
+                : identifier;
               return (
                 <button
                   key={client.id}
@@ -353,37 +371,26 @@ export function ClientsPage({ onClientsChanged }: ClientsPageProps) {
                     syncFormFromClient(client);
                     setMobileListOpen(false);
                   }}
-                  className={`w-full rounded border p-2.5 text-left transition ${
+                  className={`w-full rounded border px-3 py-2 text-left transition ${
                     active
-                      ? 'border-[var(--accent)] bg-[#252526]'
-                      : 'border-[#2b2b2b] bg-[#1e1e1e] hover:border-[#3c3c3c]'
-                  } ${!client.enabled ? 'opacity-50' : ''}`}
+                      ? 'border-[var(--accent)] bg-[#232629]'
+                      : 'border-transparent bg-[#1e1e1e] hover:border-[#3c3c3c]'
+                  } ${!client.enabled ? 'opacity-60' : ''}`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-xs font-semibold text-white">
                       {client.name}
                     </span>
-                    <div className="flex items-center gap-1.5">
-                      {client.allowSniProxyAccess && (
-                        <span title="SNI Proxy allowed">
-                          <Shield className="h-3 w-3 text-[var(--accent)]" />
-                        </span>
-                      )}
-                      <span
-                        className={`h-2 w-2 rounded-full ${
-                          client.enabled ? 'bg-emerald-400' : 'bg-zinc-600'
-                        }`}
-                      />
-                    </div>
-                  </div>
-                  <div className="mt-1 flex items-center justify-between text-[11px] text-zinc-400">
-                    <span className="truncate font-mono">
-                      {client.tokens[0] ?? client.domains[0] ?? client.allowedCidrs[0] ?? 'no identifiers'}
+                    <span className="shrink-0 font-mono text-[10px] tabular-nums text-zinc-400">
+                      {client.queriesCount.toLocaleString()}q
                     </span>
-                    {client.queriesCount > 0 && (
-                      <span className="shrink-0 font-mono text-[10px] tabular-nums text-zinc-500">
-                        {client.queriesCount}q
-                      </span>
+                  </div>
+                  <div className="mt-0.5 flex items-center justify-between gap-2">
+                    <span className="truncate font-mono text-[11px] text-zinc-400">
+                      {subtitle}
+                    </span>
+                    {!client.enabled && (
+                      <span className="shrink-0 text-[10px] text-zinc-400">Off</span>
                     )}
                   </div>
                 </button>
@@ -393,8 +400,8 @@ export function ClientsPage({ onClientsChanged }: ClientsPageProps) {
         </div>
       </aside>
 
-      {/* Main editor */}
-      <div className="flex min-w-0 flex-1 flex-col overflow-y-auto p-6 space-y-4">
+      {/* Main Editor */}
+      <main className="min-w-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
         {feedback && (
           <div
             className={`rounded border px-3 py-2 text-xs ${
@@ -408,54 +415,60 @@ export function ClientsPage({ onClientsChanged }: ClientsPageProps) {
         )}
 
         {!selectedClient ? (
-          <div className="rounded border border-[#2b2b2b] bg-[#181818] p-6 text-xs text-zinc-400">
-            <div className="text-sm font-semibold text-white">DNS &amp; SNI Proxy Clients</div>
+          <div className="ui-card p-6 text-xs text-zinc-400">
+            <h2 className="text-sm font-semibold text-white">DNS &amp; SNI Proxy Clients</h2>
             <p className="mt-2">
-              Select a client on the left or create a new one. Each client can bind multiple tokens/aliases, delegated custom domains, and static IP/CIDR allowlists.
+              Select a client on the left or create a new one. Each client can bind multiple tokens/aliases, delegated custom domains, and IP/CIDR allowlists.
             </p>
             <div className="mt-3 space-y-1 font-mono text-[11px] text-zinc-300">
               <div>• DoH path: https://&lt;domain&gt;/&lt;token-or-alias&gt;/dns-query</div>
               <div>• DoT / DoQ SNI: &lt;token-or-alias&gt;.&lt;base-domain&gt; or custom external domain</div>
-              <div>• Use &ldquo;Identify Client (FusionCache)&rdquo; &amp; &ldquo;Check Client&rdquo; nodes in DNS Pipeline</div>
+              <div>• Pipeline nodes: Identify Client (FusionCache) &amp; Check Client</div>
             </div>
           </div>
         ) : (
-          <form onSubmit={handleSave} className="space-y-4">
-            <section className="rounded border border-[#2b2b2b] bg-[#181818] p-4">
+          <form onSubmit={handleSave} className="space-y-5">
+            <section className="ui-card-elevated p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="grid min-w-0 flex-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <label className="block text-[11px] text-zinc-400">Client Name</label>
+                    <label htmlFor="client-name" className="block text-[11px] text-zinc-400">
+                      Client Name
+                    </label>
                     <input
+                      id="client-name"
                       type="text"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs font-semibold text-white focus:border-[var(--accent)] focus:outline-none"
+                      className="ui-input mt-1 font-semibold"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-zinc-400">Description</label>
+                    <label htmlFor="client-desc" className="block text-[11px] text-zinc-400">
+                      Description
+                    </label>
                     <input
+                      id="client-desc"
                       type="text"
                       value={description}
                       onChange={(e) => setDescription(e.target.value)}
                       placeholder="Optional note..."
-                      className="mt-1 w-full rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-zinc-200 focus:border-zinc-500 focus:outline-none"
+                      className="ui-input mt-1 text-zinc-200"
                     />
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 pt-4">
-                  <label className="inline-flex cursor-pointer items-center gap-2 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-zinc-200">
+                <div className="flex flex-wrap items-center gap-2 pt-2 sm:pt-4">
+                  <label className="inline-flex items-center gap-2 rounded border border-[#3c3c3c] bg-[#181818] px-2.5 py-1.5 text-xs text-zinc-200">
                     <input
                       type="checkbox"
                       checked={enabled}
                       onChange={(e) => setEnabled(e.target.checked)}
                       className="h-3.5 w-3.5 accent-[var(--accent)]"
                     />
-                    <span>Active</span>
+                    <span>Enabled</span>
                   </label>
-                  <label className="inline-flex cursor-pointer items-center gap-2 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-zinc-200">
+                  <label className="inline-flex items-center gap-2 rounded border border-[#3c3c3c] bg-[#181818] px-2.5 py-1.5 text-xs text-zinc-200">
                     <input
                       type="checkbox"
                       checked={allowSniProxyAccess}
@@ -466,139 +479,184 @@ export function ClientsPage({ onClientsChanged }: ClientsPageProps) {
                   </label>
                   <button
                     type="submit"
-                    disabled={saving}
-                    className="inline-flex items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                    disabled={saving || !name.trim()}
+                    className="btn-primary"
                   >
-                    <Save className="h-3.5 w-3.5" />
+                    <Save className="h-3.5 w-3.5" aria-hidden="true" />
                     {saving ? 'Saving...' : 'Save'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDelete()}
-                    className="inline-flex items-center gap-1 rounded border border-red-800/60 bg-red-950/30 px-2.5 py-1.5 text-xs text-red-300 hover:bg-red-900/40"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Delete
-                  </button>
+                  <TwoStepDeleteButton
+                    onConfirm={handleDelete}
+                    ariaLabel={`Delete client ${selectedClient.name}`}
+                  />
                   <button
                     type="button"
                     onClick={() => setSelectedId(null)}
                     title="Close editor"
-                    className="rounded border border-[#3c3c3c] bg-[#1e1e1e] p-1.5 text-zinc-400 hover:border-white hover:text-white"
+                    aria-label="Close editor"
+                    className="btn-icon border border-[#3c3c3c] bg-[#1e1e1e]"
                   >
-                    <X className="h-3.5 w-3.5" />
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </div>
               </div>
 
-              {selectedClient.lastSeenUtc && (
-                <div className="mt-3 flex flex-wrap gap-4 border-t border-[#2b2b2b] pt-2.5 font-mono text-[11px] text-zinc-400">
-                  <span>Last seen: {new Date(selectedClient.lastSeenUtc).toLocaleString()}</span>
-                  {selectedClient.lastSeenIp && <span>IP: {selectedClient.lastSeenIp}</span>}
-                  {selectedClient.lastMatchedBy && <span>Matched by: {selectedClient.lastMatchedBy}</span>}
-                  <span>Queries: {selectedClient.queriesCount}</span>
-                </div>
-              )}
+              <div className="mt-3 flex flex-wrap items-center gap-4 border-t border-[#2b2b2b] pt-2.5 font-mono text-[11px] text-zinc-400">
+                <span>
+                  Last seen:{' '}
+                  {selectedClient.lastSeenUtc
+                    ? new Date(selectedClient.lastSeenUtc).toLocaleString()
+                    : 'Never'}
+                </span>
+                {selectedClient.lastSeenIp && (
+                  <span className="inline-flex items-center gap-1.5">
+                    IP: {selectedClient.lastSeenIp}
+                    {lastSeenCleanIp && (
+                      <a
+                        href={buildIpLookupUrl(lastSeenCleanIp)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={`Inspect ${lastSeenCleanIp} on Censys`}
+                        className="inline-flex items-center gap-0.5 text-[var(--accent)] hover:underline"
+                      >
+                        Censys
+                        <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                      </a>
+                    )}
+                  </span>
+                )}
+                {selectedClient.lastMatchedBy && (
+                  <span>Matched by: {selectedClient.lastMatchedBy}</span>
+                )}
+                <span>Queries: {selectedClient.queriesCount.toLocaleString()}</span>
+              </div>
             </section>
 
-            {/* Identifiers grid */}
-            <section className="grid gap-4 lg:grid-cols-3">
-              <div className="rounded border border-[#2b2b2b] bg-[#181818] p-4 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-semibold text-white">Tokens &amp; Aliases</label>
+            {/* Stacked Identifier Cards */}
+            <section className="space-y-3">
+              <div className="ui-card space-y-2 p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <label htmlFor="client-tokens" className="text-xs font-semibold text-white">
+                      Tokens &amp; Aliases
+                    </label>
+                    <p className="text-[11px] text-zinc-400">
+                      One per line, used in DoH path (/token/dns-query) and DoT/DoQ subdomain (token.domain).
+                    </p>
+                  </div>
                   <button
                     type="button"
                     onClick={() => void handleAppendRandomToken()}
-                    className="inline-flex items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-0.5 text-[11px] text-zinc-200 hover:border-[var(--accent)]"
+                    className="btn-secondary shrink-0 whitespace-nowrap py-1 text-[11px]"
                   >
-                    <KeyRound className="h-3 w-3" />
+                    <KeyRound className="h-3 w-3" aria-hidden="true" />
                     Random Token
                   </button>
                 </div>
-                <p className="text-[11px] text-zinc-400">
-                  One per line. Works in DoH path (<span className="font-mono text-zinc-200">/token/dns-query</span>) and DoT/DoQ subdomain (<span className="font-mono text-zinc-200">token.domain</span>).
-                </p>
                 <textarea
-                  rows={5}
+                  id="client-tokens"
+                  rows={3}
                   value={tokensText}
                   onChange={(e) => setTokensText(e.target.value)}
                   placeholder={'mama\nx7k9p2m4q8r1'}
-                  className="w-full rounded border border-[#3c3c3c] bg-[#141414] p-2 font-mono text-xs text-zinc-100 focus:border-[var(--accent)] focus:outline-none"
+                  className="ui-input bg-[#141414] p-2.5 font-mono"
                 />
               </div>
 
-              <div className="rounded border border-[#2b2b2b] bg-[#181818] p-4 space-y-2">
-                <label className="block text-xs font-semibold text-white">Delegated / Custom Domains</label>
-                <p className="text-[11px] text-zinc-400">
-                  External or custom domains pointed to this server via A/AAAA/CNAME, matched against HTTP Host or TLS SNI.
-                </p>
+              <div className="ui-card space-y-2 p-4">
+                <div>
+                  <label htmlFor="client-domains" className="block text-xs font-semibold text-white">
+                    Delegated Domains
+                  </label>
+                  <p className="text-[11px] text-zinc-400">
+                    Custom domains pointed to this server, matched against HTTP Host or TLS SNI.
+                  </p>
+                </div>
                 <textarea
-                  rows={5}
+                  id="client-domains"
+                  rows={2}
                   value={domainsText}
                   onChange={(e) => setDomainsText(e.target.value)}
-                  placeholder={'mama.customdomain.ru\ndns.partner.org'}
-                  className="w-full rounded border border-[#3c3c3c] bg-[#141414] p-2 font-mono text-xs text-zinc-100 focus:border-[var(--accent)] focus:outline-none"
+                  placeholder={'mama.dns.example.com\ndns.partner.org'}
+                  className="ui-input bg-[#141414] p-2.5 font-mono"
                 />
               </div>
 
-              <div className="rounded border border-[#2b2b2b] bg-[#181818] p-4 space-y-2">
-                <label className="block text-xs font-semibold text-white">IP / CIDR Allowlist &amp; Tags</label>
-                <p className="text-[11px] text-zinc-400">
-                  Source IPs/subnets (matches Plain DNS, DoH, DoT, DoQ). Optional tags for Pipeline <span className="font-mono text-zinc-200">Check Client</span> node.
-                </p>
-                <textarea
-                  rows={3}
-                  value={cidrsText}
-                  onChange={(e) => setCidrsText(e.target.value)}
-                  placeholder={'203.0.113.5\n192.168.1.0/24'}
-                  className="w-full rounded border border-[#3c3c3c] bg-[#141414] p-2 font-mono text-xs text-zinc-100 focus:border-[var(--accent)] focus:outline-none"
-                />
-                <input
-                  type="text"
-                  value={tagsText}
-                  onChange={(e) => setTagsText(e.target.value)}
-                  placeholder="Tags (comma-separated, e.g. family, vip)"
-                  className="w-full rounded border border-[#3c3c3c] bg-[#141414] px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:border-[var(--accent)] focus:outline-none"
-                />
+              <div className="ui-card space-y-2.5 p-4">
+                <div>
+                  <div className="text-xs font-semibold text-white">
+                    IP / CIDR Allowlist &amp; Tags
+                  </div>
+                  <p className="text-[11px] text-zinc-400">
+                    Source IPs/subnets for Plain DNS, DoH, DoT, DoQ, plus optional pipeline tags for Check Client node.
+                  </p>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <textarea
+                    aria-label="Allowed IP and CIDR list"
+                    rows={2}
+                    value={cidrsText}
+                    onChange={(e) => setCidrsText(e.target.value)}
+                    placeholder={'203.0.113.5\n192.168.1.0/24'}
+                    className="ui-input bg-[#141414] p-2.5 font-mono"
+                  />
+                  <input
+                    aria-label="Client tags"
+                    type="text"
+                    value={tagsText}
+                    onChange={(e) => setTagsText(e.target.value)}
+                    placeholder="Tags (comma-separated, e.g. family, vip)"
+                    className="ui-input h-10 font-mono"
+                  />
+                </div>
               </div>
             </section>
 
-            {/* Connection Endpoints Preview */}
+            {/* Connection Strings */}
             {endpointPreviews.length > 0 && (
-              <section className="rounded border border-[#2b2b2b] bg-[#181818] p-4 space-y-2.5">
+              <section className="ui-card-elevated space-y-2.5 p-4">
                 <div className="text-xs font-semibold text-white">Connection Strings</div>
                 <div className="grid gap-2 md:grid-cols-2">
-                  {endpointPreviews.map((item) => (
-                    <div
-                      key={`${item.kind}-${item.value}`}
-                      className="flex items-center justify-between gap-2 rounded border border-[#2b2b2b] bg-[#141414] px-3 py-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[10px] text-zinc-400">{item.label}</div>
-                        <div className="truncate font-mono text-xs text-white" title={item.value}>
-                          {item.value}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopy(`${item.kind}-${item.value}`, item.value)}
-                        className="shrink-0 rounded border border-[#3c3c3c] bg-[#1e1e1e] p-1.5 text-zinc-300 hover:border-[var(--accent)] hover:text-white"
-                        title="Copy"
+                  {endpointPreviews.map((item) => {
+                    const key = `${item.kind}-${item.value}`;
+                    const copied = copiedKey === key;
+                    return (
+                      <div
+                        key={key}
+                        className="flex items-center justify-between gap-2 rounded border border-[#2b2b2b] bg-[#181818] px-3 py-2"
                       >
-                        {copiedKey === `${item.kind}-${item.value}` ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-400" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                    </div>
-                  ))}
+                        <div className="min-w-0">
+                          <div className="text-[10px] text-zinc-400">{item.label}</div>
+                          <div className="truncate font-mono text-xs text-white" title={item.value}>
+                            {item.value}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopy(key, item.value)}
+                          className="btn-secondary shrink-0 px-2 py-1 text-[11px]"
+                        >
+                          {copied ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" aria-hidden="true" />
+                              Copy
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
             )}
           </form>
         )}
-      </div>
+      </main>
     </div>
   );
 }

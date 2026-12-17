@@ -42,26 +42,36 @@ interface DnsQueryWsMessage {
   entry?: DnsQueryLogEntry;
 }
 
-function statusBadgeStyle(status: string): string {
+function statusTextClass(status: string): string {
   switch (status) {
     case 'Blocked':
-      return 'border-red-500/40 bg-red-950/50 text-red-300';
+      return 'text-rose-400';
     case 'Refused':
     case 'RateLimited':
     case 'Error':
     case 'Dropped':
-      return 'border-amber-500/40 bg-amber-950/50 text-amber-300';
+      return 'text-amber-400';
     case 'Cached':
-      return 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300';
+      return 'text-emerald-400';
     case 'Authoritative':
-      return 'border-violet-500/40 bg-violet-950/40 text-violet-300';
+      return 'text-violet-400';
     case 'SNI Proxy':
-      return 'border-sky-500/40 bg-sky-950/40 text-sky-300';
+      return 'text-sky-400';
     case 'Upstream':
-      return 'border-cyan-500/40 bg-cyan-950/40 text-cyan-300';
+      return 'text-cyan-400';
     default:
-      return 'border-[#3a3a3a] bg-[#222222] text-zinc-300';
+      return 'text-zinc-300';
   }
+}
+
+function extractBackendSearchTerm(rawSearch: string): string {
+  const trimmed = rawSearch.trim();
+  for (const prefix of ['domain:', 'ip:', 'client:']) {
+    if (trimmed.toLowerCase().startsWith(prefix)) {
+      return trimmed.slice(prefix.length).trim();
+    }
+  }
+  return trimmed;
 }
 
 export function DnsQueryLogsPage() {
@@ -74,22 +84,35 @@ export function DnsQueryLogsPage() {
     cachedQueries: 0,
     avgElapsedMs: 0,
   });
+  const [knownClients, setKnownClients] = useState<string[]>([]);
 
+  const [clientFilter, setClientFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [protocolFilter, setProtocolFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [live, setLive] = useState(true);
   const [wsState, setWsState] = useState<'connected' | 'connecting' | 'paused'>('connecting');
   const [loading, setLoading] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
   const [selectedEntry, setSelectedEntry] = useState<DnsQueryLogEntry | null>(null);
   const [copiedDomain, setCopiedDomain] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
-  const filterRef = useRef({ statusFilter, protocolFilter, search });
+  const backendSearch = useMemo(() => extractBackendSearchTerm(search), [search]);
+  const filterRef = useRef({ statusFilter, protocolFilter, backendSearch });
 
   useEffect(() => {
-    filterRef.current = { statusFilter, protocolFilter, search };
-  }, [statusFilter, protocolFilter, search]);
+    filterRef.current = { statusFilter, protocolFilter, backendSearch };
+  }, [statusFilter, protocolFilter, backendSearch]);
+
+  useEffect(() => {
+    void api
+      .getDnsClients()
+      .then((list) => setKnownClients(list.map((c) => c.name)))
+      .catch(() => {
+        // Non-fatal if client list fails
+      });
+  }, []);
 
   const fetchQueryLogs = useCallback(async () => {
     setLoading(true);
@@ -98,7 +121,7 @@ export function DnsQueryLogsPage() {
         limit: MAX_DISPLAY_ENTRIES,
         status: statusFilter,
         protocol: protocolFilter,
-        search: search.trim() || undefined,
+        search: backendSearch || undefined,
       });
       setEntries(data.entries);
       setTotalCount(data.totalCount);
@@ -109,12 +132,13 @@ export function DnsQueryLogsPage() {
         cachedQueries: data.cachedQueries,
         avgElapsedMs: data.avgElapsedMs,
       });
-    } catch {
-      // Ignore transient network errors
+      setErrorText(null);
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'Failed to load DNS query logs.');
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, protocolFilter, search]);
+  }, [statusFilter, protocolFilter, backendSearch]);
 
   useEffect(() => {
     if (!live) {
@@ -137,7 +161,7 @@ export function DnsQueryLogsPage() {
       const qs = new URLSearchParams({
         status: f.statusFilter,
         protocol: f.protocolFilter,
-        search: f.search.trim(),
+        search: f.backendSearch,
         limit: String(MAX_DISPLAY_ENTRIES),
       });
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -145,7 +169,10 @@ export function DnsQueryLogsPage() {
       wsRef.current = socket;
 
       socket.onopen = () => {
-        if (!cancelled) setWsState('connected');
+        if (!cancelled) {
+          setWsState('connected');
+          setErrorText(null);
+        }
       };
 
       socket.onmessage = (event) => {
@@ -210,19 +237,84 @@ export function DnsQueryLogsPage() {
         type: 'filter',
         status: statusFilter,
         protocol: protocolFilter,
-        search: search.trim(),
+        search: backendSearch,
         limit: MAX_DISPLAY_ENTRIES,
       }),
     );
-  }, [live, statusFilter, protocolFilter, search]);
+  }, [live, statusFilter, protocolFilter, backendSearch]);
+
+  const clientOptions = useMemo(() => {
+    const seen = new Set<string>(knownClients);
+    for (const e of entries) {
+      const label = e.clientName || e.clientIp;
+      if (label) seen.add(label);
+    }
+    return Array.from(seen).sort((a, b) => a.localeCompare(b));
+  }, [knownClients, entries]);
+
+  const filteredEntries = useMemo(() => {
+    const raw = search.trim().toLowerCase();
+    return entries.filter((entry) => {
+      const clientLabel = entry.clientName || entry.clientIp;
+      if (clientFilter !== 'all' && clientLabel !== clientFilter) {
+        return false;
+      }
+      if (!raw) return true;
+      if (raw.startsWith('domain:')) {
+        return entry.domain.toLowerCase().includes(raw.slice(7).trim());
+      }
+      if (raw.startsWith('ip:')) {
+        const qIp = raw.slice(3).trim();
+        return (
+          entry.clientIp.toLowerCase().includes(qIp) ||
+          entry.answers.some((a) => a.toLowerCase().includes(qIp))
+        );
+      }
+      if (raw.startsWith('client:')) {
+        const qCl = raw.slice(7).trim();
+        return (
+          (entry.clientName ?? '').toLowerCase().includes(qCl) ||
+          entry.clientIp.toLowerCase().includes(qCl)
+        );
+      }
+      return true;
+    });
+  }, [entries, clientFilter, search]);
+
+  useEffect(() => {
+    if (filteredEntries.length === 0) {
+      setSelectedEntry(null);
+      return;
+    }
+    setSelectedEntry((prev) =>
+      prev && filteredEntries.some((e) => e.id === prev.id) ? prev : filteredEntries[0],
+    );
+  }, [filteredEntries]);
 
   const handleClear = async () => {
-    await api.clearDnsLogs();
-    setEntries([]);
-    setTotalCount(0);
-    setSelectedEntry(null);
-    setStats({ totalQueries: 0, blockedQueries: 0, cachedQueries: 0, avgElapsedMs: 0 });
+    try {
+      await api.clearDnsLogs();
+      setEntries([]);
+      setTotalCount(0);
+      setSelectedEntry(null);
+      setStats({ totalQueries: 0, blockedQueries: 0, cachedQueries: 0, avgElapsedMs: 0 });
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : 'Failed to clear DNS logs.');
+    }
   };
+
+  const handleResetFilters = () => {
+    setSearch('');
+    setClientFilter('all');
+    setStatusFilter('all');
+    setProtocolFilter('all');
+  };
+
+  const hasActiveFilters =
+    Boolean(search.trim()) ||
+    clientFilter !== 'all' ||
+    statusFilter !== 'all' ||
+    protocolFilter !== 'all';
 
   const handleCopyDomain = async (domain: string) => {
     try {
@@ -244,375 +336,407 @@ export function DnsQueryLogsPage() {
     return `${((stats.cachedQueries / stats.totalQueries) * 100).toFixed(1)}%`;
   }, [stats]);
 
+  const activeClientIp = selectedEntry ? extractCleanIp(selectedEntry.clientIp) : null;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#1e1e1e]">
-      {/* Summary KPI strip */}
-      <div className="grid grid-cols-2 gap-3 border-b border-[#2b2b2b] bg-[#161616] px-4 py-3 md:grid-cols-4">
-        <div className="rounded border border-[#2a2a2a] bg-[#1b1b1b] px-3 py-2">
-          <div className="text-[11px] text-zinc-400">Logged Queries</div>
-          <div className="mt-0.5 font-mono text-base font-semibold text-white">
-            {stats.totalQueries.toLocaleString()}
-          </div>
-        </div>
-        <div className="rounded border border-[#2a2a2a] bg-[#1b1b1b] px-3 py-2">
-          <div className="text-[11px] text-zinc-400">Blocked</div>
-          <div className="mt-0.5 flex items-baseline gap-2 font-mono">
-            <span className="text-base font-semibold text-red-300">
-              {stats.blockedQueries.toLocaleString()}
-            </span>
-            <span className="text-[11px] text-zinc-500">{blockRate}</span>
-          </div>
-        </div>
-        <div className="rounded border border-[#2a2a2a] bg-[#1b1b1b] px-3 py-2">
-          <div className="text-[11px] text-zinc-400">Cache Hits</div>
-          <div className="mt-0.5 flex items-baseline gap-2 font-mono">
-            <span className="text-base font-semibold text-emerald-300">
-              {stats.cachedQueries.toLocaleString()}
-            </span>
-            <span className="text-[11px] text-zinc-500">{cacheRate}</span>
-          </div>
-        </div>
-        <div className="rounded border border-[#2a2a2a] bg-[#1b1b1b] px-3 py-2">
-          <div className="text-[11px] text-zinc-400">Avg Latency / Buffer</div>
-          <div className="mt-0.5 flex items-baseline justify-between font-mono">
-            <span className="text-base font-semibold text-white">
-              {stats.avgElapsedMs.toFixed(2)} ms
-            </span>
-            <span className="text-[10px] text-zinc-500">
-              {totalCount.toLocaleString()}/{capacity.toLocaleString()}
+      <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
+        {/* Telemetry Summary Strip */}
+        <section className="ui-card-elevated p-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[#2b2b2b] pb-2.5">
+            <h2 className="text-xs font-semibold text-white">DNS Query Telemetry</h2>
+            <span className="font-mono text-[11px] text-zinc-400">
+              Ring buffer: {totalCount.toLocaleString()} / {capacity.toLocaleString()}
             </span>
           </div>
-        </div>
-      </div>
+          <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
+            <div className="ui-card px-3.5 py-2.5">
+              <div className="text-[11px] text-zinc-400">Logged Queries</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-white">
+                {stats.totalQueries.toLocaleString()}
+              </div>
+            </div>
+            <div className="ui-card px-3.5 py-2.5">
+              <div className="text-[11px] text-zinc-400">Blocked</div>
+              <div className="mt-1 flex items-baseline gap-2 font-mono">
+                <span className="text-sm font-semibold text-rose-400">
+                  {stats.blockedQueries.toLocaleString()}
+                </span>
+                <span className="text-[11px] text-zinc-400">{blockRate}</span>
+              </div>
+            </div>
+            <div className="ui-card px-3.5 py-2.5">
+              <div className="text-[11px] text-zinc-400">Cache Hits</div>
+              <div className="mt-1 flex items-baseline gap-2 font-mono">
+                <span className="text-sm font-semibold text-sky-400">
+                  {stats.cachedQueries.toLocaleString()}
+                </span>
+                <span className="text-[11px] text-zinc-400">{cacheRate}</span>
+              </div>
+            </div>
+            <div className="ui-card px-3.5 py-2.5">
+              <div className="text-[11px] text-zinc-400">Avg Latency</div>
+              <div className="mt-1 font-mono text-sm font-semibold text-white">
+                {stats.avgElapsedMs.toFixed(2)} ms
+              </div>
+            </div>
+          </div>
+        </section>
 
-      {/* Filters toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#2b2b2b] bg-[#181818] px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-2 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 focus-within:border-[var(--accent)]">
-            <Search className="h-3.5 w-3.5 text-zinc-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search domain, client, IP, answer..."
-              className="w-60 bg-transparent text-xs text-white placeholder-zinc-500 focus:outline-none"
-            />
-            {search && (
+        {errorText && (
+          <div className="rounded border border-red-700/60 bg-red-950/40 px-3 py-2 text-xs text-red-200">
+            {errorText}
+          </div>
+        )}
+
+        {/* Filters & Actions Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-full sm:w-72">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter: domain:, ip:, client:, or text..."
+                aria-label="Filter DNS queries"
+                className="ui-input pl-8 pr-7"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label="Clear search"
+                  className="btn-icon absolute right-1 top-1/2 -translate-y-1/2 p-0.5"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            <select
+              value={clientFilter}
+              onChange={(e) => setClientFilter(e.target.value)}
+              aria-label="Filter by client"
+              className="ui-input w-auto"
+            >
+              <option value="all">Client: All</option>
+              {clientOptions.map((c) => (
+                <option key={c} value={c}>
+                  Client: {c}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter by status"
+              className="ui-input w-auto"
+            >
+              {STATUS_FILTERS.map((s) => (
+                <option key={s.id} value={s.id}>
+                  Status: {s.label}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={protocolFilter}
+              onChange={(e) => setProtocolFilter(e.target.value)}
+              aria-label="Filter by protocol"
+              className="ui-input w-auto"
+            >
+              {PROTOCOL_FILTERS.map((p) => (
+                <option key={p} value={p}>
+                  Protocol: {p === 'all' ? 'All' : p}
+                </option>
+              ))}
+            </select>
+
+            {hasActiveFilters && (
               <button
                 type="button"
-                onClick={() => setSearch('')}
-                className="text-zinc-500 hover:text-white"
+                onClick={handleResetFilters}
+                className="btn-secondary"
               >
-                <X className="h-3 w-3" />
+                Reset
               </button>
             )}
           </div>
 
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-white focus:border-[var(--accent)] focus:outline-none"
-          >
-            {STATUS_FILTERS.map((s) => (
-              <option key={s.id} value={s.id}>
-                Status: {s.label}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={protocolFilter}
-            onChange={(e) => setProtocolFilter(e.target.value)}
-            className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-white focus:border-[var(--accent)] focus:outline-none"
-          >
-            {PROTOCOL_FILTERS.map((p) => (
-              <option key={p} value={p}>
-                Protocol: {p === 'all' ? 'All' : p}
-              </option>
-            ))}
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-[11px] text-zinc-400">
+              {filteredEntries.length} {filteredEntries.length === 1 ? 'query' : 'queries'} shown
+            </span>
+            <button
+              type="button"
+              onClick={() => setLive((v) => !v)}
+              className={live ? 'btn-primary' : 'btn-secondary'}
+            >
+              {live ? <Pause className="h-3 w-3" aria-hidden="true" /> : <Play className="h-3 w-3" aria-hidden="true" />}
+              {wsState === 'connected' ? 'Pause Stream' : wsState === 'connecting' ? 'Connecting...' : 'Resume Stream'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void fetchQueryLogs()}
+              disabled={loading}
+              className="btn-secondary"
+            >
+              <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              Reload
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleClear()}
+              className="btn-secondary"
+            >
+              <Trash2 className="h-3 w-3" aria-hidden="true" />
+              Clear
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setLive((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium transition ${
-              live
-                ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
-                : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-300 hover:text-white'
-            }`}
-          >
-            {live ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-            {wsState === 'connected' ? 'Live' : wsState === 'connecting' ? 'Connecting...' : 'Paused'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void fetchQueryLogs()}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-zinc-200 transition hover:border-white disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
-            Reload
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleClear()}
-            className="inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:border-white hover:text-white"
-          >
-            <Trash2 className="h-3 w-3" />
-            Clear
-          </button>
-        </div>
-      </div>
-
-      {/* Main split: Query table + optional details drawer */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="min-w-0 flex-1 overflow-auto">
-          {entries.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center text-xs text-zinc-500">
-              <ShieldAlert className="h-6 w-6 text-zinc-600" />
-              <div>No DNS queries recorded matching the current filters.</div>
-              <div className="text-[11px] text-zinc-600">
-                Make sure structured DNS Query Log is enabled under Settings / DNS logging.
+        {/* Split Table + Inspector Panel */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <section className="ui-card overflow-x-auto lg:col-span-8">
+            {loading && entries.length === 0 ? (
+              <div className="flex h-64 items-center justify-center p-8 text-xs text-zinc-400">
+                Loading DNS query log...
               </div>
-            </div>
-          ) : (
-            <table className="w-full border-collapse text-left text-xs">
-              <thead className="sticky top-0 z-10 border-b border-[#2b2b2b] bg-[#161616] text-[11px] text-zinc-400">
-                <tr>
-                  <th className="px-3 py-2 font-medium">Time</th>
-                  <th className="px-3 py-2 font-medium">Request</th>
-                  <th className="px-3 py-2 font-medium">Response / Status</th>
-                  <th className="px-3 py-2 font-medium">Client</th>
-                  <th className="px-3 py-2 font-medium text-right">Time (ms)</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#252525]">
-                {entries.map((entry) => {
-                  const selected = selectedEntry?.id === entry.id;
-                  const answerSummary =
-                    entry.answers.length > 0 ? entry.answers.slice(0, 2).join(', ') : entry.responseCode;
-                  const clientLookupIp = extractCleanIp(entry.clientIp);
-                  const firstAnswerIp = entry.answers.map(extractCleanIp).find((ip): ip is string => Boolean(ip));
-                  return (
-                    <tr
-                      key={entry.id}
-                      onClick={() => setSelectedEntry((prev) => (prev?.id === entry.id ? null : entry))}
-                      className={`cursor-pointer transition ${
-                        selected ? 'bg-[#252b30]' : 'hover:bg-[#232323]'
-                      }`}
-                    >
-                      <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-zinc-400">
-                        {new Date(entry.timestampUtc).toLocaleTimeString()}
-                      </td>
-
-                      <td className="max-w-xs px-3 py-2">
-                        <div className="flex items-center gap-2">
-                          <span className="shrink-0 rounded bg-[#2a2a2a] px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-200">
-                            {entry.queryType}
-                          </span>
-                          <span className="truncate font-mono text-white" title={entry.domain}>
-                            {entry.domain}
-                          </span>
-                        </div>
-                        {entry.rule && (
-                          <div className="mt-0.5 truncate text-[10px] text-zinc-500">
-                            Rule: {entry.rule}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="max-w-sm px-3 py-2">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium ${statusBadgeStyle(entry.status)}`}
-                          >
-                            {entry.status}
-                          </span>
-                          <span className="truncate font-mono text-[11px] text-zinc-300" title={answerSummary}>
-                            {answerSummary}
-                          </span>
-                          {firstAnswerIp && (
-                            <a
-                              href={buildIpLookupUrl(firstAnswerIp)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              title={`Inspect ${firstAnswerIp} on Censys`}
-                              className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[#323232] bg-[#1a1a1a] px-1.5 py-0.5 text-[10px] text-zinc-400 transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                            >
-                              <ExternalLink className="h-2.5 w-2.5" />
-                              Censys
-                            </a>
-                          )}
-                        </div>
-                      </td>
-
-                      <td className="px-3 py-2">
-                        <div className="flex items-center gap-1.5">
-                          <span className="rounded border border-[#333] bg-[#1a1a1a] px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
-                            {entry.protocol}
-                          </span>
-                          <span className="font-medium text-zinc-200">
-                            {entry.clientName || entry.clientIp}
-                          </span>
-                          {entry.clientName && (
-                            <span className="font-mono text-[11px] text-zinc-500">
-                              {entry.clientIp}
-                            </span>
-                          )}
-                          {clientLookupIp && (
-                            <a
-                              href={buildIpLookupUrl(clientLookupIp)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              title={`Inspect ${clientLookupIp} on Censys`}
-                              className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[#323232] bg-[#1a1a1a] px-1.5 py-0.5 text-[10px] text-zinc-400 transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                            >
-                              <ExternalLink className="h-2.5 w-2.5" />
-                              Censys
-                            </a>
-                          )}
-                        </div>
-                      </td>
-
-                      <td className="whitespace-nowrap px-3 py-2 text-right font-mono text-[11px] text-zinc-400">
-                        {entry.elapsedMs.toFixed(2)} ms
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
-
-        {selectedEntry && (
-          <aside className="hidden w-80 shrink-0 flex-col border-l border-[#2b2b2b] bg-[#181818] p-4 md:flex overflow-y-auto">
-            <div className="flex items-start justify-between gap-2 border-b border-[#2b2b2b] pb-3">
-              <div className="min-w-0">
-                <div className="truncate font-mono text-xs font-semibold text-white">
-                  {selectedEntry.domain}
-                </div>
-                <div className="mt-0.5 text-[11px] text-zinc-400">
-                  {selectedEntry.queryType} · {selectedEntry.protocol} · {selectedEntry.elapsedMs.toFixed(2)} ms
+            ) : filteredEntries.length === 0 ? (
+              <div className="flex h-64 flex-col items-center justify-center gap-2 p-8 text-center text-xs text-zinc-400">
+                <ShieldAlert className="h-6 w-6 text-zinc-400" aria-hidden="true" />
+                <div>No DNS queries recorded matching the current filters.</div>
+                <div className="text-[11px] text-zinc-400">
+                  Ensure structured DNS Query Log is enabled under Settings / DNS logging.
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedEntry(null)}
-                className="rounded p-1 text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            <div className="mt-3 space-y-3 text-xs">
-              <div>
-                <div className="text-[11px] text-zinc-500">Status / RCODE</div>
-                <div className="mt-1 flex items-center gap-2">
-                  <span className={`rounded border px-2 py-0.5 text-[11px] ${statusBadgeStyle(selectedEntry.status)}`}>
-                    {selectedEntry.status}
-                  </span>
-                  <span className="font-mono text-zinc-300">{selectedEntry.responseCode}</span>
-                </div>
-              </div>
-
-              <div>
-                <div className="text-[11px] text-zinc-500">Client</div>
-                <div className="mt-1 rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-2 font-mono text-[11px] text-zinc-200">
-                  {selectedEntry.clientName && <div>Name: {selectedEntry.clientName}</div>}
-                  <div className="flex items-center justify-between gap-2">
-                    <span>IP: {selectedEntry.clientIp}</span>
-                    {extractCleanIp(selectedEntry.clientIp) && (
-                      <a
-                        href={buildIpLookupUrl(extractCleanIp(selectedEntry.clientIp)!)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title={`Inspect ${extractCleanIp(selectedEntry.clientIp)!} on Censys`}
-                        className="inline-flex items-center gap-1 text-[10px] text-[var(--accent)] hover:underline"
+            ) : (
+              <table className="w-full min-w-[640px] text-left font-mono text-xs">
+                <thead className="border-b border-[#2b2b2b] bg-[#141414] text-[11px] text-zinc-400">
+                  <tr>
+                    <th className="px-3 py-2.5 font-medium">Time</th>
+                    <th className="px-3 py-2.5 font-medium">Request</th>
+                    <th className="px-3 py-2.5 font-medium">Status / Answer</th>
+                    <th className="px-3 py-2.5 font-medium">Client</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Latency</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#252526]">
+                  {filteredEntries.map((entry) => {
+                    const selected = selectedEntry?.id === entry.id;
+                    const answerSummary =
+                      entry.answers.length > 0 ? entry.answers.slice(0, 2).join(', ') : entry.responseCode;
+                    return (
+                      <tr
+                        key={entry.id}
+                        tabIndex={0}
+                        aria-selected={selected}
+                        onClick={() => setSelectedEntry(entry)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedEntry(entry);
+                          }
+                        }}
+                        className={`cursor-pointer transition ${
+                          selected ? 'bg-[#232629]' : 'hover:bg-[#1f1f1f]'
+                        }`}
                       >
-                        Censys <ExternalLink className="h-2.5 w-2.5" />
-                      </a>
-                    )}
+                        <td className="whitespace-nowrap px-3 py-2.5 text-[11px] text-zinc-400">
+                          {new Date(entry.timestampUtc).toLocaleTimeString()}
+                        </td>
+                        <td className="max-w-xs px-3 py-2.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="shrink-0 rounded bg-[#2a2a2a] px-1.5 py-0.5 text-[10px] text-zinc-200">
+                              {entry.queryType}
+                            </span>
+                            <span className="truncate text-white" title={entry.domain}>
+                              {entry.domain}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="max-w-xs px-3 py-2.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className={`shrink-0 ${statusTextClass(entry.status)}`}>
+                              {entry.status}
+                            </span>
+                            <span className="truncate text-zinc-300" title={answerSummary}>
+                              {answerSummary}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-zinc-300">
+                          {entry.protocol} · {entry.clientName || entry.clientIp}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-right text-zinc-400">
+                          {entry.elapsedMs.toFixed(2)} ms
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </section>
+
+          {/* Inspector Panel */}
+          <aside className="ui-card space-y-3.5 p-4 lg:col-span-4">
+            {!selectedEntry ? (
+              <div className="py-12 text-center text-xs text-zinc-400">
+                Select a query row to inspect client details, matched rule, answers, and IP telemetry.
+              </div>
+            ) : (
+              <>
+                <div className="flex items-start justify-between gap-2 border-b border-[#2b2b2b] pb-2.5">
+                  <div className="min-w-0">
+                    <div className="truncate font-mono text-xs font-semibold text-white" title={selectedEntry.domain}>
+                      {selectedEntry.domain}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-zinc-400">
+                      {selectedEntry.queryType} · {selectedEntry.protocol} · {selectedEntry.elapsedMs.toFixed(2)} ms
+                    </div>
                   </div>
-                  {selectedEntry.requestHost && <div>SNI / Host: {selectedEntry.requestHost}</div>}
-                  {extractCleanIp(selectedEntry.clientIp) && (
-                    <IpIntelDetails ip={extractCleanIp(selectedEntry.clientIp)!} />
+                  <button
+                    type="button"
+                    onClick={() => setSearch(`domain:${selectedEntry.domain}`)}
+                    className="btn-secondary shrink-0 px-2 py-0.5 text-[10px]"
+                  >
+                    Filter domain
+                  </button>
+                </div>
+
+                <div>
+                  <div className="text-[11px] text-zinc-400">Status / RCODE</div>
+                  <div className={`mt-1 font-mono text-xs font-medium ${statusTextClass(selectedEntry.status)}`}>
+                    {selectedEntry.status} · {selectedEntry.responseCode}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-zinc-400">Client</span>
+                    <button
+                      type="button"
+                      onClick={() => setClientFilter(selectedEntry.clientName || selectedEntry.clientIp)}
+                      className="text-[10px] text-zinc-400 hover:text-[var(--accent)]"
+                    >
+                      Filter client
+                    </button>
+                  </div>
+                  <div className="mt-1 flex items-center justify-between gap-2 rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-2 font-mono text-[11px]">
+                    <span className="truncate font-semibold text-white">
+                      {selectedEntry.clientName || selectedEntry.clientIp}
+                    </span>
+                    <span className="truncate text-zinc-400">
+                      {selectedEntry.requestHost || '—'}
+                    </span>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-zinc-400">Source IP</span>
+                    <button
+                      type="button"
+                      onClick={() => setSearch(`ip:${selectedEntry.clientIp}`)}
+                      className="text-[10px] text-zinc-400 hover:text-[var(--accent)]"
+                    >
+                      Filter IP
+                    </button>
+                  </div>
+                  <div className="mt-1 rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-2 font-mono text-[11px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-zinc-200">{selectedEntry.clientIp}</span>
+                      {activeClientIp && (
+                        <a
+                          href={buildIpLookupUrl(activeClientIp)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`Inspect ${activeClientIp} on Censys`}
+                          className="btn-secondary shrink-0 px-2 py-0.5 text-[10px]"
+                        >
+                          Censys
+                          <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                        </a>
+                      )}
+                    </div>
+                    {activeClientIp && <IpIntelDetails ip={activeClientIp} />}
+                  </div>
+                </div>
+
+                {selectedEntry.rule && (
+                  <div>
+                    <div className="text-[11px] text-zinc-400">Matched Rule</div>
+                    <div className="mt-1 rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200">
+                      {selectedEntry.rule}
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <div className="text-[11px] text-zinc-400">
+                    Answers ({selectedEntry.answers.length})
+                  </div>
+                  {selectedEntry.answers.length === 0 ? (
+                    <div className="mt-1 text-[11px] text-zinc-400">No answer records</div>
+                  ) : (
+                    <div className="mt-1 space-y-1.5">
+                      {selectedEntry.answers.map((ans, idx) => {
+                        const ansIp = extractCleanIp(ans);
+                        return (
+                          <div
+                            key={`${idx}-${ans}`}
+                            className="rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="break-all">{ans}</span>
+                              {ansIp && (
+                                <a
+                                  href={buildIpLookupUrl(ansIp)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={`Inspect ${ansIp} on Censys`}
+                                  className="btn-secondary shrink-0 px-2 py-0.5 text-[10px]"
+                                >
+                                  Censys
+                                  <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                                </a>
+                              )}
+                            </div>
+                            {ansIp && <IpIntelDetails ip={ansIp} />}
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
-              </div>
 
-              {selectedEntry.rule && (
-                <div>
-                  <div className="text-[11px] text-zinc-500">Matched Rule / List</div>
-                  <div className="mt-1 rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200">
-                    {selectedEntry.rule}
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <div className="text-[11px] text-zinc-500">
-                  Answers ({selectedEntry.answers.length})
-                </div>
-                {selectedEntry.answers.length === 0 ? (
-                  <div className="mt-1 text-[11px] text-zinc-500">No answer records</div>
-                ) : (
-                  <ul className="mt-1 space-y-1">
-                    {selectedEntry.answers.map((ans, idx) => {
-                      const ansIp = extractCleanIp(ans);
-                      return (
-                        <li
-                          key={`${idx}-${ans}`}
-                          className="break-all rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span>{ans}</span>
-                            {ansIp && (
-                              <a
-                                href={buildIpLookupUrl(ansIp)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title={`Inspect ${ansIp} on Censys`}
-                                className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--accent)] hover:underline"
-                              >
-                                Censys <ExternalLink className="h-2.5 w-2.5" />
-                              </a>
-                            )}
-                          </div>
-                          {ansIp && <IpIntelDetails ip={ansIp} />}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => void handleCopyDomain(selectedEntry.domain)}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-3 py-1.5 text-xs text-zinc-200 transition hover:border-[var(--accent)] hover:text-white"
-              >
-                {copiedDomain === selectedEntry.domain ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-emerald-400" />
-                    Copied domain
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5" />
-                    Copy domain
-                  </>
-                )}
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyDomain(selectedEntry.domain)}
+                  className="btn-secondary w-full"
+                >
+                  {copiedDomain === selectedEntry.domain ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                      Copied domain
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      Copy domain
+                    </>
+                  )}
+                </button>
+              </>
+            )}
           </aside>
-        )}
+        </div>
       </div>
     </div>
   );

@@ -419,7 +419,7 @@ export function CertificatesPage({ onCertificatesChanged }: CertificatesPageProp
                       className={`rounded border px-2 py-0.5 font-mono text-[10px] transition ${
                         issueDomain.trim().toLowerCase() === item.value.toLowerCase()
                           ? 'border-[var(--accent)] bg-[var(--accent)]/20 text-white'
-                          : 'border-[#333333] bg-[#161616] text-zinc-400 hover:border-zinc-500 hover:text-zinc-200'
+                          : 'border-[#3c3c3c] bg-[#161616] text-zinc-400 hover:border-[var(--accent)] hover:text-white'
                       }`}
                       title={item.label}
                     >

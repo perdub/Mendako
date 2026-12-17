@@ -908,7 +908,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
                 type="button"
                 onClick={handleInsertTemplate}
                 title="Insert starter DnsScript template"
-                className="hidden items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-xs text-zinc-300 transition hover:border-zinc-500 hover:text-white md:inline-flex"
+                className="btn-secondary hidden px-2 py-1 md:inline-flex"
               >
                 <FilePlus2 className="h-3 w-3" />
                 Template
@@ -928,7 +928,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
                 type="button"
                 onClick={() => triggerEditorAction('editor.action.formatDocument')}
                 title="Format Document (Shift+Alt+F)"
-                className="hidden items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-xs text-zinc-300 transition hover:border-zinc-500 hover:text-white sm:inline-flex"
+                className="btn-secondary hidden px-2 py-1 sm:inline-flex"
               >
                 <Wand2 className="h-3 w-3" />
                 Format
@@ -941,7 +941,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
                     onClick={() => void handleSaveDraft()}
                     disabled={savingDraft}
                     title="Save Draft (Ctrl+S)"
-                    className="inline-flex items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1 text-xs text-zinc-200 transition hover:border-zinc-500 disabled:opacity-50"
+                    className="btn-secondary px-2.5 py-1"
                   >
                     <Save className="h-3 w-3" />
                     {savingDraft ? 'Saving...' : 'Save'}
@@ -953,7 +953,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
                     className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-xs transition ${
                       historyOpen
                         ? 'border-[var(--accent)] bg-[#252526] text-white'
-                        : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-200 hover:border-zinc-500'
+                        : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-200 hover:border-[var(--accent)] hover:text-white'
                     }`}
                   >
                     <History className="h-3 w-3" />
@@ -964,7 +964,7 @@ export function ScriptsPage({ scripts, onCompiled }: ScriptsPageProps) {
                     type="button"
                     onClick={() => void handleToggleEnabled()}
                     title={activeSource.enabled ? 'Unload & Disable' : 'Enable & Load'}
-                    className="hidden items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-1 text-xs text-zinc-300 hover:border-zinc-500 lg:inline-flex"
+                    className="btn-secondary hidden px-2 py-1 lg:inline-flex"
                   >
                     <Power className={`h-3 w-3 ${activeSource.enabled ? 'text-emerald-400' : 'text-zinc-500'}`} />
                     {activeSource.enabled ? 'Loaded' : 'Unloaded'}

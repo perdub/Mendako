@@ -674,7 +674,7 @@ export function SettingsPage({
                       className={`inline-flex items-center gap-2 rounded border px-3 py-1.5 text-xs font-medium transition ${
                         active
                           ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
-                          : 'border-[#333333] text-zinc-300 hover:border-zinc-500 hover:text-white'
+                          : 'border-[#3c3c3c] bg-[#1e1e1e] text-zinc-300 hover:border-[var(--accent)] hover:text-white'
                       }`}
                     >
                       <span
@@ -713,7 +713,7 @@ export function SettingsPage({
                   className={`rounded border px-2.5 py-1 text-xs transition ${
                     themeDraft === 'custom'
                       ? 'border-[var(--accent)] bg-[var(--accent)] font-medium text-[var(--accent-fg)]'
-                      : 'border-[#363636] text-zinc-300 hover:border-zinc-500'
+                      : 'border-[#3c3c3c] text-zinc-300 hover:border-[var(--accent)] hover:text-white'
                   }`}
                 >
                   Apply custom
@@ -1358,7 +1358,7 @@ export function SettingsPage({
                       type="button"
                       onClick={() => setConfirmReset(false)}
                       disabled={restartingHost || resetting}
-                      className="rounded border border-[#363636] px-3 py-1.5 text-xs text-zinc-300 hover:border-zinc-500 disabled:opacity-50"
+                      className="btn-secondary px-3 py-1.5"
                     >
                       Cancel
                     </button>

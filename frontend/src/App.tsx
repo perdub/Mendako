@@ -305,9 +305,10 @@ export default function App() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="rounded p-1.5 text-zinc-400 hover:bg-[#2a2d2e] hover:text-white lg:hidden"
+              aria-label="Open navigation menu"
+              className="btn-icon lg:hidden"
             >
-              <Menu className="h-4 w-4" />
+              <Menu className="h-4 w-4" aria-hidden="true" />
             </button>
             <h1 className="text-sm font-medium text-white">{pageTitle}</h1>
           </div>
@@ -316,9 +317,9 @@ export default function App() {
             type="button"
             onClick={() => void fetchAll()}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1 text-xs font-medium text-white transition hover:border-[var(--accent)] disabled:opacity-50"
+            className="btn-secondary"
           >
-            <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             Refresh
           </button>
         </header>

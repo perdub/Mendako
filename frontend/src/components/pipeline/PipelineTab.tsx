@@ -100,6 +100,32 @@ type ContextMenuState =
       clientY: number;
     };
 
+const DEFAULT_NODE_PALETTE = [
+  '#68B67B', // Emerald
+  '#2DD4BF', // Teal
+  '#38BDF8', // Sky
+  '#818CF8', // Indigo
+  '#A78BFA', // Violet
+  '#F59E0B', // Amber
+] as const;
+
+function getDefaultNodeColor(descriptor: ScriptDescriptor): string {
+  const key = `${descriptor.fullName} ${descriptor.shortName} ${descriptor.category ?? ''}`.toLowerCase();
+  if (key.includes('cache')) return '#38BDF8';
+  if (key.includes('upstream') || key.includes('forward')) return '#818CF8';
+  if (key.includes('block') || key.includes('filter') || key.includes('drop')) return '#F43F5E';
+  if (key.includes('response') || key.includes('generate')) return '#F59E0B';
+  if (key.includes('client') || key.includes('auth')) return '#2DD4BF';
+  if (key.includes('sni') || key.includes('proxy') || key.includes('rewrite')) return '#A78BFA';
+  if (key.includes('zone') || key.includes('allow')) return '#68B67B';
+
+  let hash = 0;
+  for (let i = 0; i < descriptor.fullName.length; i++) {
+    hash = (hash * 31 + descriptor.fullName.charCodeAt(i)) | 0;
+  }
+  return DEFAULT_NODE_PALETTE[Math.abs(hash) % DEFAULT_NODE_PALETTE.length];
+}
+
 const NODE_TYPES = {
   pipelineNode: PipelineNodeCard,
 };
@@ -1424,7 +1450,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
         description: null,
         x: Math.round(menu.flowX),
         y: Math.round(menu.flowY),
-        color: null,
+        color: getDefaultNodeColor(descriptor),
       },
       properties: descriptor.properties.map((p) => ({
         ...p,
