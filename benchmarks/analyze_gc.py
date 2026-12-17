@@ -101,6 +101,33 @@ def send_sigint(proc: subprocess.Popen[str], use_sudo: bool) -> None:
         proc.send_signal(signal.SIGINT)
 
 
+def _hist_p99_ms(dist: list[dict[str, Any]]) -> float:
+    buckets: list[tuple[float, int]] = []
+    total = 0
+    for item in dist:
+        try:
+            ms = float(item.get("latencyMs", 0.0))
+            cnt = int(item.get("count", 0))
+            if cnt > 0:
+                buckets.append((ms, cnt))
+                total += cnt
+        except Exception:
+            continue
+    if total <= 0 or not buckets:
+        return 0.0
+    buckets.sort(key=lambda x: x[0])
+    target = total * 0.99
+    cum = 0
+    prev_ms = 0.0
+    for ms, cnt in buckets:
+        if cum + cnt >= target:
+            frac = (target - cum) / max(1, cnt)
+            return prev_ms + frac * max(0.0, ms - prev_ms)
+        cum += cnt
+        prev_ms = ms
+    return buckets[-1][0]
+
+
 def parse_dnspyre_summary(stdout: str) -> dict[str, Any]:
     idx = stdout.find("{")
     if idx < 0:
@@ -111,15 +138,38 @@ def parse_dnspyre_summary(stdout: str) -> dict[str, Any]:
         return {}
     total = int(data.get("totalRequests", 0) or 0)
     errors = int(data.get("totalErrors", 0) or 0)
-    elapsed_ns = int(data.get("elapsed", 0) or 0)
-    dur_s = max(0.01, elapsed_ns / 1_000_000_000.0) if elapsed_ns > 0 else 1.0
-    lat = data.get("latency", {}) or {}
+
+    dur_s = float(data.get("benchmarkDurationSeconds") or 0.0)
+    if dur_s <= 0.0:
+        elapsed_ns = int(data.get("elapsed", 0) or 0)
+        if elapsed_ns > 0:
+            dur_s = elapsed_ns / 1_000_000_000.0
+
+    qps = float(data.get("queriesPerSecond") or 0.0)
+    if qps <= 0.0 and dur_s > 0.0 and total > 0:
+        qps = total / dur_s
+
+    lat_stats = data.get("latencyStats") or {}
+    p99_ms = 0.0
+    for k in ("p99Ms", "p99"):
+        if lat_stats.get(k) is not None:
+            p99_ms = float(lat_stats[k])
+            break
+    if p99_ms <= 0.0:
+        legacy_lat = data.get("latency") or {}
+        if legacy_lat.get("p99"):
+            p99_ms = float(legacy_lat["p99"]) / 1_000_000.0
+    if p99_ms <= 0.0:
+        dist = data.get("latencyDistribution") or []
+        if isinstance(dist, list) and dist:
+            p99_ms = _hist_p99_ms(dist)
+
     return {
         "total_requests": total,
         "total_errors": errors,
         "duration_s": round(dur_s, 2),
-        "qps": round(total / dur_s, 2),
-        "p99_ms": round(float(lat.get("p99", 0) or 0) / 1_000_000.0, 3),
+        "qps": round(qps, 2),
+        "p99_ms": round(p99_ms, 3),
     }
 
 
@@ -806,9 +856,27 @@ def aggregate_gc_cpu_passes(passes: list[dict[str, Any]], preset: str, trace_sec
         last["repeats"] = 1
         return last
 
-    # Aggregate load QPS / p99
-    qps_m, qps_s = _mean_std([float(p.get("load", {}).get("qps", 0)) for p in passes if p.get("load")])
-    p99_m, _ = _mean_std([float(p.get("load", {}).get("p99_ms", 0)) for p in passes if p.get("load")])
+    def agg_load(loads: list[dict[str, Any]]) -> dict[str, Any]:
+        if not loads:
+            return {}
+        req_m, _ = _mean_std([float(x.get("total_requests", 0)) for x in loads])
+        dur_m, _ = _mean_std([float(x.get("duration_s", 0)) for x in loads])
+        qps_m, qps_s = _mean_std([float(x.get("qps", 0)) for x in loads])
+        p99_m, _ = _mean_std([float(x.get("p99_ms", 0)) for x in loads])
+        return {
+            "total_requests": round(req_m),
+            "total_errors": sum(int(x.get("total_errors", 0)) for x in loads),
+            "duration_s": round(dur_m, 2),
+            "qps": round(qps_m, 2),
+            "qps_std": round(qps_s, 2),
+            "p99_ms": round(p99_m, 3),
+        }
+
+    # Aggregate load QPS / p99 for both GC trace and CPU profile runs
+    agg_main_load = agg_load([p["load"] for p in passes if p.get("load")])
+    agg_cpu_load = agg_load(
+        [p["cpu_profile"]["load"] for p in passes if (p.get("cpu_profile") or {}).get("load")]
+    )
 
     # Aggregate dotnet-counters mean values across passes
     counter_keys: set[str] = set()
@@ -907,12 +975,7 @@ def aggregate_gc_cpu_passes(passes: list[dict[str, Any]], preset: str, trace_sec
         "preset": preset,
         "repeats": len(passes),
         "trace_duration_s": trace_secs,
-        "load": {
-            **last.get("load", {}),
-            "qps": round(qps_m, 2),
-            "qps_std": round(qps_s, 2),
-            "p99_ms": round(p99_m, 3),
-        },
+        "load": agg_main_load or last.get("load", {}),
         "dotnet_counters": {
             **last.get("dotnet_counters", {}),
             "counters": agg_counters,
@@ -921,16 +984,19 @@ def aggregate_gc_cpu_passes(passes: list[dict[str, Any]], preset: str, trace_sec
         "dotnet_stack": last.get("dotnet_stack", {}),
         "cpu_profile": {
             **last.get("cpu_profile", {}),
+            "load": agg_cpu_load or last.get("cpu_profile", {}).get("load", {}),
             "top_exclusive": agg_topn("top_exclusive", "exclusive_pct"),
             "top_inclusive": agg_topn("top_inclusive", "inclusive_pct"),
         },
         "dotnet_gcdump": {
             **last.get("dotnet_gcdump", {}),
+            "total_bytes": int(round(gcdump_mb_m * 1024.0 * 1024.0)),
             "total_mb": round(gcdump_mb_m, 3),
             "total_objects": round(gcdump_obj_m),
         },
         "dotnet_dump": {
             **last.get("dotnet_dump", {}),
+            "gc_heap_bytes": int(round(dump_fields["gc_heap_mb"] * 1024.0 * 1024.0)),
             **dump_fields,
         },
         "consumption_report": agg_consumption[:60],

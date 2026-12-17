@@ -1358,129 +1358,6 @@ def plot_mendako_dotnet_gc(servers: dict[str, Any], out_dir: Path, tr: dict[str,
     return out
 
 
-def plot_mendako_cpu_hotspots(gc_analysis: dict[str, Any] | None, out_dir: Path, tr: dict[str, Any]) -> Path | None:
-    if not gc_analysis:
-        return None
-    cpu = gc_analysis.get("cpu_profile", {}) or {}
-    exc = (cpu.get("top_exclusive") or [])[:15]
-    inc = (cpu.get("top_inclusive") or [])[:15]
-    if not exc and not inc:
-        return None
-
-    def short_fn(fn: str) -> str:
-        s = fn.split("(", 1)[0].strip()
-        if len(s) > 42:
-            s = "…" + s[-41:]
-        return s
-
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15.5, 6.8))
-
-    if exc:
-        shown = list(reversed(exc))
-        labels = [short_fn(x["function"]) for x in shown]
-        vals = [float(x.get("exclusive_pct", 0.0)) for x in shown]
-        y = np.arange(len(shown))
-        bars = ax1.barh(y, vals, color="#DC2626", alpha=0.88)
-        for i, b in enumerate(bars):
-            w = b.get_width()
-            ax1.annotate(
-                f"{w:.2f}%",
-                xy=(w, b.get_y() + b.get_height() / 2),
-                xytext=(4, 0),
-                textcoords="offset points",
-                va="center",
-                fontsize=7.6,
-            )
-        ax1.set_yticks(y)
-        ax1.set_yticklabels(labels, fontsize=7.6)
-        ax1.set_xlim(0, max(vals + [1.0]) * 1.22)
-        ax1.set_xlabel(tr["c8b_xlabel"])
-        ax1.set_title(tr["c8b_title1"], pad=10, fontweight="bold")
-    else:
-        ax1.axis("off")
-
-    if inc:
-        shown = list(reversed(inc))
-        labels = [short_fn(x["function"]) for x in shown]
-        vals = [float(x.get("inclusive_pct", 0.0)) for x in shown]
-        y = np.arange(len(shown))
-        bars = ax2.barh(y, vals, color="#EA580C", alpha=0.88)
-        for i, b in enumerate(bars):
-            w = b.get_width()
-            ax2.annotate(
-                f"{w:.2f}%",
-                xy=(w, b.get_y() + b.get_height() / 2),
-                xytext=(4, 0),
-                textcoords="offset points",
-                va="center",
-                fontsize=7.6,
-            )
-        ax2.set_yticks(y)
-        ax2.set_yticklabels(labels, fontsize=7.6)
-        ax2.set_xlim(0, max(vals + [1.0]) * 1.22)
-        ax2.set_xlabel(tr["c8b_xlabel"])
-        ax2.set_title(tr["c8b_title2"], pad=10, fontweight="bold")
-    else:
-        ax2.axis("off")
-
-    fig.tight_layout()
-    out = out_dir / "08b_mendako_cpu_hotspots.png"
-    fig.savefig(out)
-    plt.close(fig)
-    return out
-
-
-def plot_mendako_counters_timeline(gc_analysis: dict[str, Any] | None, out_dir: Path, tr: dict[str, Any]) -> Path | None:
-    if not gc_analysis:
-        return None
-    tl = (gc_analysis.get("dotnet_counters") or {}).get("timelines") or {}
-    alloc = tl.get("alloc_rate_b_s") or []
-    gc_pct = tl.get("time_in_gc_pct") or []
-    cpu_pct = tl.get("cpu_usage_pct") or []
-    heap_mb = tl.get("gc_heap_mb") or []
-    if not alloc and not cpu_pct and not heap_mb:
-        return None
-
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15.0, 5.2))
-    if alloc:
-        ax1.plot([p[0] for p in alloc], [p[1] / (1024.0 * 1024.0) for p in alloc], color="#F59E0B", lw=2.0, marker="o", ms=3.5, label="Alloc MB/s")
-    ax1.set_xlabel(tr["sec"])
-    ax1.set_ylabel("MB/s")
-    ax1.set_title(tr["c8c_title1"], pad=10, fontweight="bold")
-    if gc_pct:
-        ax1_r = ax1.twinx()
-        ax1_r.plot([p[0] for p in gc_pct], [p[1] for p in gc_pct], color="#DC2626", lw=1.8, linestyle="--", label="% in GC")
-        ax1_r.spines["top"].set_visible(False)
-        ax1_r.set_ylabel("% in GC")
-        h1, l1 = ax1.get_legend_handles_labels()
-        h2, l2 = ax1_r.get_legend_handles_labels()
-        ax1.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=8)
-    else:
-        ax1.legend(loc="upper right", fontsize=8)
-
-    if cpu_pct:
-        ax2.plot([p[0] for p in cpu_pct], [p[1] for p in cpu_pct], color="#2563EB", lw=2.0, marker="s", ms=3.5, label="CPU %")
-    ax2.set_xlabel(tr["sec"])
-    ax2.set_ylabel("CPU %")
-    ax2.set_title(tr["c8c_title2"], pad=10, fontweight="bold")
-    if heap_mb:
-        ax2_r = ax2.twinx()
-        ax2_r.plot([p[0] for p in heap_mb], [p[1] for p in heap_mb], color="#16A34A", lw=1.8, linestyle="--", label="GC Heap MB")
-        ax2_r.spines["top"].set_visible(False)
-        ax2_r.set_ylabel("GC Heap MB")
-        h1, l1 = ax2.get_legend_handles_labels()
-        h2, l2 = ax2_r.get_legend_handles_labels()
-        ax2.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=8)
-    else:
-        ax2.legend(loc="upper right", fontsize=8)
-
-    fig.tight_layout()
-    out = out_dir / "08c_mendako_counters_timeline.png"
-    fig.savefig(out)
-    plt.close(fig)
-    return out
-
-
 def plot_radar_and_pareto(servers: dict[str, Any], out_dir: Path, tr: dict[str, Any]) -> Path:
     names = list(servers.keys())
     metrics_raw = {
@@ -1663,16 +1540,18 @@ def _gc_diag_rows(
         ]
 
     cpu_exc = (cpu_info.get("top_exclusive") or [])[:50]
-    cpu_rows = [
-        [
+    cpu_rows = []
+    for i, row in enumerate(cpu_exc, start=1):
+        exc_s = int(row.get("exclusive_samples", 0))
+        inc_s = int(row.get("inclusive_samples", 0))
+        samples_str = f"{exc_s:,} / {inc_s:,}" if (exc_s > 0 or inc_s > 0) else "—"
+        cpu_rows.append([
             str(row.get("rank", i)),
             str(row.get("function", "")),
             f"{float(row.get('exclusive_pct', 0)):.2f}%",
             f"{float(row.get('inclusive_pct', 0)):.2f}%",
-            f"{int(row.get('exclusive_samples', 0)):,} / {int(row.get('inclusive_samples', 0)):,}",
-        ]
-        for i, row in enumerate(cpu_exc, start=1)
-    ]
+            samples_str,
+        ])
     return tool_rows, counter_rows, type_rows, cpu_rows
 
 
