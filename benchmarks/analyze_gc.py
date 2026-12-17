@@ -327,11 +327,12 @@ def parse_trace_topn(text: str) -> list[dict[str, Any]]:
     for line in lines[:10]:
         low = line.lower()
         if "exclusive" in low and "inclusive" in low:
-            first_col = "inclusive" if low.find("inclusive") < low.find("exclusive") else "exclusive"
+            # Use rfind so "Top 50 Functions (Exclusive)" in the title doesn't shadow column headers.
+            first_col = "inclusive" if low.rfind("inclusive") < low.rfind("exclusive") else "exclusive"
             break
 
     row_re = re.compile(
-        r"^\s*(\d+)\.\s+(.+?)\s+(\d+(?:\.\d+)?)%\s*\(([\d,]+)\)\s+(\d+(?:\.\d+)?)%\s*\(([\d,]+)\)\s*$"
+        r"^\s*(\d+)\.\s+(.+?)\s+(\d+(?:\.\d+)?)%(?:\s*\(([\d,]+)\))?\s+(\d+(?:\.\d+)?)%(?:\s*\(([\d,]+)\))?\s*$"
     )
     items: list[dict[str, Any]] = []
     for line in lines:
@@ -341,9 +342,9 @@ def parse_trace_topn(text: str) -> list[dict[str, Any]]:
         rank = int(m.group(1))
         fn = m.group(2).strip()
         p1 = float(m.group(3))
-        s1 = int(m.group(4).replace(",", ""))
+        s1 = int(m.group(4).replace(",", "")) if m.group(4) else 0
         p2 = float(m.group(5))
-        s2 = int(m.group(6).replace(",", ""))
+        s2 = int(m.group(6).replace(",", "")) if m.group(6) else 0
         if first_col == "inclusive":
             inc_pct, inc_samples, exc_pct, exc_samples = p1, s1, p2, s2
         else:
@@ -400,9 +401,9 @@ def parse_gcdump_report(text: str) -> dict[str, Any]:
 def parse_dump_analyze(text: str) -> dict[str, Any]:
     """Parse `eeheap -gc`, `dumpheap -stat`, and `clrthreads` output from `dotnet-dump analyze`."""
     gc_heap_bytes = 0
-    m_total = re.search(r"GC Heap Size:\s*Size:\s*0x[0-9a-fA-F]+\s*\((\d+)\)\s*bytes", text)
+    m_total = re.search(r"GC\s+(?:Allocated\s+)?Heap Size:\s*Size:\s*0x[0-9a-fA-F]+\s*\(([\d,]+)\)\s*bytes", text)
     if m_total:
-        gc_heap_bytes = int(m_total.group(1))
+        gc_heap_bytes = int(m_total.group(1).replace(",", ""))
 
     thread_count = 0
     m_threads = re.search(r"ThreadCount:\s*(\d+)", text)
@@ -418,37 +419,40 @@ def parse_dump_analyze(text: str) -> dict[str, Any]:
     seg_re = re.compile(
         r"^\s*(?:0x)?[0-9a-fA-F]{8,}\s+(?:0x)?([0-9a-fA-F]{8,})\s+(?:0x)?([0-9a-fA-F]{8,})",
     )
+    gen_label_re = re.compile(r"^\s*generation\s+([012])\s*:\s*$", re.IGNORECASE)
     gen_start_re = re.compile(
         r"^\s*generation\s+([012])\s+starts at\s+(?:0x)?([0-9a-fA-F]+)", re.IGNORECASE
     )
 
     lines = text.splitlines()
-    in_loh = False
-    in_poh = False
+    cur_section: str | None = None
     gen_starts: dict[int, int] = {}
 
     for line in lines:
         low = line.strip().lower()
         if low.startswith("heap "):
-            in_loh = False
-            in_poh = False
+            cur_section = None
             gen_starts = {}
+            continue
+        ml = gen_label_re.match(line)
+        if ml:
+            cur_section = f"gen{ml.group(1)}"
             continue
         mg = gen_start_re.match(line)
         if mg:
             gen_starts[int(mg.group(1))] = int(mg.group(2), 16)
             continue
+        if "nongc heap" in low:
+            cur_section = "nongc"
+            continue
         if "large object heap" in low:
-            in_loh = True
-            in_poh = False
+            cur_section = "loh"
             continue
         if "pinned object heap" in low:
-            in_poh = True
-            in_loh = False
+            cur_section = "poh"
             continue
-        if "gc heap size:" in low:
-            in_loh = False
-            in_poh = False
+        if "gc heap size:" in low or "gc allocated heap size:" in low or low.startswith("statistics:"):
+            cur_section = None
             continue
 
         ms = seg_re.match(line)
@@ -456,10 +460,18 @@ def parse_dump_analyze(text: str) -> dict[str, Any]:
             begin = int(ms.group(1), 16)
             allocated = int(ms.group(2), 16)
             size = max(0, allocated - begin)
-            if in_loh:
+            if cur_section == "gen0":
+                gen0_bytes += size
+            elif cur_section == "gen1":
+                gen1_bytes += size
+            elif cur_section == "gen2":
+                gen2_bytes += size
+            elif cur_section == "loh":
                 loh_bytes += size
-            elif in_poh:
+            elif cur_section == "poh":
                 poh_bytes += size
+            elif cur_section == "nongc":
+                continue
             elif gen_starts and begin <= gen_starts.get(0, 0) <= allocated:
                 g2_start = gen_starts.get(2, begin)
                 g1_start = gen_starts.get(1, g2_start)
@@ -467,17 +479,17 @@ def parse_dump_analyze(text: str) -> dict[str, Any]:
                 gen2_bytes += max(0, g1_start - g2_start)
                 gen1_bytes += max(0, g0_start - g1_start)
                 gen0_bytes += max(0, allocated - g0_start)
-            elif not in_loh and not in_poh and gen_starts:
+            elif gen_starts:
                 gen2_bytes += size
 
     dumpheap_types: list[dict[str, Any]] = []
-    dh_re = re.compile(r"^\s*([0-9a-fA-F]{8,16})\s+(\d+)\s+(\d+)\s+(.+?)\s*$")
+    dh_re = re.compile(r"^\s*([0-9a-fA-F]{8,16})\s+([\d,]+)\s+([\d,]+)\s+(.+?)\s*$")
     for line in lines:
         md = dh_re.match(line)
         if md:
             mt = md.group(1).strip()
-            cnt = int(md.group(2))
-            sz = int(md.group(3))
+            cnt = int(md.group(2).replace(",", ""))
+            sz = int(md.group(3).replace(",", ""))
             name = md.group(4).strip()
             if name == "Free":
                 continue
@@ -614,8 +626,8 @@ def resolve_object_usage_with_gcroot(
     """Find sample object addresses for top consuming types and trace their GC roots."""
     mt_by_type = {t["type"]: t for t in dumpheap_types if t.get("mt")}
 
-    # Select top 50 by live size, plus any Mendako.*/ARSoft.* types in top 100 if not already included
-    base_list = live_types if live_types else dumpheap_types
+    # Prefer full exact SOS `dumpheap -stat` list when available (gcdump strips namespaces and aggregates <1KB buckets).
+    base_list = dumpheap_types if dumpheap_types else live_types
     selected: list[dict[str, Any]] = []
     seen_types: set[str] = set()
 
@@ -654,7 +666,7 @@ def resolve_object_usage_with_gcroot(
     mt_out = mt_res.stdout or ""
     sections = mt_out.split("Statistics:")
 
-    obj_row_re = re.compile(r"^\s*(?:0x)?([0-9a-fA-F]{8,16})\s+(?:0x)?[0-9a-fA-F]{8,16}\s+(\d+)\s*$")
+    obj_row_re = re.compile(r"^\s*(?:0x)?([0-9a-fA-F]{8,16})\s+(?:0x)?[0-9a-fA-F]{8,16}\s+([\d,]+)\s*$")
     sampled_addrs: list[tuple[str, list[str]]] = []
 
     for idx, entry in enumerate(selected):
@@ -664,7 +676,7 @@ def resolve_object_usage_with_gcroot(
         for line in sec.splitlines():
             m = obj_row_re.match(line)
             if m:
-                objs.append((m.group(1), int(m.group(2))))
+                objs.append((m.group(1), int(m.group(2).replace(",", ""))))
 
         picks: list[str] = []
         if objs:
@@ -1259,7 +1271,7 @@ def run_one_diagnostic_pass(
                 dmp_path=dmp_path,
                 live_types=gcdump_parsed.get("top_types", []),
                 dumpheap_types=dump_parsed.get("dumpheap_top_types", []),
-                total_live_bytes=int(gcdump_parsed.get("total_bytes") or dump_parsed.get("gc_heap_bytes") or 0),
+                total_live_bytes=int(dump_parsed.get("gc_heap_bytes") or gcdump_parsed.get("total_bytes") or 0),
                 gc_dir=gc_dir,
             )
 
