@@ -16,7 +16,7 @@ case "$PROFILE" in
         DEFAULT_GC_DATAS=1
         DEFAULT_GC_CONSERVE=7
         DEFAULT_GC_RETAIN_VM=0
-        DEFAULT_GC_HARD_LIMIT=0x10000000
+        DEFAULT_GC_HARD_LIMIT=0x18000000
         ;;
     balanced|*)
         if [ "$PROFILE" != "balanced" ] && [ -n "$PROFILE" ]; then

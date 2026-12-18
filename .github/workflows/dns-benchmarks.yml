@@ -17,13 +17,13 @@ on:
         required: true
         default: 'mendako,adguard,technitium,pihole,coredns,unbound'
       repeats:
-        description: 'Number of passes per server to average'
+        description: 'Number of parallel pass jobs (each job runs all servers on one runner)'
         required: true
         default: '3'
       cooldown_secs:
-        description: 'Cooldown pause (seconds) between repeats inside each job'
+        description: 'Cooldown pause (seconds) between servers inside each pass job'
         required: true
-        default: '30'
+        default: '15'
       upstream_delay_ms:
         description: 'Artificial delay on local mock upstream (ms)'
         required: true
@@ -37,7 +37,7 @@ on:
         required: true
         default: 'benchmarks'
       compare_profiles:
-        description: 'Compare MENDAKO_PROFILE presets (performance, balanced, low-memory) in parallel per-profile jobs'
+        description: 'Compare MENDAKO_PROFILE presets (performance, balanced, low-memory) in parallel pass jobs'
         required: false
         type: boolean
         default: true
@@ -47,11 +47,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     outputs:
+      servers_csv: ${{ steps.matrix.outputs.servers_csv }}
       servers_json: ${{ steps.matrix.outputs.servers_json }}
       has_mendako: ${{ steps.matrix.outputs.has_mendako }}
-      profiles_json: ${{ steps.matrix.outputs.profiles_json }}
+      passes_json: ${{ steps.matrix.outputs.passes_json }}
     steps:
-      - name: Compute server & profile matrix
+      - name: Compute pass & server matrix
         id: matrix
         shell: python3 {0}
         run: |
@@ -66,19 +67,20 @@ jobs:
               if key in allowed and key not in selected:
                   selected.append(key)
 
-          has_mendako = "mendako" in selected
-          compare_profiles = "${{ inputs.compare_profiles }}" == "true"
-          profiles = (
-              ["mendako-performance", "mendako-balanced", "mendako-low-memory"]
-              if (has_mendako and compare_profiles)
-              else []
-          )
+          try:
+              repeats = int("${{ inputs.repeats }}")
+          except ValueError:
+              repeats = 3
+          repeats = max(1, min(10, repeats))
+          passes = list(range(1, repeats + 1))
 
+          has_mendako = "mendako" in selected
           out_path = os.environ["GITHUB_OUTPUT"]
           with open(out_path, "a", encoding="utf-8") as fp:
+              fp.write(f"servers_csv={','.join(selected)}\n")
               fp.write(f"servers_json={json.dumps(selected)}\n")
               fp.write(f"has_mendako={'true' if has_mendako else 'false'}\n")
-              fp.write(f"profiles_json={json.dumps(profiles)}\n")
+              fp.write(f"passes_json={json.dumps(passes)}\n")
 
       - name: Checkout Mendako target branch
         uses: actions/checkout@v4
@@ -277,7 +279,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        server: ${{ fromJSON(needs.prepare.outputs.servers_json) }}
+        pass: ${{ fromJSON(needs.prepare.outputs.passes_json) }}
     steps:
       - name: Clean noisy runner daemons, prune Docker & check headroom
         run: |
@@ -318,12 +320,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends openssl util-linux
           chmod +x bench-work/bin/dnspyre bench-work/bin/mock-upstream
-          if [ "${{ matrix.server }}" = "mendako" ] && [ -f bench-work/mendako-image.tar.gz ]; then
+          if [ "${{ needs.prepare.outputs.has_mendako }}" = "true" ] && [ -f bench-work/mendako-image.tar.gz ]; then
             gunzip -c bench-work/mendako-image.tar.gz | docker load
           fi
 
       - name: Log in to Docker Hub
-        if: matrix.server != 'mendako'
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -334,19 +335,21 @@ jobs:
             echo "Docker Hub secrets not set, skipping login."
           fi
 
-      - name: Pull target competitor Docker image
-        if: matrix.server != 'mendako'
+      - name: Pull selected competitor Docker images
         run: |
-          case "${{ matrix.server }}" in
-            adguard)    docker pull adguard/adguardhome:latest ;;
-            technitium) docker pull technitium/dns-server:latest ;;
-            pihole)     docker pull pihole/pihole:latest ;;
-            coredns)    docker pull coredns/coredns:latest ;;
-            unbound)    docker pull mvance/unbound:latest ;;
-          esac
+          IFS=',' read -ra SRVS <<< "${{ needs.prepare.outputs.servers_csv }}"
+          for s in "${SRVS[@]}"; do
+            case "$s" in
+              adguard)    docker pull adguard/adguardhome:latest ;;
+              technitium) docker pull technitium/dns-server:latest ;;
+              pihole)     docker pull pihole/pihole:latest ;;
+              coredns)    docker pull coredns/coredns:latest ;;
+              unbound)    docker pull mvance/unbound:latest ;;
+            esac
+          done
           sync
 
-      - name: Detect CPU topology & run single-server benchmark
+      - name: Detect CPU topology & run pass ${{ matrix.pass }} across all selected servers
         run: |
           TOTAL_CPUS=$(nproc)
           if [ "$TOTAL_CPUS" -ge 4 ]; then
@@ -366,11 +369,12 @@ jobs:
           python3 bench-work/scripts/run_benchmarks.py \
             --work-dir bench-work \
             --out-dir bench-results \
-            --summary-name "summary_${{ matrix.server }}.json" \
+            --summary-name "pass_${{ matrix.pass }}.json" \
             --step-summary "$GITHUB_STEP_SUMMARY" \
             --preset "${{ inputs.preset }}" \
-            --servers "${{ matrix.server }}" \
-            --repeats "${{ inputs.repeats }}" \
+            --servers "${{ needs.prepare.outputs.servers_csv }}" \
+            --repeats 1 \
+            --pass-index "${{ matrix.pass }}" \
             --cooldown-secs "${{ inputs.cooldown_secs }}" \
             --upstream-delay-ms "${{ inputs.upstream_delay_ms }}" \
             --seed "${{ inputs.seed }}" \
@@ -381,23 +385,23 @@ jobs:
             --mock-upstream-bin "${PWD}/bench-work/bin/mock-upstream" \
             --mendako-image "mendako:bench"
 
-      - name: Upload individual server benchmark JSON
+      - name: Upload pass ${{ matrix.pass }} benchmark JSON
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: raw-server-${{ matrix.server }}-${{ github.run_id }}
-          path: bench-results/summary_${{ matrix.server }}.json
+          name: raw-pass-${{ matrix.pass }}-${{ github.run_id }}
+          path: bench-results/pass_${{ matrix.pass }}.json
           retention-days: 3
 
   profiles:
     needs: prepare
-    if: inputs.compare_profiles != false && needs.prepare.outputs.has_mendako == 'true' && needs.prepare.outputs.profiles_json != '[]'
+    if: inputs.compare_profiles != false && needs.prepare.outputs.has_mendako == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        profile: ${{ fromJSON(needs.prepare.outputs.profiles_json) }}
+        pass: ${{ fromJSON(needs.prepare.outputs.passes_json) }}
     steps:
       - name: Clean noisy runner daemons & prune Docker
         run: |
@@ -428,7 +432,7 @@ jobs:
             gunzip -c bench-work/mendako-image.tar.gz | docker load
           fi
 
-      - name: Run Mendako profile benchmark
+      - name: Run Mendako profiles pass ${{ matrix.pass }}
         run: |
           TOTAL_CPUS=$(nproc)
           if [ "$TOTAL_CPUS" -ge 4 ]; then
@@ -448,12 +452,13 @@ jobs:
           python3 bench-work/scripts/run_benchmarks.py \
             --work-dir bench-work \
             --out-dir profile-results \
-            --summary-name "profile_${{ matrix.profile }}.json" \
+            --summary-name "profile_pass_${{ matrix.pass }}.json" \
             --step-summary "$GITHUB_STEP_SUMMARY" \
             --preset "${{ inputs.preset }}" \
-            --servers "${{ matrix.profile }}" \
-            --repeats "${{ inputs.repeats }}" \
-            --cooldown-secs 15 \
+            --servers "mendako-performance,mendako-balanced,mendako-low-memory" \
+            --repeats 1 \
+            --pass-index "${{ matrix.pass }}" \
+            --cooldown-secs 10 \
             --upstream-delay-ms "${{ inputs.upstream_delay_ms }}" \
             --seed "${{ inputs.seed }}" \
             --no-shuffle-servers \
@@ -463,12 +468,12 @@ jobs:
             --mock-upstream-bin "${PWD}/bench-work/bin/mock-upstream" \
             --mendako-image "mendako:bench"
 
-      - name: Upload Mendako profile result JSON
+      - name: Upload Mendako profiles pass ${{ matrix.pass }} JSON
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: raw-profile-${{ matrix.profile }}-${{ github.run_id }}
-          path: profile-results/profile_${{ matrix.profile }}.json
+          name: raw-profile-pass-${{ matrix.pass }}-${{ github.run_id }}
+          path: profile-results/profile_pass_${{ matrix.pass }}.json
           retention-days: 3
 
   report:
@@ -484,12 +489,12 @@ jobs:
           path: bench-work
           pattern: scripts/**
 
-      - name: Download individual server results
+      - name: Download per-pass server results
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          pattern: raw-server-*-${{ github.run_id }}
-          path: bench-results/servers
+          pattern: raw-pass-*-${{ github.run_id }}
+          path: bench-results/passes
           merge-multiple: true
 
       - name: Download standalone diagnostics results
@@ -499,12 +504,12 @@ jobs:
           name: diag-results-${{ github.run_id }}
           path: bench-results
 
-      - name: Download Mendako profile results
+      - name: Download Mendako profile pass results
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          pattern: raw-profile-*-${{ github.run_id }}
-          path: bench-results/profiles
+          pattern: raw-profile-pass-*-${{ github.run_id }}
+          path: bench-results/profile_passes
           merge-multiple: true
 
       - name: Set up Python & plotting libraries
@@ -512,14 +517,14 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Merge per-server results & generate charts, Markdown & PDF reports
+      - name: Merge pass results & generate charts, Markdown & PDF reports
         run: |
           python3 -m pip install -r bench-work/scripts/requirements.txt
-          ls -la bench-results bench-results/servers bench-results/profiles || true
+          ls -la bench-results bench-results/passes bench-results/profile_passes || true
           python3 bench-work/scripts/plot_results.py --results-dir bench-results --lang both
           if [ -f bench-results/summary.json ] || [ -f bench-results/profiles_summary.json ]; then
             {
-              echo "> **PDF-отчёты, графики (RU + EN) и JSON каждого сервера** сохранены в артефакте **\`dns-benchmark-results-${{ inputs.preset }}-${{ github.run_id }}\`** внизу страницы этого запуска (блок **Artifacts**)."
+              echo "> **PDF-отчёты, графики (RU + EN) и JSON каждого прохода** сохранены в артефакте **\`dns-benchmark-results-${{ inputs.preset }}-${{ github.run_id }}\`** внизу страницы этого запуска (блок **Artifacts**)."
               echo ""
             } >> "$GITHUB_STEP_SUMMARY"
             if [ -f bench-results/REPORT.md ]; then
