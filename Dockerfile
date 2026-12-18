@@ -95,7 +95,6 @@ ARG GIT_COMMIT=
 ENV APP_VERSION=${APP_VERSION}
 ENV GIT_COMMIT=${GIT_COMMIT}
 ENV HOME=/home/mendako
-ENV MENDAKO_PROFILE=balanced
 WORKDIR /app
 
 COPY --from=backend-build --chown=mendako:mendako /app/publish ./
