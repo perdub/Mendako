@@ -8,7 +8,6 @@ import csv
 import http.cookiejar
 import json
 import os
-import platform
 import re
 import shutil
 import signal
@@ -95,7 +94,7 @@ class HttpSession:
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
 
     def request_json(
-        self, method: str, path: str, body: dict | list | None = None, timeout: int = 45
+        self, method: str, path: str, body: dict | list | None = None, timeout: int = 15
     ) -> dict | list | None:
         data = None
         headers = {}
@@ -562,31 +561,6 @@ def get_idle_rss_mb(instance: ServerInstance) -> float:
     return 0.0
 
 
-MENDAKO_PROFILE_DEFAULTS: dict[str, dict[str, str]] = {
-    "performance": {
-        "DOTNET_gcServer": "1",
-        "DOTNET_GCDynamicAdaptationMode": "1",
-        "DOTNET_GCConserveMemory": "0",
-        "DOTNET_GCRetainVM": "1",
-        "DOTNET_GCHeapHardLimit": "0x40000000",
-    },
-    "balanced": {
-        "DOTNET_gcServer": "1",
-        "DOTNET_GCDynamicAdaptationMode": "1",
-        "DOTNET_GCConserveMemory": "3",
-        "DOTNET_GCRetainVM": "0",
-        "DOTNET_GCHeapHardLimit": "0x20000000",
-    },
-    "low-memory": {
-        "DOTNET_gcServer": "0",
-        "DOTNET_GCDynamicAdaptationMode": "1",
-        "DOTNET_GCConserveMemory": "7",
-        "DOTNET_GCRetainVM": "0",
-        "DOTNET_GCHeapHardLimit": "0x10000000",
-    },
-}
-
-
 def start_mendako(
     work_dir: Path,
     server_cpus: str,
@@ -597,7 +571,6 @@ def start_mendako(
     extra_env: dict[str, str] | None = None,
     extra_docker_args: list[str] | None = None,
     extra_cmd_args: list[str] | None = None,
-    runtime_profile: str | None = None,
 ) -> ServerInstance:
     run_dir = work_dir / f"run_mendako_{uuid.uuid4().hex[:8]}"
     data_dir = run_dir / "data"
@@ -607,9 +580,6 @@ def start_mendako(
     use_process = isinstance(mendako_target, Path) or (
         isinstance(mendako_target, str) and mendako_target.endswith(".dll") and Path(mendako_target).exists()
     )
-
-    ep_name = f"mendako-{runtime_profile}" if runtime_profile else "mendako"
-    ep_display = f"Mendako ({runtime_profile})" if runtime_profile else "Mendako"
 
     t0 = time.perf_counter()
     if use_process:
@@ -630,14 +600,10 @@ def start_mendako(
         env["Dns__DoqPort"] = "21853"
         env["Dns__QueryLogging"] = "false"
         env["Metrics__Enabled"] = "false"
+        env["DOTNET_gcServer"] = "1"
         env["DOTNET_TieredPGO"] = "1"
         env["DOTNET_ReadyToRun"] = "1"
-        if runtime_profile:
-            env["MENDAKO_PROFILE"] = runtime_profile
-            env.update(MENDAKO_PROFILE_DEFAULTS[runtime_profile])
-        else:
-            env["DOTNET_gcServer"] = "1"
-            env["DOTNET_GCHeapHardLimit"] = "0x80000000"
+        env["DOTNET_GCHeapHardLimit"] = "0x80000000"
         if extra_env:
             env.update(extra_env)
 
@@ -653,8 +619,8 @@ def start_mendako(
         )
         inst = ServerInstance(
             endpoint=ServerEndpoint(
-                name=ep_name,
-                display_name=ep_display,
+                name="mendako",
+                display_name="Mendako",
                 udp_port=21053,
                 tcp_port=21053,
                 dot_port=21853,
@@ -691,17 +657,12 @@ def start_mendako(
             "-e", "Dns__DoqPort=21853",
             "-e", "Dns__QueryLogging=false",
             "-e", "Metrics__Enabled=false",
+            "-e", "DOTNET_gcServer=1",
             "-e", "DOTNET_TieredPGO=1",
             "-e", "DOTNET_ReadyToRun=1",
+            "-e", "DOTNET_GCHeapHardLimit=0x80000000",
+            "-v", f"{data_dir}:/data",
         ]
-        if runtime_profile:
-            docker_cmd.extend(["-e", f"MENDAKO_PROFILE={runtime_profile}"])
-        else:
-            docker_cmd.extend([
-                "-e", "DOTNET_gcServer=1",
-                "-e", "DOTNET_GCHeapHardLimit=0x80000000",
-            ])
-        docker_cmd.extend(["-v", f"{data_dir}:/data"])
         if extra_env:
             for k, v in extra_env.items():
                 docker_cmd.extend(["-e", f"{k}={v}"])
@@ -713,8 +674,8 @@ def start_mendako(
         cid = subprocess.check_output(docker_cmd, text=True).strip()
         inst = ServerInstance(
             endpoint=ServerEndpoint(
-                name=ep_name,
-                display_name=ep_display,
+                name="mendako",
+                display_name="Mendako",
                 udp_port=21053,
                 tcp_port=21053,
                 dot_port=21853,
@@ -1359,33 +1320,8 @@ forward-zone:
         raise
 
 
-def _start_mendako_profile(profile: str):
-    """Create a starter for Mendako configured with a specific MENDAKO_PROFILE preset."""
-    def _starter(
-        work_dir: Path,
-        server_cpus: str,
-        upstream_host: str,
-        upstream_port: int,
-        mendako_target: Path | str = "mendako:bench",
-        sample_blocked: str | None = None,
-    ) -> ServerInstance:
-        return start_mendako(
-            work_dir,
-            server_cpus,
-            upstream_host,
-            upstream_port,
-            mendako_target,
-            sample_blocked=sample_blocked,
-            runtime_profile=profile,
-        )
-    return _starter
-
-
 SERVER_STARTERS = {
     "mendako": start_mendako,
-    "mendako-performance": _start_mendako_profile("performance"),
-    "mendako-balanced": _start_mendako_profile("balanced"),
-    "mendako-low-memory": _start_mendako_profile("low-memory"),
     "adguard": start_adguard,
     "technitium": start_technitium,
     "pihole": start_pihole,
@@ -1397,107 +1333,3 @@ SERVER_STARTERS = {
 def cleanup_run_dir(inst: ServerInstance) -> None:
     if inst.data_dir and inst.data_dir.exists():
         shutil.rmtree(inst.data_dir, ignore_errors=True)
-
-
-def collect_host_info(mendako_image: str | None = None) -> dict[str, Any]:
-    """Collect hardware, CPU, and OS specifications of the benchmark runner."""
-    info: dict[str, Any] = {
-        "hostname": platform.node(),
-        "arch": platform.machine(),
-        "kernel": platform.release(),
-        "os": platform.platform(),
-        "cpu_model": platform.processor() or platform.machine(),
-        "cpu_vendor": "",
-        "cpu_mhz": 0.0,
-        "cpu_cores_total": os.cpu_count() or 0,
-        "l3_cache": "",
-        "hypervisor": "",
-        "cpu_flags_isa": [],
-        "ram_total_gb": 0.0,
-        "dotnet_version": "",
-    }
-    os_release = Path("/etc/os-release")
-    if os_release.exists():
-        try:
-            for line in os_release.read_text(encoding="utf-8", errors="ignore").splitlines():
-                if line.startswith("PRETTY_NAME="):
-                    info["os"] = line.split("=", 1)[1].strip().strip('"')
-                    break
-        except Exception:
-            pass
-    cpuinfo = Path("/proc/cpuinfo")
-    if cpuinfo.exists():
-        try:
-            mhz_vals: list[float] = []
-            for line in cpuinfo.read_text(encoding="utf-8", errors="ignore").splitlines():
-                if ":" not in line:
-                    continue
-                k, v = [p.strip() for p in line.split(":", 1)]
-                kl = k.lower()
-                if kl == "model name" and v and not info.get("_got_model"):
-                    info["cpu_model"] = v
-                    info["_got_model"] = True
-                elif kl == "vendor_id" and v and not info["cpu_vendor"]:
-                    info["cpu_vendor"] = v
-                elif kl == "cpu mhz":
-                    try:
-                        mhz_vals.append(float(v))
-                    except ValueError:
-                        pass
-                elif kl in ("flags", "features") and v and not info["cpu_flags_isa"]:
-                    flags = set(v.split())
-                    wanted = ("sse4_2", "aes", "avx", "avx2", "avx512f", "sha_ni", "neon", "asimd")
-                    info["cpu_flags_isa"] = [f for f in wanted if f in flags]
-            if mhz_vals:
-                info["cpu_mhz"] = round(sum(mhz_vals) / len(mhz_vals), 1)
-            info.pop("_got_model", None)
-        except Exception:
-            info.pop("_got_model", None)
-    try:
-        lscpu_res = subprocess.run(["lscpu"], capture_output=True, text=True, timeout=3)
-        if lscpu_res.returncode == 0:
-            for line in lscpu_res.stdout.splitlines():
-                if ":" not in line:
-                    continue
-                k, v = [p.strip() for p in line.split(":", 1)]
-                kl = k.lower()
-                if kl == "model name" and v and info["cpu_model"] in ("", platform.machine()):
-                    info["cpu_model"] = v
-                elif kl == "l3 cache" and v:
-                    info["l3_cache"] = v
-                elif kl == "hypervisor vendor" and v:
-                    info["hypervisor"] = v
-                elif kl == "cpu max mhz" and v:
-                    try:
-                        info["cpu_mhz"] = round(float(v), 1)
-                    except ValueError:
-                        pass
-    except Exception:
-        pass
-    meminfo = Path("/proc/meminfo")
-    if meminfo.exists():
-        try:
-            for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
-                if line.startswith("MemTotal:"):
-                    kb = float(line.split()[1])
-                    info["ram_total_gb"] = round(kb / (1024.0 * 1024.0), 2)
-                    break
-        except Exception:
-            pass
-    try:
-        res = subprocess.run(["dotnet", "--version"], capture_output=True, text=True, timeout=3)
-        if res.returncode == 0:
-            info["dotnet_version"] = res.stdout.strip()
-    except Exception:
-        pass
-    if not info["dotnet_version"] and mendako_image:
-        try:
-            res = subprocess.run(
-                ["docker", "run", "--rm", "--entrypoint", "dotnet", mendako_image, "--version"],
-                capture_output=True, text=True, timeout=10,
-            )
-            if res.returncode == 0 and res.stdout.strip():
-                info["dotnet_version"] = f"{res.stdout.strip()} (container)"
-        except Exception:
-            pass
-    return info

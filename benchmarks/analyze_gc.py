@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from servers import cleanup_run_dir, collect_host_info, start_mendako, wait_for_http
+from servers import cleanup_run_dir, start_mendako, wait_for_http
 
 PRESET_GC_PARAMS = {
     "quick": {"trace_secs": 8, "concurrency": 24},
@@ -1533,7 +1533,6 @@ def main() -> None:
             passes.append(pass_res)
 
         summary = aggregate_gc_cpu_passes(passes, preset=args.preset, trace_secs=trace_secs)
-        summary["host"] = collect_host_info(args.mendako_image if not args.mendako_dll else None)
         (out_dir / "gc_analysis.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         (gc_dir / "gc_analysis.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         write_consumption_markdown(summary, gc_dir / "consumption_report.md")

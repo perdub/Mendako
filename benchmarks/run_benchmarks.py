@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import platform
 import random
 import statistics
 import subprocess
@@ -19,7 +21,6 @@ from servers import (
     ServerEndpoint,
     ServerInstance,
     cleanup_run_dir,
-    collect_host_info,
     parse_cpu_list,
     wait_for_http,
 )
@@ -502,7 +503,7 @@ def start_single_server(
     sample_blocked: str | None = None,
 ) -> ServerInstance:
     starter = SERVER_STARTERS[server_name]
-    if server_name == "mendako" or server_name.startswith("mendako-"):
+    if server_name == "mendako":
         target = mendako_target or "mendako:bench"
         return starter(
             work_dir,
@@ -678,67 +679,7 @@ def run_one_pass_for_server(
     return result
 
 
-def summarize_individual_pass(
-    pass_idx: int,
-    p: dict[str, Any],
-    host_info: dict[str, Any] | None = None,
-    server_cpus: str | None = None,
-    load_cpus: str | None = None,
-    timestamp_utc: str | None = None,
-) -> dict[str, Any]:
-    """Extract compact per-pass metrics without oversized sample timelines."""
-    def pick_stage(d: dict[str, Any]) -> dict[str, Any]:
-        if not d:
-            return {}
-        keys = (
-            "qps", "duration_s", "total_requests", "total_errors",
-            "error_rate_pct", "valid_success_pct", "cache_hit_ratio_pct",
-            "upstream_misses", "min_ms", "mean_ms", "std_ms",
-            "p50_ms", "p75_ms", "p90_ms", "p95_ms", "p99_ms", "p999_ms", "max_ms",
-            "avg_cpu_pct", "peak_cpu_pct", "cpu_user_pct", "cpu_sys_pct",
-            "avg_rss_mb", "peak_rss_mb", "settled_rss_mb", "max_threads",
-        )
-        return {k: d[k] for k in keys if k in d}
-
-    entry: dict[str, Any] = {
-        "pass_index": pass_idx,
-        "display_name": p.get("display_name", ""),
-        "startup_ms": p.get("startup_ms", 0.0),
-        "idle_rss_mb": p.get("idle_rss_mb", 0.0),
-        "cold": pick_stage(p.get("cold") or {}),
-        "hot": pick_stage(p.get("hot") or {}),
-        "transports": {
-            proto: pick_stage(t_data)
-            for proto, t_data in (p.get("transports") or {}).items()
-            if isinstance(t_data, dict)
-        },
-        "ramp": [
-            {
-                "target_rps": s.get("target_rps", 0),
-                **pick_stage(s),
-            }
-            for s in (p.get("ramp") or [])
-        ],
-    }
-    if host_info:
-        entry["host"] = host_info
-    if server_cpus:
-        entry["server_cpus"] = server_cpus
-    if load_cpus:
-        entry["load_cpus"] = load_cpus
-    if timestamp_utc:
-        entry["timestamp_utc"] = timestamp_utc
-    return entry
-
-
-def aggregate_server_passes(
-    passes: list[dict[str, Any]],
-    host_info: dict[str, Any] | None = None,
-    server_cpus: str | None = None,
-    load_cpus: str | None = None,
-    timestamp_utc: str | None = None,
-    pass_index_start: int = 1,
-) -> dict[str, Any]:
+def aggregate_server_passes(passes: list[dict[str, Any]]) -> dict[str, Any]:
     if not passes:
         return {}
     display_name = passes[0]["display_name"]
@@ -769,7 +710,7 @@ def aggregate_server_passes(
         if valid:
             agg_transports[proto] = aggregate_metrics(valid)
 
-    out: dict[str, Any] = {
+    return {
         "display_name": display_name,
         "repeats": len(passes),
         "startup_ms": round(statistics.mean(startup_vals), 2),
@@ -780,65 +721,7 @@ def aggregate_server_passes(
         "hot": aggregate_metrics([p["hot"] for p in passes if p.get("hot")]),
         "ramp": agg_ramp,
         "transports": agg_transports,
-        "passes": [
-            summarize_individual_pass(
-                pass_index_start + i,
-                p,
-                host_info=host_info,
-                server_cpus=server_cpus,
-                load_cpus=load_cpus,
-                timestamp_utc=timestamp_utc,
-            )
-            for i, p in enumerate(passes)
-        ],
     }
-    if host_info:
-        out["host"] = host_info
-    if server_cpus:
-        out["server_cpus"] = server_cpus
-    if load_cpus:
-        out["load_cpus"] = load_cpus
-    if timestamp_utc:
-        out["timestamp_utc"] = timestamp_utc
-    return out
-
-
-def format_step_summary_markdown(summary: dict[str, Any]) -> str:
-    meta = summary.get("meta", {})
-    host = meta.get("host") or {}
-    lines = [
-        f"## Benchmark Results (`preset={meta.get('preset', '?')}`, `repeats={meta.get('repeats', '?')}`)",
-        "",
-        f"- **CPU**: `{host.get('cpu_model', '?')}` ({host.get('cpu_cores_total', '?')} vCPU, "
-        f"{host.get('cpu_mhz', '?')} MHz, L3 `{host.get('l3_cache') or '—'}`, "
-        f"ISA `{', '.join(host.get('cpu_flags_isa') or []) or '—'}`)",
-        f"- **Runner / OS**: `{host.get('os', '?')}` (kernel `{host.get('kernel', '?')}`), "
-        f"RAM `{host.get('ram_total_gb', '?')} GB`, hypervisor `{host.get('hypervisor') or '—'}`",
-        f"- **Pinning**: server `{meta.get('server_cpus', '?')}`, load `{meta.get('load_cpus', '?')}` | **UTC**: `{meta.get('timestamp_utc', '?')}`",
-    ]
-    for srv_key, srv in (summary.get("servers") or {}).items():
-        c, h = srv.get("cold") or {}, srv.get("hot") or {}
-        lines.extend([
-            "",
-            f"### {srv.get('display_name', srv_key)}",
-            "",
-            f"- **Average**: Cold `{c.get('qps', 0):,.0f} ± {c.get('qps_std', 0):,.0f}` RPS | "
-            f"Hot `{h.get('qps', 0):,.0f} ± {h.get('qps_std', 0):,.0f}` RPS | "
-            f"p50 `{h.get('p50_ms', 0):.2f}` ms | p99 `{h.get('p99_ms', 0):.2f}` ms | "
-            f"CPU `{h.get('avg_cpu_pct', 0):.1f}%/{h.get('peak_cpu_pct', 0):.1f}%` | "
-            f"RSS Peak `{h.get('peak_rss_mb', 0):.1f}` MB",
-            "",
-            "| Pass | Cold RPS | Hot RPS | Hot p50 (ms) | Hot p99 (ms) | Valid % | CPU Avg/Peak | Peak RSS (MB) |",
-            "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-        ])
-        for p in srv.get("passes") or []:
-            pc, ph = p.get("cold") or {}, p.get("hot") or {}
-            lines.append(
-                f"| #{p.get('pass_index', '?')} | {pc.get('qps', 0):,.0f} | {ph.get('qps', 0):,.0f} | "
-                f"{ph.get('p50_ms', 0):.2f} | {ph.get('p99_ms', 0):.2f} | {ph.get('valid_success_pct', 0):.1f}% | "
-                f"{ph.get('avg_cpu_pct', 0):.1f}% / {ph.get('peak_cpu_pct', 0):.1f}% | {ph.get('peak_rss_mb', 0):.1f} |"
-            )
-    return "\n".join(lines) + "\n"
 
 
 def main() -> None:
@@ -858,9 +741,8 @@ def main() -> None:
     )
     parser.add_argument("--transports", default="udp,tcp,dot,doh,doq")
     parser.add_argument("--repeats", type=int, default=3)
-    parser.add_argument("--pass-index", type=int, default=1)
-    parser.add_argument("--cooldown-secs", type=int, default=30)
-    parser.add_argument("--shuffle-servers", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--cooldown-secs", type=int, default=120)
+    parser.add_argument("--shuffle-servers", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--server-cpus", default="0-1")
     parser.add_argument("--load-cpus", default="2-3")
@@ -869,8 +751,6 @@ def main() -> None:
     parser.add_argument("--mock-upstream-bin", type=Path, default=Path("benchmarks/work/mock-upstream"))
     parser.add_argument("--mendako-image", default="mendako:bench")
     parser.add_argument("--mendako-dll", type=Path, default=None)
-    parser.add_argument("--summary-name", default="summary.json")
-    parser.add_argument("--step-summary", type=Path, default=None)
     args = parser.parse_args()
 
     mendako_target: Path | str = args.mendako_dll.resolve() if args.mendako_dll else args.mendako_image
@@ -996,13 +876,10 @@ def main() -> None:
                         flush=True,
                     )
 
-        host_info = collect_host_info(args.mendako_image if not args.mendako_dll else None)
-        ts_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         summary = {
             "meta": {
                 "preset": preset,
                 "repeats": args.repeats,
-                "pass_index": args.pass_index,
                 "cooldown_secs": args.cooldown_secs,
                 "shuffle_servers": args.shuffle_servers,
                 "seed": args.seed,
@@ -1011,30 +888,19 @@ def main() -> None:
                 "server_cpu_ids": parse_cpu_list(args.server_cpus),
                 "load_cpus": args.load_cpus,
                 "upstream_delay_ms": args.upstream_delay_ms,
-                "timestamp_utc": ts_utc,
-                "host": host_info,
+                "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "host": collect_host_info(args.mendako_image if not args.mendako_dll else None),
             },
             "servers": {
-                s: aggregate_server_passes(
-                    passes,
-                    host_info=host_info,
-                    server_cpus=args.server_cpus,
-                    load_cpus=args.load_cpus,
-                    timestamp_utc=ts_utc,
-                    pass_index_start=args.pass_index,
-                )
+                s: aggregate_server_passes(passes)
                 for s, passes in passes_by_server.items()
                 if passes
             },
         }
-        summary_out = out_dir / args.summary_name
-        summary_out.write_text(
+        (out_dir / "summary.json").write_text(
             json.dumps(summary, indent=2), encoding="utf-8"
         )
-        print(f"\nSaved benchmark summary to {summary_out}")
-        if args.step_summary:
-            with args.step_summary.open("a", encoding="utf-8") as fp:
-                fp.write(format_step_summary_markdown(summary))
+        print(f"\nSaved benchmark summary to {out_dir / 'summary.json'}")
         if not summary["servers"]:
             raise RuntimeError("No DNS servers completed a benchmark pass cleanly.")
     finally:
@@ -1044,6 +910,65 @@ def main() -> None:
         except Exception:
             mock_proc.kill()
         mock_log.close()
+
+
+def collect_host_info(mendako_image: str | None = None) -> dict[str, Any]:
+    """Collect concise hardware/OS specifications of the benchmark host."""
+    info: dict[str, Any] = {
+        "hostname": platform.node(),
+        "arch": platform.machine(),
+        "kernel": platform.release(),
+        "os": platform.platform(),
+        "cpu_model": platform.processor() or platform.machine(),
+        "cpu_cores_total": os.cpu_count() or 0,
+        "ram_total_gb": 0.0,
+        "dotnet_version": "",
+    }
+    os_release = Path("/etc/os-release")
+    if os_release.exists():
+        try:
+            for line in os_release.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("PRETTY_NAME="):
+                    info["os"] = line.split("=", 1)[1].strip().strip('"')
+                    break
+        except Exception:
+            pass
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.exists():
+        try:
+            for line in cpuinfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.lower().startswith("model name"):
+                    info["cpu_model"] = line.split(":", 1)[1].strip()
+                    break
+        except Exception:
+            pass
+    meminfo = Path("/proc/meminfo")
+    if meminfo.exists():
+        try:
+            for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("MemTotal:"):
+                    kb = float(line.split()[1])
+                    info["ram_total_gb"] = round(kb / (1024.0 * 1024.0), 2)
+                    break
+        except Exception:
+            pass
+    try:
+        res = subprocess.run(["dotnet", "--version"], capture_output=True, text=True, timeout=3)
+        if res.returncode == 0:
+            info["dotnet_version"] = res.stdout.strip()
+    except Exception:
+        pass
+    if not info["dotnet_version"] and mendako_image:
+        try:
+            res = subprocess.run(
+                ["docker", "run", "--rm", "--entrypoint", "dotnet", mendako_image, "--version"],
+                capture_output=True, text=True, timeout=10,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                info["dotnet_version"] = f"{res.stdout.strip()} (container)"
+        except Exception:
+            pass
+    return info
 
 
 if __name__ == "__main__":
