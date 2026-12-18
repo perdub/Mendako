@@ -7,7 +7,7 @@ import {
   type NodeProps,
 } from '@xyflow/react';
 import { AlertTriangle } from 'lucide-react';
-import type { PipelineNode } from '../../api/client';
+import type { NodeProperty, PipelineNode } from '../../api/client';
 import type { NodeOrientation } from '../../settings/storage';
 import { getMissingScriptInfo } from './pipelineClipboard';
 
@@ -17,19 +17,13 @@ export interface PipelineNodeCardData {
   displayName?: string;
   scriptFullName?: string;
   missingScriptFullName?: string;
-  onSwitchPosition?: (nodeId: string, branch: string) => void;
+  onUpdateInlineProperty?: (
+    nodeId: string,
+    key: string,
+    value: string | boolean,
+    isLive: boolean,
+  ) => void;
   [key: string]: unknown;
-}
-
-const DNS_SWITCH_SCRIPT = 'Mendako.Scripts.Default.Dns.DnsSwitch';
-
-function getPropertyStr(node: PipelineNode, key: string, fallback: string): string {
-  const prop = node.properties.find(
-    (p) => p.key.toLowerCase() === key.toLowerCase(),
-  );
-  if (prop?.value === null || prop?.value === undefined) return fallback;
-  const text = String(prop.value).trim();
-  return text || fallback;
 }
 
 interface ExpandedHandlePort {
@@ -63,12 +57,54 @@ function expandLinkPorts(links: PipelineNode['links']): ExpandedHandlePort[] {
   return ports;
 }
 
+function getInlineOptionLabel(node: PipelineNode, optionValue: string): string {
+  // Optional convention: if a sibling `<Option>Label` string property exists, show it cleanly
+  const labelProp = node.properties.find(
+    (p) =>
+      p.kind === 'string' &&
+      p.key.toLowerCase() === `${optionValue.toLowerCase()}label`,
+  );
+  if (typeof labelProp?.value === 'string' && labelProp.value.trim()) {
+    return labelProp.value.trim();
+  }
+  return optionValue;
+}
+
+function getActivePortIdForInlineProps(
+  node: PipelineNode,
+  inlineProps: NodeProperty[],
+): string | null {
+  const linkKeys = new Set(node.links.map((l) => l.key));
+  for (const prop of inlineProps) {
+    if (prop.kind !== 'enum' || !prop.options?.length) continue;
+    const val = String(prop.value ?? '').trim();
+    if (!val) continue;
+    if (linkKeys.has(val)) return val;
+    if (val === 'Bypass' && linkKeys.has('Next')) return 'Next';
+  }
+  return null;
+}
+
+function hasRoutingInlineSelector(
+  node: PipelineNode,
+  inlineProps: NodeProperty[],
+): boolean {
+  const linkKeys = new Set(node.links.map((l) => l.key));
+  return inlineProps.some(
+    (p) =>
+      p.kind === 'enum' &&
+      Boolean(
+        p.options?.some((opt) => linkKeys.has(opt) || (opt === 'Bypass' && linkKeys.has('Next'))),
+      ),
+  );
+}
+
 export function PipelineNodeCard({ id, data, selected }: NodeProps) {
   const {
     node,
     orientation = 'horizontal',
     displayName,
-    onSwitchPosition,
+    onUpdateInlineProperty,
   } = data as PipelineNodeCardData;
   const updateNodeInternals = useUpdateNodeInternals();
 
@@ -88,19 +124,14 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
   const hasMultiLinks = ports.length > 1 || node.links.some((l) => Boolean(l.isCollection));
   const visibleDescription = node.graphObject.description?.trim();
 
-  const isSwitchNode = node.scriptFullName === DNS_SWITCH_SCRIPT;
-  const activeBranch = isSwitchNode
-    ? getPropertyStr(node, 'ActiveBranch', 'BranchA')
+  const inlineProps = node.properties.filter(
+    (p) => p.showOnNode && !p.readOnly && (p.kind === 'enum' || p.kind === 'boolean'),
+  );
+  const hasActiveRoutingSelector = hasRoutingInlineSelector(node, inlineProps);
+  const activeRoutePortId = hasActiveRoutingSelector
+    ? getActivePortIdForInlineProps(node, inlineProps)
     : null;
-  const activeSwitchHandleId = activeBranch === 'Bypass' ? 'Next' : activeBranch;
-  const switchChoices = isSwitchNode
-    ? [
-        { id: 'BranchA', label: getPropertyStr(node, 'BranchALabel', 'A') },
-        { id: 'BranchB', label: getPropertyStr(node, 'BranchBLabel', 'B') },
-        { id: 'BranchC', label: getPropertyStr(node, 'BranchCLabel', 'C') },
-        { id: 'Bypass', label: 'Bypass' },
-      ]
-    : [];
+
   const isConnectionCandidate = useConnection(
     (connection) =>
       connection.inProgress &&
@@ -114,7 +145,7 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
       updateNodeInternals(id);
     });
     return () => window.cancelAnimationFrame(frameId);
-  }, [id, orientation, ports.length, updateNodeInternals]);
+  }, [id, orientation, ports.length, inlineProps.length, updateNodeInternals]);
 
   return (
     <div
@@ -183,30 +214,88 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
             {missingScriptFullName}
           </div>
         )}
-        {isSwitchNode && (
+
+        {inlineProps.length > 0 && (
           <div
-            className="nodrag nopan mt-2 grid grid-cols-4 gap-1 rounded border border-[#2d2d2d] bg-[#121212] p-1"
+            className="nodrag nopan mt-2 space-y-1.5"
             onClick={(e) => e.stopPropagation()}
           >
-            {switchChoices.map((choice) => {
-              const isCurrent = activeBranch === choice.id;
+            {inlineProps.map((prop) => {
+              if (prop.kind === 'boolean') {
+                const enabled = Boolean(prop.value);
+                return (
+                  <button
+                    key={prop.key}
+                    type="button"
+                    role="switch"
+                    aria-checked={enabled}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onUpdateInlineProperty?.(id, prop.key, !enabled, Boolean(prop.live));
+                    }}
+                    className={`flex w-full items-center justify-between rounded border px-2 py-1 text-[10px] font-medium transition ${
+                      enabled
+                        ? 'border-[var(--accent)]/70 bg-[var(--accent)]/15 text-white'
+                        : 'border-[#333] bg-[#121212] text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <span className="truncate">{prop.label}</span>
+                    <span className="ml-2 font-mono">{enabled ? 'ON' : 'OFF'}</span>
+                  </button>
+                );
+              }
+
+              const options = prop.options ?? [];
+              const current = String(prop.value ?? options[0] ?? '');
+              if (options.length <= 4) {
+                return (
+                  <div
+                    key={prop.key}
+                    className="grid gap-1 rounded border border-[#2d2d2d] bg-[#121212] p-1"
+                    style={{ gridTemplateColumns: `repeat(${Math.max(1, options.length)}, minmax(0, 1fr))` }}
+                  >
+                    {options.map((opt) => {
+                      const isCurrent = current === opt;
+                      const label = getInlineOptionLabel(node, opt);
+                      return (
+                        <button
+                          key={opt}
+                          type="button"
+                          title={`${prop.label}: ${label} (${opt})`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onUpdateInlineProperty?.(id, prop.key, opt, Boolean(prop.live));
+                          }}
+                          className={`truncate rounded px-1.5 py-1 font-mono text-[10px] font-semibold transition ${
+                            isCurrent
+                              ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm'
+                              : 'bg-[#1e1e1e] text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              }
+
               return (
-                <button
-                  key={choice.id}
-                  type="button"
-                  title={`Switch to ${choice.label} (${choice.id})`}
-                  onClick={(e) => {
+                <select
+                  key={prop.key}
+                  value={current}
+                  onChange={(e) => {
                     e.stopPropagation();
-                    onSwitchPosition?.(id, choice.id);
+                    onUpdateInlineProperty?.(id, prop.key, e.target.value, Boolean(prop.live));
                   }}
-                  className={`truncate rounded px-1.5 py-1 font-mono text-[10px] font-semibold transition ${
-                    isCurrent
-                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm'
-                      : 'bg-[#1e1e1e] text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
-                  }`}
+                  className="w-full rounded border border-[#333] bg-[#121212] px-2 py-1 font-mono text-[10px] text-white focus:border-[var(--accent)] focus:outline-none"
                 >
-                  {choice.label}
-                </button>
+                  {options.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {getInlineOptionLabel(node, opt)}
+                    </option>
+                  ))}
+                </select>
               );
             })}
           </div>
@@ -217,10 +306,10 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
         ports.length > 0 && (
           <div className="flex flex-wrap items-center justify-around gap-y-1 border-t border-[#2b2b2b] px-2 py-1.5">
             {ports.map((port) => {
-              const isActiveSwitchPort = isSwitchNode && port.id === activeSwitchHandleId;
-              const isInactiveSwitchPort = isSwitchNode && !isActiveSwitchPort;
-              const portDisplayLabel = isSwitchNode
-                ? (switchChoices.find((c) => (c.id === 'Bypass' ? 'Next' : c.id) === port.id)?.label ?? port.label)
+              const isActivePort = hasActiveRoutingSelector && port.id === activeRoutePortId;
+              const isInactivePort = hasActiveRoutingSelector && !isActivePort;
+              const portDisplayLabel = hasActiveRoutingSelector
+                ? getInlineOptionLabel(node, port.id === 'Next' ? 'Bypass' : port.id)
                 : port.label;
               return (
                 <div
@@ -232,15 +321,15 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
                       className={`mb-1 flex items-center gap-1 text-[10px] ${
                         port.isAddPort
                           ? 'text-zinc-500'
-                          : isActiveSwitchPort
+                          : isActivePort
                             ? 'font-semibold text-emerald-300'
-                            : isInactiveSwitchPort
+                            : isInactivePort
                               ? 'text-zinc-500'
                               : 'text-zinc-400'
                       }`}
                     >
-                      {isActiveSwitchPort && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
-                      {portDisplayLabel}
+                      {isActivePort && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
+                      {port.id === 'Next' && hasActiveRoutingSelector ? 'Bypass' : portDisplayLabel}
                     </span>
                   )}
                   <Handle
@@ -253,9 +342,9 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
                     className={`!h-3.5 !w-3.5 !border-2 !border-[#181818] transition-transform hover:!scale-125 hover:!border-[var(--accent)] ${
                       port.isAddPort
                         ? '!bg-zinc-400'
-                        : isActiveSwitchPort
+                        : isActivePort
                           ? '!bg-emerald-400'
-                          : isInactiveSwitchPort
+                          : isInactivePort
                             ? '!bg-zinc-600'
                             : '!bg-white'
                     }`}
@@ -269,10 +358,10 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
         ports.length > 0 && (
           <div className={hasMultiLinks ? 'divide-y divide-[#252526] border-t border-[#2b2b2b]' : ''}>
             {ports.map((port) => {
-              const isActiveSwitchPort = isSwitchNode && port.id === activeSwitchHandleId;
-              const isInactiveSwitchPort = isSwitchNode && !isActiveSwitchPort;
-              const portDisplayLabel = isSwitchNode
-                ? (switchChoices.find((c) => (c.id === 'Bypass' ? 'Next' : c.id) === port.id)?.label ?? port.label)
+              const isActivePort = hasActiveRoutingSelector && port.id === activeRoutePortId;
+              const isInactivePort = hasActiveRoutingSelector && !isActivePort;
+              const portDisplayLabel = hasActiveRoutingSelector
+                ? (port.id === 'Next' ? 'Bypass' : getInlineOptionLabel(node, port.id))
                 : port.label;
               return (
                 <div
@@ -282,9 +371,9 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
                       ? `relative flex items-center justify-end gap-1.5 px-3 py-1.5 text-[11px] ${
                           port.isAddPort
                             ? 'text-zinc-500'
-                            : isActiveSwitchPort
+                            : isActivePort
                               ? 'bg-emerald-950/20 font-semibold text-emerald-300'
-                              : isInactiveSwitchPort
+                              : isInactivePort
                                 ? 'text-zinc-500'
                                 : 'text-zinc-300'
                         }`
@@ -293,7 +382,7 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
                 >
                   {hasMultiLinks && (
                     <>
-                      {isActiveSwitchPort && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
+                      {isActivePort && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
                       <span className="mr-1.5 truncate">{portDisplayLabel}</span>
                     </>
                   )}
@@ -306,9 +395,9 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
                     className={`!h-3.5 !w-3.5 !border-2 !border-[#181818] transition-transform hover:!scale-125 hover:!border-[var(--accent)] ${
                       port.isAddPort
                         ? '!bg-zinc-400'
-                        : isActiveSwitchPort
+                        : isActivePort
                           ? '!bg-emerald-400'
-                          : isInactiveSwitchPort
+                          : isInactivePort
                             ? '!bg-zinc-600'
                             : '!bg-white'
                     }`}

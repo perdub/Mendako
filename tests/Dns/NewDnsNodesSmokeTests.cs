@@ -472,12 +472,20 @@ namespace tests.Dns
                 var liveSwitch = Assert.IsType<DnsSwitch>(gm.CurrentGraph.Instances.Single(i => i.Id == switchId).Script);
                 Assert.Equal(SwitchPosition.BranchA, liveSwitch.ActiveBranch);
 
-                await gm.SetLiveEnumPropertyAsync("dns", switchId, "ActiveBranch", "BranchC");
+                await gm.SetLivePropertyAsync("dns", switchId, "ActiveBranch", "BranchC");
                 Assert.Equal(SwitchPosition.BranchC, liveSwitch.ActiveBranch);
 
                 await gm.LoadFromDb();
                 var reloadedSwitch = Assert.IsType<DnsSwitch>(gm.CurrentGraph.Instances.Single(i => i.Id == switchId).Script);
                 Assert.Equal(SwitchPosition.BranchC, reloadedSwitch.ActiveBranch);
+
+                // Verify property DTO exposes ShowOnNode & Live metadata for generic card rendering
+                var graphDto = PipelineGraphMapper.ToGraphDto(gm.CurrentGraph);
+                var switchDto = graphDto.Nodes.Single(n => n.Id == switchId);
+                var activeProp = switchDto.Properties.Single(p => p.Key == "ActiveBranch");
+                Assert.True(activeProp.ShowOnNode);
+                Assert.True(activeProp.Live);
+                Assert.Equal("enum", activeProp.Kind);
             }
             finally
             {

@@ -241,10 +241,15 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<Edge>([]);
 
   const [dirty, setDirty] = useState(false);
-  const switchPositionRef = useRef<(nodeId: string, branch: string) => void>(() => {});
-  const stableOnSwitchPosition = useCallback((nodeId: string, branch: string) => {
-    switchPositionRef.current(nodeId, branch);
-  }, []);
+  const inlinePropRef = useRef<
+    (nodeId: string, key: string, value: string | boolean, isLive: boolean) => void
+  >(() => {});
+  const stableOnUpdateInlineProperty = useCallback(
+    (nodeId: string, key: string, value: string | boolean, isLive: boolean) => {
+      inlinePropRef.current(nodeId, key, value, isLive);
+    },
+    [],
+  );
   const [draftRestored, setDraftRestored] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -395,7 +400,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
             node: cloned,
             orientation,
             displayName: catalogMap.get(cloned.scriptFullName)?.displayName ?? undefined,
-            onSwitchPosition: stableOnSwitchPosition,
+            onUpdateInlineProperty: stableOnUpdateInlineProperty,
             ...(typeof rawMissing === 'string' && rawMissing.trim()
               ? { missingScriptFullName: rawMissing.trim() }
               : {}),
@@ -657,8 +662,8 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
     [setRfNodes],
   );
 
-  const handleSwitchPosition = useCallback(
-    async (nodeId: string, branch: string) => {
+  const handleUpdateInlineProperty = useCallback(
+    async (nodeId: string, key: string, value: string | boolean, isLive: boolean) => {
       setRfNodes((nds) =>
         nds.map((n) => {
           if (n.id !== nodeId) return n;
@@ -671,7 +676,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
               node: {
                 ...pNode,
                 properties: pNode.properties.map((p) =>
-                  p.key.toLowerCase() === 'activebranch' ? { ...p, value: branch } : p,
+                  p.key === key ? { ...p, value } : p,
                 ),
               },
             },
@@ -680,17 +685,22 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
       );
 
       const liveExists = Boolean(graph?.nodes.some((n) => n.id === nodeId));
-      if (!dirty && liveExists) {
+      if (isLive && !dirty && liveExists) {
         try {
-          const updated = await api.switchPipelineNode(nodeId, branch, graphName);
+          const updated = await api.updateLivePipelineProperty(
+            nodeId,
+            key,
+            String(value),
+            graphName,
+          );
           skipNextGraphSyncRef.current = true;
-          setApplyStatus({ ok: true, text: `Switched -> ${branch} (live)` });
+          setApplyStatus({ ok: true, text: `${key} -> ${String(value)} (live)` });
           onApplied(updated);
           return;
         } catch (err) {
           setApplyStatus({
             ok: false,
-            text: err instanceof Error ? err.message : 'Failed to switch live branch.',
+            text: err instanceof Error ? err.message : 'Failed to update live property.',
           });
         }
       }
@@ -700,8 +710,8 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
     [dirty, graph?.nodes, graphName, onApplied, setRfNodes],
   );
 
-  switchPositionRef.current = (nodeId: string, branch: string) => {
-    void handleSwitchPosition(nodeId, branch);
+  inlinePropRef.current = (nodeId, key, value, isLive) => {
+    void handleUpdateInlineProperty(nodeId, key, value, isLive);
   };
 
   const handleDeleteNodeById = useCallback(
@@ -930,7 +940,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
             orientation: item.orientation,
             displayName:
               catalogMap.get(item.pipelineNode.scriptFullName)?.displayName ?? undefined,
-            onSwitchPosition: stableOnSwitchPosition,
+            onUpdateInlineProperty: stableOnUpdateInlineProperty,
             ...(item.missingScriptFullName
               ? { missingScriptFullName: item.missingScriptFullName }
               : {}),
@@ -1528,7 +1538,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
         node: newPipelineNode,
         orientation: 'horizontal',
         displayName: descriptor.displayName ?? undefined,
-        onSwitchPosition: stableOnSwitchPosition,
+        onUpdateInlineProperty: stableOnUpdateInlineProperty,
       },
     };
 
@@ -1845,27 +1855,35 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
   }, [menu, rfNodes]);
 
   const styledEdges = useMemo(() => {
-    const switchActiveHandles = new Map<string, string>();
+    const activeHandlesByNode = new Map<string, string>();
     for (const rfNode of rfNodes) {
       const pNode = rfNode.data?.node as PipelineNode | undefined;
-      if (pNode?.scriptFullName !== 'Mendako.Scripts.Default.Dns.DnsSwitch') continue;
-      const activeProp = pNode.properties.find(
-        (p) => p.key.toLowerCase() === 'activebranch',
-      );
-      const val = String(activeProp?.value ?? 'BranchA').trim();
-      switchActiveHandles.set(rfNode.id, val === 'Bypass' ? 'Next' : val);
+      if (!pNode) continue;
+      const linkKeys = new Set(pNode.links.map((l) => l.key));
+      for (const prop of pNode.properties) {
+        if (!prop.showOnNode || prop.readOnly || prop.kind !== 'enum' || !prop.options?.length) {
+          continue;
+        }
+        const routesLinks = prop.options.some(
+          (opt) => linkKeys.has(opt) || (opt === 'Bypass' && linkKeys.has('Next')),
+        );
+        if (!routesLinks) continue;
+        const val = String(prop.value ?? '').trim();
+        activeHandlesByNode.set(rfNode.id, val === 'Bypass' ? 'Next' : val);
+        break;
+      }
     }
 
-    if (switchActiveHandles.size === 0) return rfEdges;
+    if (activeHandlesByNode.size === 0) return rfEdges;
 
     return rfEdges.map((edge) => {
-      const activeHandle = switchActiveHandles.get(edge.source);
+      const activeHandle = activeHandlesByNode.get(edge.source);
       if (!activeHandle) return edge;
       const handle = edge.sourceHandle ?? 'Next';
       const isActive = handle === activeHandle;
       return {
         ...edge,
-        animated: isActive ? true : false,
+        animated: isActive,
         data: {
           ...(edge.data ?? {}),
           activeHighlight: isActive,

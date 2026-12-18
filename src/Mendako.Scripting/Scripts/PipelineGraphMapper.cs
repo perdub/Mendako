@@ -337,7 +337,9 @@ namespace Mendako.Scripts
                     Kind: kind,
                     ElementKind: elementKind,
                     Value: serializedValue,
-                    Options: options));
+                    Options: options,
+                    ShowOnNode: attr.ShowOnNode,
+                    Live: attr.Live));
             }
 
             return (properties, links);

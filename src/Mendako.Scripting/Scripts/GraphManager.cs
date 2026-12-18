@@ -228,16 +228,16 @@ namespace Mendako.Scripts
             return restored;
         }
 
-        public async Task<ScriptGraph<T>> SetLiveEnumPropertyAsync(
+        public async Task<ScriptGraph<T>> SetLivePropertyAsync(
             string graphName,
             Guid nodeId,
             string propertyName,
-            string enumValue,
+            string rawValue,
             CancellationToken cancellationToken = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(graphName);
             ArgumentException.ThrowIfNullOrWhiteSpace(propertyName);
-            ArgumentException.ThrowIfNullOrWhiteSpace(enumValue);
+            ArgumentNullException.ThrowIfNull(rawValue);
 
             var graph = GetGraph(graphName);
             if (graph is null && string.Equals(graphName, DefaultGraphName, StringComparison.Ordinal))
@@ -255,15 +255,39 @@ namespace Mendako.Scripts
 
             var script = instance.Script!;
             var prop = script.GetType().GetProperty(propertyName, BindingFlags.Instance | BindingFlags.Public);
-            if (prop is null || !prop.CanWrite || !prop.PropertyType.IsEnum)
+            if (prop is null || !prop.CanWrite)
             {
-                throw new ArgumentException($"Enum property '{propertyName}' was not found on '{script.GetType().Name}'.", nameof(propertyName));
+                throw new ArgumentException($"Writable property '{propertyName}' was not found on '{script.GetType().Name}'.", nameof(propertyName));
             }
 
-            if (!Enum.TryParse(prop.PropertyType, enumValue.Trim(), ignoreCase: true, out var parsed)
-                || !Enum.IsDefined(prop.PropertyType, parsed))
+            var attr = prop.GetCustomAttribute<Mendako.Scripts.Attributes.PropertyAttribute>();
+            if (attr is null || attr.ReadOnly)
             {
-                throw new ArgumentException($"Invalid value '{enumValue}' for '{propertyName}'.", nameof(enumValue));
+                throw new ArgumentException($"Property '{propertyName}' on '{script.GetType().Name}' is not an editable [Property].", nameof(propertyName));
+            }
+
+            object parsed;
+            var underlying = Nullable.GetUnderlyingType(prop.PropertyType) ?? prop.PropertyType;
+            if (underlying.IsEnum)
+            {
+                if (!Enum.TryParse(underlying, rawValue.Trim(), ignoreCase: true, out var parsedEnum)
+                    || !Enum.IsDefined(underlying, parsedEnum))
+                {
+                    throw new ArgumentException($"Invalid value '{rawValue}' for enum '{propertyName}'.", nameof(rawValue));
+                }
+                parsed = parsedEnum;
+            }
+            else if (underlying == typeof(bool))
+            {
+                if (!bool.TryParse(rawValue.Trim(), out var parsedBool))
+                {
+                    throw new ArgumentException($"Invalid value '{rawValue}' for boolean '{propertyName}'.", nameof(rawValue));
+                }
+                parsed = parsedBool;
+            }
+            else
+            {
+                throw new ArgumentException($"Live updates currently support enum and boolean properties (got '{underlying.Name}').", nameof(propertyName));
             }
 
             prop.SetValue(script, parsed);
@@ -311,7 +335,7 @@ namespace Mendako.Scripts
                 "Live-updated {NodeId}.{Property} = '{Value}' in graph '{GraphName}' [{GraphHash}].",
                 nodeId,
                 propertyName,
-                enumValue,
+                rawValue,
                 graphName,
                 graph.Hash);
             return graph;

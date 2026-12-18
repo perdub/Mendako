@@ -143,6 +143,19 @@ export const NODE_CATALOG: NodeDocEntry[] = [
     tip: 'Use to route HTTPS (Type 65) or A/AAAA queries to a separate branch while passing MX/TXT straight through.',
   },
   {
+    fullName: 'Mendako.Scripts.Default.Dns.DnsSwitch',
+    displayName: 'Manual Switch',
+    category: 'Routing',
+    summary: 'Manual 4-position selector switch (Branch A, Branch B, Branch C, or Bypass -> Next). Uses [Property(ShowOnNode = true, Live = true)] to render live controls directly on the canvas card.',
+    outputs: ['Branch A', 'Branch B', 'Branch C', 'Next (Bypass)'],
+    properties: [
+      { name: 'Active Branch', defaultVal: 'BranchA', details: 'BranchA | BranchB | BranchC | Bypass (live inline control on node card).' },
+      { name: 'Branch A / B / C Label', defaultVal: 'A / B / C', details: 'Optional custom button labels displayed on the switch card.' },
+      { name: 'Fallback To Next', defaultVal: 'true', details: 'Fall through to Next when the selected branch is unwired.' },
+    ],
+    tip: 'Click a position directly on the card when the graph has no unsaved structural edits to switch live without wiping caches.',
+  },
+  {
     fullName: 'Mendako.Scripts.Default.Dns.DnsAuthoritativeServer',
     displayName: 'Authoritative DNS (Zones)',
     category: 'Resolvers',

@@ -8,5 +8,7 @@
         public bool ReadOnly { get; set; } = false;
         public bool Hidden { get; set; } = false;
         public string? OptionSource { get; set; }
+        public bool ShowOnNode { get; set; } = false;
+        public bool Live { get; set; } = false;
     }
 }

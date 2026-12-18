@@ -173,25 +173,29 @@ namespace Mendako.Controllers
             }
         }
 
-        [HttpPost("switch")]
-        public async Task<ActionResult<PipelineGraphDetailsDto>> SwitchNode(
-            [FromBody] SwitchNodeRequest request,
+        [HttpPost("live-property")]
+        public async Task<ActionResult<PipelineGraphDetailsDto>> SetLiveProperty(
+            [FromBody] LivePropertyRequest request,
             [FromQuery] string graph = "dns",
             CancellationToken cancellationToken = default)
         {
-            if (request is null || !request.NodeId.HasValue || request.NodeId.Value == Guid.Empty || string.IsNullOrWhiteSpace(request.ActiveBranch))
+            if (request is null
+                || !request.NodeId.HasValue
+                || request.NodeId.Value == Guid.Empty
+                || string.IsNullOrWhiteSpace(request.Key)
+                || request.Value is null)
             {
-                return BadRequest(new ApiErrorDto("NodeId and ActiveBranch are required."));
+                return BadRequest(new ApiErrorDto("NodeId, Key, and Value are required."));
             }
 
             try
             {
                 var targetGraphName = string.IsNullOrWhiteSpace(request.Graph) ? graph : request.Graph;
-                var updated = await graphManager.SetLiveEnumPropertyAsync(
+                var updated = await graphManager.SetLivePropertyAsync(
                     targetGraphName,
                     request.NodeId.Value,
-                    "ActiveBranch",
-                    request.ActiveBranch,
+                    request.Key,
+                    request.Value,
                     cancellationToken).ConfigureAwait(false);
 
                 return Ok(PipelineGraphMapper.ToGraphDto(updated, ResolvePropertyOptions));
@@ -217,6 +221,6 @@ namespace Mendako.Controllers
             return Ok(result);
         }
 
-        public sealed record SwitchNodeRequest(Guid? NodeId, string? ActiveBranch, string? Graph = null);
+        public sealed record LivePropertyRequest(Guid? NodeId, string? Key, string? Value, string? Graph = null);
     }
 }

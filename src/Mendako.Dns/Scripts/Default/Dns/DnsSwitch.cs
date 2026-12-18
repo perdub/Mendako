@@ -25,7 +25,11 @@ namespace Mendako.Scripts.Default.Dns
     {
         private volatile int _activeBranch = (int)SwitchPosition.BranchA;
 
-        [Property(Name = "Active Branch", Description = "Currently active output position routed by this switch.")]
+        [Property(
+            Name = "Active Branch",
+            Description = "Currently active output position routed by this switch.",
+            ShowOnNode = true,
+            Live = true)]
         public SwitchPosition ActiveBranch
         {
             get => (SwitchPosition)Volatile.Read(ref _activeBranch);

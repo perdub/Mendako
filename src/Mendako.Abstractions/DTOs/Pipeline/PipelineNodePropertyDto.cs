@@ -10,5 +10,7 @@ namespace Mendako.DTOs
         string Kind,
         string? ElementKind,
         JsonElement? Value,
-        IReadOnlyList<string>? Options = null);
+        IReadOnlyList<string>? Options = null,
+        bool ShowOnNode = false,
+        bool Live = false);
 }

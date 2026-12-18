@@ -17,6 +17,8 @@ export interface NodeProperty {
   elementKind?: PropertyKind | null;
   value?: unknown;
   options?: string[] | null;
+  showOnNode?: boolean;
+  live?: boolean;
 }
 
 export type DnsRecordKind =
@@ -714,13 +716,13 @@ export const api = {
       `/api/pipeline/versions/${encodeURIComponent(versionId)}/rollback?graph=${encodeURIComponent(graph)}`,
       { method: 'POST' },
     ),
-  switchPipelineNode: (nodeId: string, activeBranch: string, graph = 'dns') =>
+  updateLivePipelineProperty: (nodeId: string, key: string, value: string, graph = 'dns') =>
     requestJson<PipelineGraphDetails>(
-      `/api/pipeline/switch?graph=${encodeURIComponent(graph)}`,
+      `/api/pipeline/live-property?graph=${encodeURIComponent(graph)}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ nodeId, activeBranch, graph }),
+        body: JSON.stringify({ nodeId, key, value, graph }),
       },
     ),
   getScripts: () => requestJson<string[]>('/api/scripts'),

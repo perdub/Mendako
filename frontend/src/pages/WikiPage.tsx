@@ -643,6 +643,9 @@ ${effectiveEnv.domain}.       IN  NS    ${delegationNameserver}.`}
                       <div>
                         <span className="text-zinc-200">Dynamic interface binding:</span> add <code className="text-emerald-300">InterfaceA</code> or <code className="text-emerald-300">InterfaceAAAA</code> with value <code className="text-zinc-200">{effectiveEnv.interfaceName}</code> (or leave empty to track the primary public interface). Mendako resolves the current NIC address on each answer.
                       </div>
+                      <div>
+                        <span className="text-zinc-200">UTF-8 &amp; long TXT records:</span> <code className="text-emerald-300">TXT</code> values support full UTF-8 (Cyrillic, emoji, symbols), automatic <code className="text-zinc-200">&lt;=255</code>-byte chunking on UTF-8 boundaries, and multi-part quoted strings like <code className="text-zinc-200">"part 1" "part 2"</code>. Upstream <code className="text-zinc-200">TXT</code> replies over UDP, TCP, DoT, and DoH also preserve raw UTF-8 bytes without ASCII <code className="text-zinc-200">?</code> replacement.
+                      </div>
                     </div>
                   </div>
 
@@ -959,6 +962,19 @@ kdig @${effectiveEnv.ipv4} +https=/${effectiveEnv.clientToken}/dns-query +tls-ho
                       </p>
                       <p className="text-zinc-400">
                         Call <code className="rounded bg-[#141414] px-1 py-0.5 text-emerald-300">using var http = GetHttpClient();</code> from base <code className="text-zinc-200">Script</code> (or inject <code className="text-zinc-200">IHttpClientFactory</code>). Both draw from a pooled <code className="text-zinc-200">SocketsHttpHandler</code> with <code className="text-zinc-200">PooledConnectionLifetime = 2m</code>.
+                      </p>
+                    </div>
+
+                    <div className="space-y-2 rounded border border-[#2b2b2b] bg-[#181818] p-4 text-xs leading-relaxed text-zinc-300">
+                      <h3 className="font-semibold text-white">Inline Canvas Controls: ShowOnNode &amp; Live</h3>
+                      <p className="text-zinc-400">
+                        Any <code className="text-zinc-200">enum</code> or <code className="text-zinc-200">bool</code> property decorated with{' '}
+                        <code className="rounded bg-[#141414] px-1 py-0.5 text-emerald-300">[Property(ShowOnNode = true, Live = true)]</code>{' '}
+                        renders directly inside the node card on the DNS Pipeline canvas (segmented buttons for up to 4 enum values, a dropdown for more, or an ON/OFF toggle for booleans). When no structural edits are pending, toggling calls{' '}
+                        <code className="text-zinc-200">POST /api/pipeline/live-property</code> to update the running node in place and persist to SQLite without clearing caches or reconnecting upstreams.
+                      </p>
+                      <p className="text-zinc-400">
+                        If an inline enum value matches an outgoing link property name (for example <code className="text-zinc-200">BranchA</code>, <code className="text-zinc-200">BranchB</code>, or <code className="text-zinc-200">Bypass</code> for <code className="text-zinc-200">Next</code>), the canvas automatically highlights the active wire and dims inactive branches. Adding sibling string properties named <code className="text-zinc-200">&lt;Option&gt;Label</code> customizes the button text.
                       </p>
                     </div>
                   </div>
