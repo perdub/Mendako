@@ -182,6 +182,7 @@ TEXTS: dict[str, dict[str, Any]] = {
         "host_ram": "ГБ RAM",
         "host_os": "ОС",
         "host_kernel": "ядро",
+        "host_multi_cpu": "Обнаружено {n} разных моделей CPU на раннерах серверов (см. таблицу ниже)",
         "pdf_header": "Сравнительный анализ производительности DNS-серверов (Mendako Benchmark Suite)",
         "pdf_page": "Страница {n} из {nb}",
         "pdf_title": "Отчёт по нагрузочному тестированию DNS-серверов",
@@ -207,6 +208,11 @@ TEXTS: dict[str, dict[str, Any]] = {
         "h4": ["Сервер", "CPU Ср/Пик", "User/Sys", "RSS Прост/Пик/Спад", "RSS +/- (МБ/с)", "MinFlt/с", "Потоки"],
         "s5": "5. Телеметрия сборщика мусора .NET GC (Mendako)",
         "h5": ["Режим", "Аллок. МБ/с", "Очистка МБ/с", "Heap МБ", "LOH МБ", "Gen0/1/2 (/с)", "% в GC"],
+        "s_hosts": "0. Характеристики CPU и раннеров по каждому серверу",
+        "h_hosts": ["Сервер", "Модель CPU", "Ядра / МГц / L3", "ISA / Гипервизор", "RAM / ОС / Хост"],
+        "s_indiv": "Детальные результаты каждого отдельного сервера и проходов",
+        "h_indiv": ["Проход", "Cold RPS", "Hot RPS", "p50 мс", "p99 мс", "Valid %", "CPU Ср/Пик", "RSS Пик/Спад"],
+        "indiv_cpu": "CPU раннера",
         "s6": "6. Графики результатов измерений",
         "fig_prefix": "Рисунок {idx} — {cap}",
     },
@@ -341,6 +347,7 @@ TEXTS: dict[str, dict[str, Any]] = {
         "host_ram": "GB RAM",
         "host_os": "OS",
         "host_kernel": "kernel",
+        "host_multi_cpu": "{n} distinct CPU models across per-server runners (see table below)",
         "pdf_header": "DNS Server Performance & Resource Benchmark Report (Mendako Benchmark Suite)",
         "pdf_page": "Page {n} of {nb}",
         "pdf_title": "DNS Server Load & Resource Benchmark Report",
@@ -366,6 +373,11 @@ TEXTS: dict[str, dict[str, Any]] = {
         "h4": ["Server", "CPU Avg/Peak", "User/Sys", "RSS Idle/Peak/Set", "RSS +/- (MB/s)", "MinFlt/s", "Threads"],
         "s5": "5. .NET Runtime & GC Telemetry (Mendako)",
         "h5": ["Phase", "Alloc MB/s", "Cleanup MB/s", "Heap MB", "LOH MB", "Gen0/1/2 (/s)", "% in GC"],
+        "s_hosts": "0. Runner CPU & Hardware Specifications per Server",
+        "h_hosts": ["Server", "CPU Model", "Cores / MHz / L3", "ISA / Hypervisor", "RAM / OS / Host"],
+        "s_indiv": "Individual Server & Per-Pass Breakdown",
+        "h_indiv": ["Pass", "Cold RPS", "Hot RPS", "p50 ms", "p99 ms", "Valid %", "CPU Avg/Peak", "RSS Peak/Set"],
+        "indiv_cpu": "Runner CPU",
         "s6": "6. Benchmark Charts",
         "fig_prefix": "Figure {idx} — {cap}",
     },
@@ -1571,19 +1583,129 @@ def plot_mendako_profiles(
     return out
 
 
-def _format_host_lines(meta: dict[str, Any], tr: dict[str, Any]) -> list[str]:
+_CANONICAL_SERVER_ORDER = ("mendako", "adguard", "technitium", "pihole", "coredns", "unbound")
+
+
+def _format_cpu_short(host: dict[str, Any] | None) -> str:
+    if not host:
+        return "—"
+    model = str(host.get("cpu_model") or "—")
+    cores = host.get("cpu_cores_total") or "?"
+    mhz = float(host.get("cpu_mhz") or 0)
+    mhz_str = f" @ {mhz:.0f} MHz" if mhz > 0 else ""
+    l3 = str(host.get("l3_cache") or "").strip()
+    l3_str = f", L3 {l3}" if l3 else ""
+    return f"{model} ({cores} vCPU{mhz_str}{l3_str})"
+
+
+def _host_spec_rows(
+    servers: dict[str, Any],
+    meta: dict[str, Any],
+    tr: dict[str, Any],
+    profiles_summary: dict[str, Any] | None = None,
+) -> list[list[str]]:
+    """Build hardware & CPU specification rows for each server (and profile if available)."""
+    rows: list[list[str]] = []
+    default_host = meta.get("host") or {}
+
+    def add_entry(label: str, srv: dict[str, Any], fallback_host: dict[str, Any]) -> None:
+        h = srv.get("host") or fallback_host
+        if not h:
+            return
+        cpu_model = str(h.get("cpu_model") or "—")
+        cores = h.get("cpu_cores_total") or "?"
+        mhz = float(h.get("cpu_mhz") or 0)
+        l3 = str(h.get("l3_cache") or "—")
+        core_spec = f"{cores} vCPU" + (f" / {mhz:.0f} MHz" if mhz > 0 else "") + (f" / {l3}" if l3 and l3 != "—" else "")
+        isa = ", ".join(h.get("cpu_flags_isa") or []) or "—"
+        hv = str(h.get("hypervisor") or "—")
+        isa_hv = f"{isa} / {hv}"
+        ram = float(h.get("ram_total_gb") or 0)
+        ram_str = f"{ram:.1f} {tr['host_ram']}" if ram > 0 else "—"
+        os_str = str(h.get("os") or "—")
+        hostname = str(h.get("hostname") or "—")
+        scpu = srv.get("server_cpus") or meta.get("server_cpus") or "?"
+        rows.append([
+            label,
+            cpu_model,
+            f"{core_spec} (pin {scpu})",
+            isa_hv,
+            f"{ram_str}, {os_str} ({hostname})",
+        ])
+
+    for key, srv in servers.items():
+        add_entry(str(srv.get("display_name") or key), srv, default_host)
+
+    prof_meta_host = (profiles_summary or {}).get("meta", {}).get("host") or default_host
+    for key, srv in _ordered_profile_items((profiles_summary or {}).get("servers") or {}):
+        add_entry(str(srv.get("display_name") or key), srv, prof_meta_host)
+
+    return rows
+
+
+def _individual_pass_sections(servers: dict[str, Any], meta: dict[str, Any], tr: dict[str, Any]) -> list[tuple[str, str, list[list[str]], str]]:
+    """Return per-server (title, cpu_line, pass_rows, transports_line) for detailed reporting."""
+    sections: list[tuple[str, str, list[list[str]], str]] = []
+    default_host = meta.get("host") or {}
+    for key, srv in servers.items():
+        passes = srv.get("passes") or []
+        if not passes:
+            continue
+        host = srv.get("host") or default_host
+        cpu_line = f"{tr['indiv_cpu']}: {_format_cpu_short(host)} | pin={srv.get('server_cpus') or meta.get('server_cpus', '?')}"
+        rows: list[list[str]] = []
+        for p in passes:
+            pc = p.get("cold") or {}
+            ph = p.get("hot") or {}
+            rows.append([
+                f"#{p.get('pass_index', '?')}",
+                _fmt_int(float(pc.get("qps", 0) or 0)),
+                _fmt_int(float(ph.get("qps", 0) or 0)),
+                f"{float(ph.get('p50_ms', 0) or 0):.2f}",
+                f"{float(ph.get('p99_ms', 0) or 0):.2f}",
+                f"{float(ph.get('valid_success_pct', 0) or 0):.1f}%",
+                f"{float(ph.get('avg_cpu_pct', 0) or 0):.1f}% / {float(ph.get('peak_cpu_pct', 0) or 0):.1f}%",
+                f"{float(ph.get('peak_rss_mb', 0) or 0):.1f} / {float(ph.get('settled_rss_mb', 0) or 0):.1f}",
+            ])
+        t_map = srv.get("transports") or {}
+        tr_parts = [
+            f"{TRANSPORT_LABELS[pr]}={_fmt_int(float(t_map[pr].get('qps', 0) or 0))} rps (p99 {float(t_map[pr].get('p99_ms', 0) or 0):.1f} {tr['ms']})"
+            for pr in TRANSPORT_ORDER
+            if pr in t_map
+        ]
+        tr_line = " | ".join(tr_parts) if tr_parts else "—"
+        sections.append((str(srv.get("display_name") or key), cpu_line, rows, tr_line))
+    return sections
+
+
+def _format_host_lines(meta: dict[str, Any], tr: dict[str, Any], servers: dict[str, Any] | None = None) -> list[str]:
     host = meta.get("host") or {}
+    if servers:
+        unique_cpus = {
+            str((srv.get("host") or {}).get("cpu_model") or "")
+            for srv in servers.values()
+            if (srv.get("host") or {}).get("cpu_model")
+        }
+        if len(unique_cpus) > 1:
+            return [f"{tr['host_hdr']}: {tr['host_multi_cpu'].format(n=len(unique_cpus))}"]
+    if not host and servers:
+        first_srv = next(iter(servers.values()), {})
+        host = first_srv.get("host") or {}
     if not host:
         return []
     cpu_model = str(host.get("cpu_model") or "—")
     cores = host.get("cpu_cores_total") or "?"
+    mhz = float(host.get("cpu_mhz") or 0)
+    mhz_str = f", {mhz:.0f} MHz" if mhz > 0 else ""
+    l3 = str(host.get("l3_cache") or "").strip()
+    l3_str = f", L3 {l3}" if l3 else ""
     ram = host.get("ram_total_gb")
     ram_str = f"{ram:.1f} {tr['host_ram']}" if ram else "RAM —"
     os_name = str(host.get("os") or "—")
     kernel = str(host.get("kernel") or "—")
     arch = str(host.get("arch") or "—")
     dotnet = str(host.get("dotnet_version") or "").strip()
-    line1 = f"{tr['host_hdr']} ({arch}): CPU {cpu_model} ({cores} vCPU), {ram_str}"
+    line1 = f"{tr['host_hdr']} ({arch}): CPU {cpu_model} ({cores} vCPU{mhz_str}{l3_str}), {ram_str}"
     line2 = f"{tr['host_os']}: {os_name} ({tr['host_kernel']} {kernel})" + (f"   |   .NET: {dotnet}" if dotnet else "")
     return [line1, line2]
 
@@ -1752,7 +1874,7 @@ def write_markdown_report(
 ) -> None:
     meta = summary.get("meta", {})
     servers = summary.get("servers", {})
-    host_lines = _format_host_lines(meta, tr)
+    host_lines = _format_host_lines(meta, tr, servers=servers)
     lines = [
         tr["md_title"],
         "",
@@ -1767,6 +1889,11 @@ def write_markdown_report(
     ]
     for hl in host_lines:
         lines.append(f"- **{hl.split(':', 1)[0]}**: {hl.split(':', 1)[1].strip()}")
+    host_rows = _host_spec_rows(servers, meta, tr, profiles_summary=profiles_summary)
+    if host_rows:
+        lines.extend(["", f"## {tr['s_hosts']}", "", "| " + " | ".join(tr["h_hosts"]) + " |", "| --- | --- | --- | --- | --- |"])
+        for row in host_rows:
+            lines.append("| " + " | ".join(row) + " |")
     if servers:
         lines.extend(["", f"## {tr['s1']}", "", "| " + " | ".join(tr["h1"]) + " |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"])
         for srv in servers.values():
@@ -1867,6 +1994,23 @@ def write_markdown_report(
         ])
         for row in prof_rows:
             lines.append("| " + " | ".join(row) + " |")
+
+    indiv_sections = _individual_pass_sections(servers, meta, tr)
+    if indiv_sections:
+        lines.extend(["", f"## {tr['s_indiv']}"])
+        for srv_title, cpu_line, pass_rows, tr_line in indiv_sections:
+            lines.extend([
+                "",
+                f"### {srv_title}",
+                "",
+                f"- **{cpu_line}**",
+                f"- **Transports**: {tr_line}",
+                "",
+                "| " + " | ".join(tr["h_indiv"]) + " |",
+                "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            ])
+            for row in pass_rows:
+                lines.append("| " + " | ".join(row) + " |")
 
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -2050,12 +2194,17 @@ def write_pdf_report(
             scpu=meta.get("server_cpus", "?"), lcpu=meta.get("load_cpus", "?"),
             ts=meta.get("timestamp_utc", "?"),
         ),
-    ] + _format_host_lines(meta, tr)
+    ] + _format_host_lines(meta, tr, servers=servers)
     pdf.set_font("DejaVu", "", 8.0)
     pdf.set_text_color(30, 41, 59)
     for ml in meta_lines:
         pdf.multi_cell(0, 5.2, ml, border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
     pdf.ln(2)
+
+    host_rows = _host_spec_rows(servers, meta, tr, profiles_summary=profiles_summary)
+    if host_rows:
+        section_title(tr["s_hosts"])
+        draw_wrapped_table(tr["h_hosts"], host_rows, [28, 48, 36, 32, 42], ["L", "L", "L", "L", "L"], font_size=6.7)
 
     if servers:
         section_title(tr["s1"])
@@ -2185,6 +2334,21 @@ def write_pdf_report(
         section_title(tr["s_prof"])
         draw_table(tr["h_prof"], prof_rows, [34, 24, 26, 18, 22, 34, 28], ["L", "R", "R", "R", "R", "R", "R"])
 
+    indiv_sections = _individual_pass_sections(servers, meta, tr)
+    if indiv_sections:
+        section_title(tr["s_indiv"])
+        for srv_title, cpu_line, pass_rows, tr_line in indiv_sections:
+            if pdf.get_y() > 250:
+                pdf.add_page()
+            pdf.set_font("DejaVu", "B", 9.5)
+            pdf.set_text_color(15, 23, 42)
+            pdf.cell(0, 6.0, srv_title, new_x="LMARGIN", new_y="NEXT")
+            pdf.set_font("DejaVu", "", 7.5)
+            pdf.set_text_color(71, 85, 105)
+            pdf.multi_cell(0, 4.3, f"{cpu_line}\n{tr_line}", new_x="LMARGIN", new_y="NEXT")
+            pdf.ln(1)
+            draw_table(tr["h_indiv"], pass_rows, [14, 22, 22, 18, 18, 18, 36, 38], ["R", "R", "R", "R", "R", "R", "R", "R"])
+
     pdf.add_page()
     section_title(tr["s6"])
     usable_w = 186.0
@@ -2277,6 +2441,58 @@ def render_language_bundle(
     return len(chart_entries)
 
 
+def _merge_split_json_files(files: list[Path], ordered_keys: tuple[str, ...]) -> dict[str, Any] | None:
+    if not files:
+        return None
+    merged_meta: dict[str, Any] = {}
+    raw_servers: dict[str, Any] = {}
+    for fp in sorted(files):
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+        except Exception as exc:
+            print(f"[warn] failed to read {fp}: {exc}")
+            continue
+        if not merged_meta and isinstance(data.get("meta"), dict):
+            merged_meta = dict(data["meta"])
+        for k, v in (data.get("servers") or {}).items():
+            if isinstance(v, dict):
+                if "host" not in v and isinstance(data.get("meta", {}).get("host"), dict):
+                    v["host"] = data["meta"]["host"]
+                raw_servers[k] = v
+    if not raw_servers:
+        return None
+    ordered_servers: dict[str, Any] = {}
+    for k in ordered_keys:
+        if k in raw_servers:
+            ordered_servers[k] = raw_servers[k]
+    for k, v in raw_servers.items():
+        if k not in ordered_servers:
+            ordered_servers[k] = v
+    merged_meta["execution_mode"] = "parallel-per-server"
+    return {"meta": merged_meta, "servers": ordered_servers}
+
+
+def merge_split_summaries(results_dir: Path) -> None:
+    """Merge per-server and per-profile JSON artifacts if unified summaries are absent."""
+    summary_path = results_dir / "summary.json"
+    if not summary_path.exists():
+        srv_files = list((results_dir / "servers").rglob("summary_*.json")) if (results_dir / "servers").exists() else []
+        srv_files += list(results_dir.glob("summary_*.json"))
+        merged = _merge_split_json_files(srv_files, _CANONICAL_SERVER_ORDER)
+        if merged:
+            summary_path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+            print(f"Merged {len(merged['servers'])} per-server summaries into {summary_path}")
+
+    profiles_path = results_dir / "profiles_summary.json"
+    if not profiles_path.exists():
+        prof_files = list((results_dir / "profiles").rglob("profile_*.json")) if (results_dir / "profiles").exists() else []
+        prof_files += list(results_dir.glob("profile_*.json"))
+        merged_prof = _merge_split_json_files(prof_files, _PROFILE_ORDER)
+        if merged_prof:
+            profiles_path.write_text(json.dumps(merged_prof, indent=2), encoding="utf-8")
+            print(f"Merged {len(merged_prof['servers'])} per-profile summaries into {profiles_path}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate benchmark charts and reports (RU / EN)")
     parser.add_argument("--results-dir", type=Path, default=Path("benchmarks/results"))
@@ -2284,6 +2500,7 @@ def main() -> None:
     args = parser.parse_args()
 
     results_dir = args.results_dir.resolve()
+    merge_split_summaries(results_dir)
     summary_path = results_dir / "summary.json"
     summary = (
         json.loads(summary_path.read_text(encoding="utf-8"))

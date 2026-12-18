@@ -8,6 +8,7 @@ import csv
 import http.cookiejar
 import json
 import os
+import platform
 import re
 import shutil
 import signal
@@ -1396,3 +1397,107 @@ SERVER_STARTERS = {
 def cleanup_run_dir(inst: ServerInstance) -> None:
     if inst.data_dir and inst.data_dir.exists():
         shutil.rmtree(inst.data_dir, ignore_errors=True)
+
+
+def collect_host_info(mendako_image: str | None = None) -> dict[str, Any]:
+    """Collect hardware, CPU, and OS specifications of the benchmark runner."""
+    info: dict[str, Any] = {
+        "hostname": platform.node(),
+        "arch": platform.machine(),
+        "kernel": platform.release(),
+        "os": platform.platform(),
+        "cpu_model": platform.processor() or platform.machine(),
+        "cpu_vendor": "",
+        "cpu_mhz": 0.0,
+        "cpu_cores_total": os.cpu_count() or 0,
+        "l3_cache": "",
+        "hypervisor": "",
+        "cpu_flags_isa": [],
+        "ram_total_gb": 0.0,
+        "dotnet_version": "",
+    }
+    os_release = Path("/etc/os-release")
+    if os_release.exists():
+        try:
+            for line in os_release.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("PRETTY_NAME="):
+                    info["os"] = line.split("=", 1)[1].strip().strip('"')
+                    break
+        except Exception:
+            pass
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.exists():
+        try:
+            mhz_vals: list[float] = []
+            for line in cpuinfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if ":" not in line:
+                    continue
+                k, v = [p.strip() for p in line.split(":", 1)]
+                kl = k.lower()
+                if kl == "model name" and v and not info.get("_got_model"):
+                    info["cpu_model"] = v
+                    info["_got_model"] = True
+                elif kl == "vendor_id" and v and not info["cpu_vendor"]:
+                    info["cpu_vendor"] = v
+                elif kl == "cpu mhz":
+                    try:
+                        mhz_vals.append(float(v))
+                    except ValueError:
+                        pass
+                elif kl in ("flags", "features") and v and not info["cpu_flags_isa"]:
+                    flags = set(v.split())
+                    wanted = ("sse4_2", "aes", "avx", "avx2", "avx512f", "sha_ni", "neon", "asimd")
+                    info["cpu_flags_isa"] = [f for f in wanted if f in flags]
+            if mhz_vals:
+                info["cpu_mhz"] = round(sum(mhz_vals) / len(mhz_vals), 1)
+            info.pop("_got_model", None)
+        except Exception:
+            info.pop("_got_model", None)
+    try:
+        lscpu_res = subprocess.run(["lscpu"], capture_output=True, text=True, timeout=3)
+        if lscpu_res.returncode == 0:
+            for line in lscpu_res.stdout.splitlines():
+                if ":" not in line:
+                    continue
+                k, v = [p.strip() for p in line.split(":", 1)]
+                kl = k.lower()
+                if kl == "model name" and v and info["cpu_model"] in ("", platform.machine()):
+                    info["cpu_model"] = v
+                elif kl == "l3 cache" and v:
+                    info["l3_cache"] = v
+                elif kl == "hypervisor vendor" and v:
+                    info["hypervisor"] = v
+                elif kl == "cpu max mhz" and v:
+                    try:
+                        info["cpu_mhz"] = round(float(v), 1)
+                    except ValueError:
+                        pass
+    except Exception:
+        pass
+    meminfo = Path("/proc/meminfo")
+    if meminfo.exists():
+        try:
+            for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("MemTotal:"):
+                    kb = float(line.split()[1])
+                    info["ram_total_gb"] = round(kb / (1024.0 * 1024.0), 2)
+                    break
+        except Exception:
+            pass
+    try:
+        res = subprocess.run(["dotnet", "--version"], capture_output=True, text=True, timeout=3)
+        if res.returncode == 0:
+            info["dotnet_version"] = res.stdout.strip()
+    except Exception:
+        pass
+    if not info["dotnet_version"] and mendako_image:
+        try:
+            res = subprocess.run(
+                ["docker", "run", "--rm", "--entrypoint", "dotnet", mendako_image, "--version"],
+                capture_output=True, text=True, timeout=10,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                info["dotnet_version"] = f"{res.stdout.strip()} (container)"
+        except Exception:
+            pass
+    return info
