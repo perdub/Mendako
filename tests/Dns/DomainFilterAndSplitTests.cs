@@ -156,9 +156,25 @@ namespace tests.Dns
 
             static byte[] BuildWireQuery(string domain)
             {
-                var msg = new DnsMessage();
-                msg.Questions.Add(new DnsQuestion(DomainName.Parse(domain), RecordType.A, RecordClass.IN));
-                return msg.Encode().ToArraySegment(false).ToArray();
+                var labels = domain.TrimEnd('.').Split('.', StringSplitOptions.RemoveEmptyEntries);
+                var packet = new List<byte>(32)
+                {
+                    0x00, 0x01, // Transaction ID
+                    0x01, 0x00, // Standard query, recursion desired
+                    0x00, 0x01, // QDCOUNT = 1
+                    0x00, 0x00, // ANCOUNT = 0
+                    0x00, 0x00, // NSCOUNT = 0
+                    0x00, 0x00, // ARCOUNT = 0
+                };
+                foreach (var label in labels)
+                {
+                    var ascii = System.Text.Encoding.ASCII.GetBytes(label);
+                    packet.Add((byte)ascii.Length);
+                    packet.AddRange(ascii);
+                }
+                packet.Add(0x00); // root label
+                packet.AddRange(new byte[] { 0x00, 0x01, 0x00, 0x01 }); // QTYPE=A, QCLASS=IN
+                return packet.ToArray();
             }
 
             static string InvertAsciiCase(string s)
