@@ -176,7 +176,9 @@ namespace Mendako.Dns.Filtering
 
                         // Compress single-child non-dot ASCII chains inside a label into a forward radix tail
                         // so label matching runs as one SIMD/SWAR compare without changing terminal/subdomain semantics.
-                        while (builders[currBuilderIdx].Flags == TrieNodeFlags.None
+                        while (edge.Key != '.'
+                            && edge.Key <= 0x7F
+                            && builders[currBuilderIdx].Flags == TrieNodeFlags.None
                             && builders[currBuilderIdx].EdgeCount == 1
                             && chainLen < MaxRadixSegmentLength)
                         {

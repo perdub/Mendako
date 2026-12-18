@@ -193,12 +193,19 @@ namespace tests.Services
 
             try
             {
+                using var rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                var rootReq = new CertificateRequest("CN=Test Root CA", rootKey, HashAlgorithmName.SHA256);
+                rootReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 1, true));
+                rootReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+                var now = DateTimeOffset.UtcNow;
+                using var rootCert = rootReq.CreateSelfSigned(now.AddDays(-20), now.AddYears(5));
+
                 using var caKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
                 var caReq = new CertificateRequest("CN=Test Intermediate CA", caKey, HashAlgorithmName.SHA256);
                 caReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
                 caReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
-                var now = DateTimeOffset.UtcNow;
-                using var caCert = caReq.CreateSelfSigned(now.AddDays(-10), now.AddYears(2));
+                using var caCert = caReq.Create(rootCert, now.AddDays(-10), now.AddYears(2), new byte[] { 9, 8, 7, 6 });
+                using var caSigningCert = caCert.CopyWithPrivateKey(caKey);
 
                 using var leafKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
                 var leafReq = new CertificateRequest("CN=chain.example.com", leafKey, HashAlgorithmName.SHA256);
@@ -206,7 +213,7 @@ namespace tests.Services
                 san.AddDnsName("chain.example.com");
                 leafReq.CertificateExtensions.Add(san.Build());
                 leafReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
-                using var leafWithoutKey = leafReq.Create(caCert, now.AddDays(-1), now.AddDays(90), new byte[] { 1, 2, 3, 4 });
+                using var leafWithoutKey = leafReq.Create(caSigningCert, now.AddDays(-1), now.AddDays(90), new byte[] { 1, 2, 3, 4 });
                 using var leafWithKey = leafWithoutKey.CopyWithPrivateKey(leafKey);
 
                 var sourceCollection = new X509Certificate2Collection
