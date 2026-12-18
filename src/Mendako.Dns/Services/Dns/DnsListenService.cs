@@ -10,6 +10,7 @@ using Mendako.Dns;
 using Mendako.Repositories;
 using Mendako.Scripts;
 using Mendako.Scripts.Interfaces;
+using Mendako.Utils;
 
 namespace Mendako.Services
 {
@@ -60,6 +61,7 @@ namespace Mendako.Services
         public bool IsDohEnabled => _dohEnabled;
         public bool IsQueryLoggingEnabled => _queryLoggingEnabled;
         public bool IsConsoleQueryLoggingEnabled => _consoleQueryLoggingEnabled;
+        public bool IsRunning => _dnsServer is not null;
 
         public (long TotalQueries, long BlockedQueries) GetQueryCounters()
         {
@@ -310,6 +312,14 @@ namespace Mendako.Services
                 var consoleQueryLogging = ParseBool(
                     await settings.Read("dns_console_query_logging").ConfigureAwait(false) ?? configuration?["Dns:ConsoleQueryLogging"],
                     fallback: false);
+
+                var hostOptions = serviceProvider.GetService<MendakoHostOptions>();
+                if (hostOptions?.PlainDnsOnly == true)
+                {
+                    dotEnabled = false;
+                    doqEnabled = false;
+                    dohEnabled = false;
+                }
 
                 return new DnsListenerConfig(
                     plainEnabled,

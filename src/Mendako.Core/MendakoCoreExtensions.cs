@@ -12,9 +12,13 @@ namespace Mendako
     {
         public static IServiceCollection AddMendakoCore(
             this IServiceCollection services,
-            ILoggingBuilder? loggingBuilder = null)
+            ILoggingBuilder? loggingBuilder = null,
+            MendakoHostOptions? hostOptions = null)
         {
             ArgumentNullException.ThrowIfNull(services);
+
+            var resolvedOptions = hostOptions ?? new MendakoHostOptions();
+            services.AddSingleton(resolvedOptions);
 
             var inMemoryLogStore = new InMemoryLogStore();
             services.AddSingleton(inMemoryLogStore);
@@ -47,16 +51,28 @@ namespace Mendako
             services.AddHostedServiceAsSingletone<DnsClientStore>();
             services.AddScoped<DnsClientRepository>();
             services.AddScoped<IngressRepository>();
-            services.AddHostedServiceAsSingletone<ProxyEdgeHostedService>();
+
+            if (!resolvedOptions.DisableHttps && !resolvedOptions.IsDesktop)
+            {
+                services.AddHostedServiceAsSingletone<ProxyEdgeHostedService>();
+                services.AddHostedServiceAsSingletone<CertificateService>();
+                services.AddSingleton<AcmeService>();
+                services.AddSingleton<IAcmeRenewalProcessor>(sp => sp.GetRequiredService<AcmeService>());
+            }
+            else
+            {
+                // Keep injectable singletons registered for controllers without starting Edge/ACME background loops
+                services.AddSingleton<ProxyEdgeHostedService>();
+                services.AddSingleton<CertificateService>();
+                services.AddSingleton<AcmeService>();
+                services.AddSingleton<IAcmeRenewalProcessor>(sp => sp.GetRequiredService<AcmeService>());
+            }
 
             services.AddDbContext<AppContext>();
 
             services.AddSingleton<AuthService>();
             services.AddSingleton<CertificateSecretProvider>();
-            services.AddHostedServiceAsSingletone<CertificateService>();
             services.AddHostedServiceAsSingletone<NetworkInterfaceMonitorService>();
-            services.AddSingleton<AcmeService>();
-            services.AddSingleton<IAcmeRenewalProcessor>(sp => sp.GetRequiredService<AcmeService>());
             services.AddSingleton<RuntimeMetricsState>();
             services.AddHostedServiceAsSingletone<DnsListenService>();
             services.AddHostedServiceAsSingletone<SystemMetricsService>();
@@ -72,6 +88,7 @@ namespace Mendako
             ArgumentNullException.ThrowIfNull(services);
 
             services.GetRequiredService<AppRuntimeInfo>();
+            var hostOptions = services.GetService<MendakoHostOptions>();
 
             await using (var scope = services.CreateAsyncScope())
             {
@@ -85,8 +102,17 @@ namespace Mendako
             await services.GetRequiredService<DnsClientStore>().ReloadFromDbAsync(cancellationToken).ConfigureAwait(false);
             await services.GetRequiredService<ScriptCompiler>().LoadAllFromDbAsync(services, cancellationToken).ConfigureAwait(false);
             services.GetRequiredService<ScriptManager<DnsScript>>().FindAllPlugins();
-            await services.GetRequiredService<AuthService>().InitializeAsync(cancellationToken).ConfigureAwait(false);
-            await services.GetRequiredService<CertificateService>().LoadOrCreateCertificateAsync(cancellationToken).ConfigureAwait(false);
+
+            if (hostOptions?.DisableAuth != true)
+            {
+                await services.GetRequiredService<AuthService>().InitializeAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            if (hostOptions?.DisableHttps != true)
+            {
+                await services.GetRequiredService<CertificateService>().LoadOrCreateCertificateAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             await services.GetRequiredService<GraphManager<DnsScript>>().LoadFromDb(cancellationToken).ConfigureAwait(false);
         }
     }

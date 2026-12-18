@@ -1,0 +1,50 @@
+name: Build Windows Desktop
+
+on:
+  push:
+    branches:
+      - desktop
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install .NET 11 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+          dotnet-quality: 'preview'
+
+      - name: Publish Mendako Desktop (win-x64)
+        run: |
+          dotnet publish desktop/Mendako.Desktop/Mendako.Desktop.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -o artifacts/mendako-desktop-win-x64
+
+      - name: Copy built frontend into wwwroot
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts/mendako-desktop-win-x64/wwwroot | Out-Null
+          Copy-Item -Path frontend/dist/* -Destination artifacts/mendako-desktop-win-x64/wwwroot -Recurse -Force
+
+      - name: Upload Mendako Desktop zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mendako-Desktop-win-x64
+          path: artifacts/mendako-desktop-win-x64

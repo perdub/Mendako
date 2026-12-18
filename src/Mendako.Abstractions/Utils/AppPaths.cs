@@ -12,9 +12,21 @@ namespace Mendako.Utils
                     return overrideDir;
                 }
 
-                return OperatingSystem.IsLinux()
-                    ? "/data"
-                    : Path.Combine(Directory.GetCurrentDirectory(), "data");
+                if (OperatingSystem.IsLinux())
+                {
+                    return "/data";
+                }
+
+                if (OperatingSystem.IsWindows())
+                {
+                    var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                    if (!string.IsNullOrWhiteSpace(localAppData))
+                    {
+                        return Path.Combine(localAppData, "Mendako");
+                    }
+                }
+
+                return Path.Combine(Directory.GetCurrentDirectory(), "data");
             }
         }
 

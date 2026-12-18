@@ -1,16 +1,29 @@
 using Mendako.DTOs;
 using Mendako.Services;
+using Mendako.Utils;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Mendako.Controllers
 {
     [ApiController]
     [Route("api/auth")]
-    public class AuthController(AuthService authService) : ControllerBase
+    public class AuthController(
+        AuthService authService,
+        MendakoHostOptions? hostOptions = null) : ControllerBase
     {
         [HttpGet("status")]
         public async Task<ActionResult<AuthStatusDto>> GetStatus(CancellationToken cancellationToken)
         {
+            if (hostOptions?.DisableAuth == true)
+            {
+                var hostMode = hostOptions.IsDesktop ? "desktop" : "vps";
+                return Ok(new AuthStatusDto(
+                    Configured: true,
+                    Authenticated: true,
+                    AuthRequired: false,
+                    HostMode: hostMode));
+            }
+
             if (!authService.IsConfigured)
             {
                 await authService.InitializeAsync(cancellationToken).ConfigureAwait(false);
@@ -20,7 +33,11 @@ namespace Mendako.Controllers
             var authenticated = configured
                 && authService.ValidateSessionToken(Request.Cookies[AuthService.SessionCookieName]);
 
-            return Ok(new AuthStatusDto(configured, authenticated));
+            return Ok(new AuthStatusDto(
+                configured,
+                authenticated,
+                AuthRequired: true,
+                HostMode: hostOptions?.IsDesktop == true ? "desktop" : "vps"));
         }
 
         [HttpPost("setup")]
@@ -72,6 +89,15 @@ namespace Mendako.Controllers
         [HttpPost("logout")]
         public IActionResult Logout()
         {
+            if (hostOptions?.DisableAuth == true)
+            {
+                return Ok(new AuthStatusDto(
+                    Configured: true,
+                    Authenticated: true,
+                    AuthRequired: false,
+                    HostMode: hostOptions.IsDesktop ? "desktop" : "vps"));
+            }
+
             Response.Cookies.Delete(AuthService.SessionCookieName, BuildCookieOptions(isDelete: true));
             return Ok(new AuthStatusDto(authService.IsConfigured, Authenticated: false));
         }

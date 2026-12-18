@@ -18,10 +18,12 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
+import { DesktopSetupWizard } from '../components/DesktopSetupWizard';
 import {
   api,
   type AuthStatus,
   type CertificatesOverview,
+  type DesktopStatusDto,
   type ServerSetting,
   type ServiceStatus,
 } from '../api/client';
@@ -31,6 +33,8 @@ interface SingupPageProps {
   authStatus: AuthStatus;
   serviceStatus: ServiceStatus | null;
   serverSettings: ServerSetting[];
+  desktopStatus?: DesktopStatusDto | null;
+  onDesktopSetupCompleted?: (next: DesktopStatusDto) => Promise<void>;
   onAuthenticated: (next: AuthStatus) => void;
   onRefreshAll: () => Promise<void>;
 }
@@ -41,9 +45,25 @@ export function SingupPage({
   authStatus,
   serviceStatus,
   serverSettings,
+  desktopStatus = null,
+  onDesktopSetupCompleted,
   onAuthenticated,
   onRefreshAll,
 }: SingupPageProps) {
+  if (authStatus.hostMode === 'desktop') {
+    return (
+      <DesktopSetupWizard
+        desktopStatus={desktopStatus}
+        onCompleted={async (next) => {
+          if (onDesktopSetupCompleted) {
+            await onDesktopSetupCompleted(next);
+          } else {
+            await onRefreshAll();
+          }
+        }}
+      />
+    );
+  }
   const navigate = useNavigate();
 
   const initialStep: WizardStep =

@@ -7,5 +7,6 @@
   <Project Path="src/Mendako.Dns/Mendako.Dns.csproj" />
   <Project Path="src/Mendako.Core/Mendako.Core.csproj" />
   <Project Path="src/Mendako.Server/Mendako.Server.csproj" />
+  <Project Path="desktop/Mendako.Desktop/Mendako.Desktop.csproj" />
   <Project Path="tests/tests.csproj" />
 </Solution>

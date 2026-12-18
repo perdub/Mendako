@@ -5,6 +5,7 @@ import {
   api,
   type AuthStatus,
   type DbTable,
+  type DesktopStatusDto,
   type PipelineGraphDetails,
   type ScriptDescriptor,
   type ServerSetting,
@@ -69,6 +70,7 @@ export default function App() {
     configured: false,
     authenticated: false,
   });
+  const [desktopStatus, setDesktopStatus] = useState<DesktopStatusDto | null>(null);
   const [isDebug, setIsDebug] = useState(false);
   const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [statusClockOffsetMs, setStatusClockOffsetMs] = useState(0);
@@ -165,10 +167,23 @@ export default function App() {
     }
   }, [fetchStatus]);
 
+  const fetchDesktopStatus = useCallback(async () => {
+    try {
+      const ds = await api.getDesktopStatus();
+      setDesktopStatus(ds);
+      return ds;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const checkAuthAndLoad = useCallback(async () => {
     try {
       const nextAuth = await api.getAuthStatus();
       setAuthStatus(nextAuth);
+      if (nextAuth.hostMode === 'desktop') {
+        await fetchDesktopStatus();
+      }
       setAuthChecked(true);
       if (nextAuth.configured && nextAuth.authenticated) {
         await fetchAll();
@@ -176,7 +191,7 @@ export default function App() {
     } catch {
       setAuthChecked(true);
     }
-  }, [fetchAll]);
+  }, [fetchAll, fetchDesktopStatus]);
 
   useEffect(() => {
     void checkAuthAndLoad();
@@ -253,7 +268,10 @@ export default function App() {
     );
   }
 
-  if (!authStatus.configured && !isSingupPath) {
+  const isDesktopMode = authStatus.hostMode === 'desktop';
+  const desktopNeedsSetup = isDesktopMode && desktopStatus !== null && !desktopStatus.setupCompleted;
+
+  if ((!authStatus.configured || desktopNeedsSetup) && !isSingupPath) {
     return <Navigate to="/singup" replace />;
   }
 
@@ -263,6 +281,11 @@ export default function App() {
         authStatus={authStatus}
         serviceStatus={status}
         serverSettings={serverSettings}
+        desktopStatus={desktopStatus}
+        onDesktopSetupCompleted={async (next) => {
+          setDesktopStatus(next);
+          await fetchAll();
+        }}
         onAuthenticated={(next) => {
           setAuthStatus(next);
           if (next.configured && next.authenticated) {
@@ -296,6 +319,8 @@ export default function App() {
         mobileMenuOpen={mobileMenuOpen}
         onCloseMobileMenu={() => setMobileMenuOpen(false)}
         isDebug={isDebug}
+        hostMode={authStatus.hostMode}
+        authRequired={authStatus.authRequired}
         onLogout={handleLogout}
       />
 
@@ -332,7 +357,17 @@ export default function App() {
 
         <Routes>
           <Route path="/" element={<Navigate to="/main" replace />} />
-          <Route path="/main" element={<MainPage status={status} clockOffsetMs={statusClockOffsetMs} />} />
+          <Route
+            path="/main"
+            element={
+              <MainPage
+                status={status}
+                clockOffsetMs={statusClockOffsetMs}
+                desktopStatus={desktopStatus}
+                onRefreshDesktop={fetchDesktopStatus}
+              />
+            }
+          />
           <Route
             path="/dnspipeline"
             element={

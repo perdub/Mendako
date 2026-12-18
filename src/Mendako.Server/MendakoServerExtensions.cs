@@ -6,6 +6,7 @@ using Mendako.Endpoints;
 using Mendako.Middleware;
 using Mendako.Services;
 using Mendako.Services.Ingress;
+using Mendako.Utils;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 
@@ -15,7 +16,8 @@ namespace Mendako
     {
         public static IServiceCollection AddMendakoWeb(
             this IServiceCollection services,
-            IConfiguration configuration)
+            IConfiguration configuration,
+            MendakoHostOptions? hostOptions = null)
         {
             ArgumentNullException.ThrowIfNull(services);
             ArgumentNullException.ThrowIfNull(configuration);
@@ -23,24 +25,45 @@ namespace Mendako
             services.AddControllers()
                 .AddApplicationPart(typeof(StatusController).Assembly);
 
-            var httpsPort = configuration.GetValue<int?>("WebServer:HttpsPort")
-                ?? configuration.GetValue<int?>("ASPNETCORE_HTTPS_PORT")
-                ?? 443;
-
-            services.AddHttpsRedirection(options =>
+            if (hostOptions?.DisableHttps != true)
             {
-                options.HttpsPort = httpsPort;
-            });
+                var httpsPort = configuration.GetValue<int?>("WebServer:HttpsPort")
+                    ?? configuration.GetValue<int?>("ASPNETCORE_HTTPS_PORT")
+                    ?? 443;
+
+                services.AddHttpsRedirection(options =>
+                {
+                    options.HttpsPort = httpsPort;
+                });
+            }
 
             return services;
         }
 
         public static IWebHostBuilder ConfigureMendakoKestrel(
             this IWebHostBuilder webHost,
-            IConfiguration configuration)
+            IConfiguration configuration,
+            MendakoHostOptions? hostOptions = null)
         {
             ArgumentNullException.ThrowIfNull(webHost);
             ArgumentNullException.ThrowIfNull(configuration);
+
+            if (hostOptions?.DisableHttps == true)
+            {
+                var port = hostOptions.WebHttpPortOverride
+                    ?? configuration.GetValue<int?>("WebServer:HttpPort")
+                    ?? 0;
+
+                webHost.ConfigureKestrel((_, serverOptions) =>
+                {
+                    serverOptions.Listen(IPAddress.Loopback, port, listenOptions =>
+                    {
+                        listenOptions.Protocols = HttpProtocols.Http1AndHttp2;
+                    });
+                });
+
+                return webHost;
+            }
 
             var httpsPort = configuration.GetValue<int?>("WebServer:HttpsPort")
                 ?? configuration.GetValue<int?>("ASPNETCORE_HTTPS_PORT")
@@ -118,11 +141,15 @@ namespace Mendako
             return webHost;
         }
 
-        public static WebApplication MapMendakoWeb(this WebApplication app)
+        public static WebApplication MapMendakoWeb(
+            this WebApplication app,
+            MendakoHostOptions? hostOptions = null)
         {
             ArgumentNullException.ThrowIfNull(app);
 
-            if (!app.Configuration.GetValue<bool>("WebServer:DisableHttpsRedirection"))
+            var disableHttps = hostOptions?.DisableHttps == true;
+
+            if (!disableHttps && !app.Configuration.GetValue<bool>("WebServer:DisableHttpsRedirection"))
             {
                 app.UseWhen(
                     context => !context.Request.Path.StartsWithSegments("/.well-known/acme-challenge", StringComparison.OrdinalIgnoreCase),
@@ -145,7 +172,10 @@ namespace Mendako
             app.MapControllers();
             app.MapScriptLanguageWebSocket();
             app.MapLogsWebSocket();
-            app.MapDoH();
+            if (hostOptions?.PlainDnsOnly != true)
+            {
+                app.MapDoH();
+            }
             app.MapFallbackToFile("index.html");
 
             return app;

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { EChartsCoreOption } from 'echarts/core';
 import {
   api,
+  type DesktopStatusDto,
   type MetricsOverviewDto,
   type ServiceStatus,
   type StatusAddress,
@@ -17,6 +18,8 @@ import {
 interface MainPageProps {
   status: ServiceStatus | null;
   clockOffsetMs: number;
+  desktopStatus?: DesktopStatusDto | null;
+  onRefreshDesktop?: () => Promise<DesktopStatusDto | null>;
 }
 
 function formatUptime(totalSeconds: number): string {
@@ -110,7 +113,14 @@ function PrimaryInterfaceRow({ iface }: { iface: StatusInterface }) {
   );
 }
 
-export function MainPage({ status, clockOffsetMs }: MainPageProps) {
+export function MainPage({
+  status,
+  clockOffsetMs,
+  desktopStatus = null,
+  onRefreshDesktop,
+}: MainPageProps) {
+  const [desktopBusy, setDesktopBusy] = useState(false);
+  const [desktopMessage, setDesktopMessage] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [metrics, setMetrics] = useState<MetricsOverviewDto | null>(null);
 
@@ -264,6 +274,71 @@ export function MainPage({ status, clockOffsetMs }: MainPageProps) {
             Live telemetry, service uptime, build version, and primary network interfaces.
           </p>
         </div>
+
+        {desktopStatus?.hostMode === 'desktop' && (
+          <section className="ui-card-elevated p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#2b2b2b] pb-3">
+              <div>
+                <h2 className="text-sm font-semibold text-white">Windows DNS Adapter Control</h2>
+                <p className="mt-0.5 text-xs text-zinc-400">
+                  Plain DNS ({desktopStatus.listenAddress}:{desktopStatus.plainPort}) •{' '}
+                  {desktopStatus.binding.active
+                    ? `Active on ${desktopStatus.binding.boundAdapters.join(', ')}`
+                    : 'Not bound to system adapters (original DNS untouched)'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {desktopStatus.binding.active ? (
+                  <button
+                    type="button"
+                    disabled={desktopBusy}
+                    onClick={async () => {
+                      setDesktopBusy(true);
+                      setDesktopMessage(null);
+                      try {
+                        const res = await api.restoreDesktopDns();
+                        await onRefreshDesktop?.();
+                        setDesktopMessage(res.lastError || 'Restored original Windows adapter DNS settings.');
+                      } finally {
+                        setDesktopBusy(false);
+                      }
+                    }}
+                    className="btn-secondary"
+                  >
+                    Restore Original DNS
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={desktopBusy || desktopStatus.adapters.length === 0}
+                    onClick={async () => {
+                      setDesktopBusy(true);
+                      setDesktopMessage(null);
+                      try {
+                        const names = desktopStatus.adapters.map((a) => a.name);
+                        const res = await api.applyDesktopDns(names);
+                        await onRefreshDesktop?.();
+                        setDesktopMessage(
+                          res.lastError || `Bound Windows DNS to 127.0.0.1 on ${res.boundAdapters.join(', ')}.`,
+                        );
+                      } finally {
+                        setDesktopBusy(false);
+                      }
+                    }}
+                    className="btn-primary"
+                  >
+                    Bind All Active Adapters
+                  </button>
+                )}
+              </div>
+            </div>
+            {(desktopMessage || desktopStatus.binding.lastError) && (
+              <p className="mt-3 text-xs text-zinc-300">
+                {desktopMessage ?? desktopStatus.binding.lastError}
+              </p>
+            )}
+          </section>
+        )}
 
         {!status ? (
           <div className="ui-card px-4 py-6 text-sm text-zinc-400">

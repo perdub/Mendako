@@ -560,6 +560,46 @@ export interface ImportCertificateRequest {
 export interface AuthStatus {
   configured: boolean;
   authenticated: boolean;
+  authRequired?: boolean;
+  hostMode?: string;
+}
+
+export interface WindowsAdapterDnsInfo {
+  name: string;
+  description: string;
+  interfaceType: string;
+  status: string;
+  ipv4DnsServers: string[];
+  ipv6DnsServers: string[];
+  isPointingToLocalhost: boolean;
+}
+
+export interface DesktopDnsBindingStatus {
+  supported: boolean;
+  active: boolean;
+  boundAdapters: string[];
+  lastError?: string | null;
+}
+
+export interface DesktopStatusDto {
+  hostMode: string;
+  setupCompleted: boolean;
+  plainEnabled: boolean;
+  plainPort: number;
+  listenAddress: string;
+  dnsRunning: boolean;
+  currentUpstreams: string[];
+  binding: DesktopDnsBindingStatus;
+  adapters: WindowsAdapterDnsInfo[];
+}
+
+export interface DesktopSetupRequest {
+  plainEnabled: boolean;
+  plainPort: number;
+  listenAddress: string;
+  upstreams: string[];
+  selectedAdapters: string[];
+  applyToWindowsAdapters: boolean;
 }
 
 export interface UpdateAcmeSettingsRequest {
@@ -654,6 +694,23 @@ export interface IpLookupInfoDto {
 
 export const api = {
   getAuthStatus: () => requestJson<AuthStatus>('/api/auth/status'),
+  getDesktopStatus: () => requestJson<DesktopStatusDto>('/api/desktop/status'),
+  completeDesktopSetup: (payload: DesktopSetupRequest) =>
+    requestJson<DesktopStatusDto>('/api/desktop/setup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  applyDesktopDns: (adapterNames: string[]) =>
+    requestJson<DesktopDnsBindingStatus>('/api/desktop/dns/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ adapterNames }),
+    }),
+  restoreDesktopDns: () =>
+    requestJson<DesktopDnsBindingStatus>('/api/desktop/dns/restore', {
+      method: 'POST',
+    }),
   setupPassword: (password: string) =>
     requestJson<AuthStatus>('/api/auth/setup', {
       method: 'POST',
