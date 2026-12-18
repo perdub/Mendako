@@ -16,7 +16,7 @@ namespace Mendako.Services
     public sealed class AcmeService(
         IServiceProvider serviceProvider,
         NetworkInterfaceMonitorService networkMonitor,
-        ILogger<AcmeService> logger)
+        ILogger<AcmeService> logger) : IAcmeRenewalProcessor
     {
         public const string AcmeSettingsKey = "acme_settings";
         public const string AcmeLastAttemptKey = "acme_last_attempt_utc";

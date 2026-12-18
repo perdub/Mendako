@@ -56,6 +56,7 @@ namespace Mendako
             services.AddHostedServiceAsSingletone<CertificateService>();
             services.AddHostedServiceAsSingletone<NetworkInterfaceMonitorService>();
             services.AddSingleton<AcmeService>();
+            services.AddSingleton<IAcmeRenewalProcessor>(sp => sp.GetRequiredService<AcmeService>());
             services.AddSingleton<RuntimeMetricsState>();
             services.AddHostedServiceAsSingletone<DnsListenService>();
             services.AddHostedServiceAsSingletone<SystemMetricsService>();

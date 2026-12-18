@@ -8,10 +8,15 @@ using Microsoft.AspNetCore.Connections;
 
 namespace Mendako.Services
 {
+    public interface IAcmeRenewalProcessor
+    {
+        Task ProcessStartupAndRenewalsAsync(CertificateService certificateService, CancellationToken cancellationToken);
+    }
+
     public sealed class CertificateService(
         IServiceProvider serviceProvider,
         ILogger<CertificateService> logger,
-        AcmeService? acmeService = null,
+        IAcmeRenewalProcessor? acmeService = null,
         CertificateSecretProvider? secretProvider = null) : BackgroundService
     {
         public const string AdminCertificateIdSettingKey = "admin_certificate_id";
