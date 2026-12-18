@@ -39,7 +39,7 @@ namespace Mendako.Scripts.Default.Dns
         [Property(Name = "Max TTL (Seconds)", Description = "Maximum TTL cached for positive answers.")]
         public int MaxTtlSeconds { get; set; } = 86_400;
 
-        [Property(Name = "Optimistic Caching", Description = "Serve stale cached answers immediately while refreshing in the background (FusionCache Fail-Safe).")]
+        [Property(Name = "Optimistic Caching", Description = "Serve stale cached answers immediately while refreshing in the background (FusionCache Fail-Safe).", ShowOnNode = true, Live = true)]
         public bool OptimisticEnabled { get; set; } = true;
 
         [Property(Name = "Stale Max Duration (Minutes)", Description = "Maximum time stale entries remain eligible for optimistic fail-safe fallback.")]
@@ -65,6 +65,29 @@ namespace Mendako.Scripts.Default.Dns
 
         [Property(Name = "Negative TTL (Seconds)", Description = "TTL for cached NXDOMAIN / empty NoError responses.")]
         public int NegativeTtlSeconds { get; set; } = 30;
+
+        [Property(Name = "L1 Entries", Description = "Current entries stored in the in-memory L1 cache.", ReadOnly = true, ShowOnNode = true)]
+        public int L1Entries => Volatile.Read(ref _l1Count);
+
+        [Property(Name = "Hot Keys", Description = "Tracked hot domains eligible for proactive background refresh.", ReadOnly = true, ShowOnNode = true)]
+        public int HotKeys => Volatile.Read(ref _hotTrackerCount);
+
+        [NodeAction(Label = "Clear Cache", Description = "Flush all L1, hot-tracker, and L2 FusionCache entries.")]
+        public void ClearCache()
+        {
+            FusionCache? cache;
+            lock (_lifecycleLock)
+            {
+                cache = _cache;
+            }
+
+            _l1Cache.Clear();
+            _hotTracker.Clear();
+            Volatile.Write(ref _l1Count, 0);
+            Volatile.Write(ref _hotTrackerCount, 0);
+            cache?.Clear(allowFailSafe: false);
+            logger.LogInformation("DNS cache cleared manually via node action.");
+        }
 
         public override ValueTask Init()
         {

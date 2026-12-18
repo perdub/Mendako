@@ -696,7 +696,7 @@ dig @1.1.1.1 ${effectiveEnv.domain} TXT`}
                     </div>
 
                     <CodeBlock
-                      title={`Virtual Domain List "${effectiveEnv.listName}"`}
+                      title={`Virtual Domain List "${effectiveEnv.listName}" (Includes, Exclusions & Full-List/URL Exceptions)`}
                       language="text"
                       code={`# @section External Blocklists
 https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.mini-onlydomains.txt
@@ -705,13 +705,37 @@ https://small.oisd.nl/domainswild2
 # @section Include Another Virtual List
 @list:custom-corporate-ads
 
-# @section Custom Domains and Exceptions
+# @section Custom Domains and Single Exceptions
 tracking.${effectiveEnv.domain}
 *.doubleclick.net
 
-# Exception (overrides matches from external URLs and @list includes):
-!analytics-safe.${effectiveEnv.domain}`}
+# Single-domain exception (overrides matches from external URLs and @list includes):
+!analytics-safe.${effectiveEnv.domain}
+
+# Exclude an ENTIRE virtual list (whitelists every domain inside "allowlist"):
+!@list:allowlist
+
+# Exclude an ENTIRE external allowlist URL:
+!https://raw.githubusercontent.com/anudeepND/whitelist/master/domains/whitelist.txt`}
                     />
+
+                    <div className="space-y-2 rounded border border-[#2b2b2b] bg-[#141414] p-3 text-[11px] leading-relaxed text-zinc-300">
+                      <div className="font-medium text-white">How blocking + unblocking works (3 patterns)</div>
+                      <ol className="list-decimal space-y-1 pl-4 text-zinc-400">
+                        <li>
+                          <span className="text-zinc-200">Single list with exceptions:</span> put blocklists, domains, and <code className="text-emerald-300">!</code> rules (single domain, <code className="text-emerald-300">!@list:allowlist</code>, or <code className="text-emerald-300">!https://...</code>) inside one virtual list. Exceptions always win in the compiled <code className="text-zinc-200">FlatDomainTrie</code>.
+                        </li>
+                        <li>
+                          <span className="text-zinc-200">Two chained nodes:</span> place <code className="text-zinc-200">Route by Domain List (allowlist)</code> first with <code className="text-zinc-200">Match</code> connected directly to Cache/Upstream and <code className="text-zinc-200">NoMatch</code> connected to <code className="text-zinc-200">Route by Domain List (blocklist)</code>.
+                        </li>
+                        <li>
+                          <span className="text-zinc-200">Split &amp; Merge Branches:</span> run Allow and Block branches in parallel/sequence with <code className="text-zinc-200">Mark Verdict</code> and set Merge Mode to <code className="text-zinc-200">AllowOverridesBlock</code>.
+                        </li>
+                      </ol>
+                      <p className="text-zinc-400">
+                        All nodes referencing the same list share a single immutable <code className="text-zinc-200">FlatDomainTrie</code> inside <code className="text-zinc-200">DomainListStore</code>. Updates build a new snapshot in the background and swap it atomically via <code className="text-zinc-200">Interlocked.Exchange</code>, so concurrent DNS queries never lock or see partial data.
+                      </p>
+                    </div>
                   </div>
 
                   <ReadOnlyGraphPreview
@@ -976,8 +1000,60 @@ kdig @${effectiveEnv.ipv4} +https=/${effectiveEnv.clientToken}/dns-query +tls-ho
                       <p className="text-zinc-400">
                         If an inline enum value matches an outgoing link property name (for example <code className="text-zinc-200">BranchA</code>, <code className="text-zinc-200">BranchB</code>, or <code className="text-zinc-200">Bypass</code> for <code className="text-zinc-200">Next</code>), the canvas automatically highlights the active wire and dims inactive branches. Adding sibling string properties named <code className="text-zinc-200">&lt;Option&gt;Label</code> customizes the button text.
                       </p>
+                      <p className="text-zinc-400">
+                        Read-only metrics use <code className="rounded bg-[#141414] px-1 py-0.5 text-emerald-300">[Property(ReadOnly = true, ShowOnNode = true)]</code> (for example <code className="text-zinc-200">L1 Entries</code> on <code className="text-zinc-200">DNS Cache</code> and <code className="text-zinc-200">ASN Ranges</code> on <code className="text-zinc-200">IP / CIDR / ASN Filter</code>). Methods marked with <code className="rounded bg-[#141414] px-1 py-0.5 text-emerald-300">[NodeAction(Label = "Clear Cache")]</code> render directly as buttons on the card and call <code className="text-zinc-200">POST /api/pipeline/action</code>.
+                      </p>
+                    </div>
+
+                    <div className="space-y-2 rounded border border-sky-900/50 bg-sky-950/20 p-4 text-xs leading-relaxed text-zinc-300">
+                      <h3 className="font-semibold text-sky-300">Dynamic List Management: ListManager (IListManager)</h3>
+                      <p className="text-zinc-300">
+                        Scripts can inspect and modify virtual domain lists at runtime via the inherited <code className="rounded bg-[#141414] px-1 py-0.5 text-sky-300">ListManager</code> property (<code className="text-zinc-200">GetList(nameOrId)</code> returns <code className="text-zinc-200">IMendakoList?</code> with <code className="text-zinc-200">GetEntries()</code>, <code className="text-zinc-200">AddAsync(line)</code>, and <code className="text-zinc-200">RemoveAsync(line)</code>). Changes persist to SQLite and coalesce into a debounced atomic <code className="text-zinc-200">FlatDomainTrie</code> rebuild.
+                      </p>
                     </div>
                   </div>
+
+                  <CodeBlock
+                    title="Script Example B: Dynamic List Tagging (.force / .enablesni)"
+                    language="csharp"
+                    code={`[ScriptNode(
+    Name = "Dynamic Force/SNI List Switcher",
+    Category = "Examples",
+    Description = "Appends .force or .enablesni domains into virtual lists at runtime via IListManager.")]
+public sealed class DynamicListTagScript : DnsScript
+{
+    [Property(Name = "Force List Name")]
+    public string ForceListName { get; set; } = "force-list";
+
+    [Property(Name = "SNI List Name")]
+    public string SniListName { get; set; } = "sni-enabled";
+
+    public override async ValueTask Process(DnsContext ctx, CancellationToken ct = default)
+    {
+        var domain = ctx.NormalizedDomain?.TrimEnd('.');
+        if (!string.IsNullOrEmpty(domain) && ListManager is not null)
+        {
+            if (domain.EndsWith(".force", StringComparison.OrdinalIgnoreCase))
+            {
+                var target = domain[..^".force".Length];
+                var list = ListManager.GetList(ForceListName);
+                if (list is not null)
+                    await list.AddAsync(target, ct);
+            }
+            else if (domain.EndsWith(".enablesni", StringComparison.OrdinalIgnoreCase))
+            {
+                var target = domain[..^".enablesni".Length];
+                var list = ListManager.GetList(SniListName);
+                if (list is not null)
+                    await list.AddAsync(target, ct);
+            }
+        }
+
+        if (Next is not null)
+            await Next.Process(ctx, ct);
+    }
+}`}
+                  />
 
                   <CodeBlock
                     title="Script Example A: Minimal Hello World (TXT Responder)"

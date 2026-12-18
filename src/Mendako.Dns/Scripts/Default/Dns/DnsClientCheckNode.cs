@@ -21,7 +21,7 @@ namespace Mendako.Scripts.Default.Dns
         [Property(Hidden = true)]
         public new DnsScript? Next { get; set; }
 
-        [Property(Name = "Check Mode", Description = "Condition evaluated against DnsContext.Client.")]
+        [Property(Name = "Check Mode", Description = "Condition evaluated against DnsContext.Client.", ShowOnNode = true, Live = true)]
         public ClientCheckMode Mode { get; set; } = ClientCheckMode.AnyActiveClient;
 
         [Property(Name = "Client Name", Description = "Client name to match when Check Mode is SpecificClientName.", OptionSource = "DnsClients")]

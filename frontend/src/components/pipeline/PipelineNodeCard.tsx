@@ -23,6 +23,7 @@ export interface PipelineNodeCardData {
     value: string | boolean,
     isLive: boolean,
   ) => void;
+  onInvokeNodeAction?: (nodeId: string, action: string) => void;
   [key: string]: unknown;
 }
 
@@ -105,6 +106,7 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
     orientation = 'horizontal',
     displayName,
     onUpdateInlineProperty,
+    onInvokeNodeAction,
   } = data as PipelineNodeCardData;
   const updateNodeInternals = useUpdateNodeInternals();
 
@@ -127,6 +129,8 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
   const inlineProps = node.properties.filter(
     (p) => p.showOnNode && !p.readOnly && (p.kind === 'enum' || p.kind === 'boolean'),
   );
+  const readOnlyStatProps = node.properties.filter((p) => p.showOnNode && p.readOnly);
+  const nodeActions = node.actions ?? [];
   const hasActiveRoutingSelector = hasRoutingInlineSelector(node, inlineProps);
   const activeRoutePortId = hasActiveRoutingSelector
     ? getActivePortIdForInlineProps(node, inlineProps)
@@ -145,7 +149,7 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
       updateNodeInternals(id);
     });
     return () => window.cancelAnimationFrame(frameId);
-  }, [id, orientation, ports.length, inlineProps.length, updateNodeInternals]);
+  }, [id, orientation, ports.length, inlineProps.length, readOnlyStatProps.length, nodeActions.length, updateNodeInternals]);
 
   return (
     <div
@@ -247,7 +251,10 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
 
               const options = prop.options ?? [];
               const current = String(prop.value ?? options[0] ?? '');
-              if (options.length <= 4) {
+              const useButtons =
+                options.length <= 4 &&
+                options.every((opt) => getInlineOptionLabel(node, opt).length <= 10);
+              if (useButtons) {
                 return (
                   <div
                     key={prop.key}
@@ -298,6 +305,37 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
                 </select>
               );
             })}
+          </div>
+        )}
+        {readOnlyStatProps.length > 0 && (
+          <div className="nodrag nopan mt-1.5 space-y-0.5 rounded border border-[#2b2b2b] bg-[#141414] px-2 py-1 font-mono text-[10px]">
+            {readOnlyStatProps.map((prop) => (
+              <div key={prop.key} className="flex items-center justify-between gap-2" title={prop.description ?? undefined}>
+                <span className="truncate text-zinc-400">{prop.label}</span>
+                <span className="shrink-0 font-semibold text-zinc-100">
+                  {prop.value === null || prop.value === undefined ? '-' : String(prop.value)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+        {nodeActions.length > 0 && (
+          <div className="nodrag nopan mt-1.5 flex flex-wrap gap-1">
+            {nodeActions.map((act) => (
+              <button
+                key={act.name}
+                type="button"
+                title={act.description ?? undefined}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (act.confirm && !window.confirm(`Run "${act.label}"?`)) return;
+                  onInvokeNodeAction?.(id, act.name);
+                }}
+                className="flex-1 rounded border border-[#3a3a3a] bg-[#202020] px-2 py-1 font-mono text-[10px] font-medium text-zinc-200 transition hover:border-[var(--accent)] hover:bg-[#2a2a2a] hover:text-white"
+              >
+                {act.label}
+              </button>
+            ))}
           </div>
         )}
       </div>

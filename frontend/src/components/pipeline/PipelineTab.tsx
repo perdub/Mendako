@@ -250,6 +250,10 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
     },
     [],
   );
+  const nodeActionRef = useRef<(nodeId: string, action: string) => void>(() => {});
+  const stableOnInvokeNodeAction = useCallback((nodeId: string, action: string) => {
+    nodeActionRef.current(nodeId, action);
+  }, []);
   const [draftRestored, setDraftRestored] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -401,6 +405,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
             orientation,
             displayName: catalogMap.get(cloned.scriptFullName)?.displayName ?? undefined,
             onUpdateInlineProperty: stableOnUpdateInlineProperty,
+            onInvokeNodeAction: stableOnInvokeNodeAction,
             ...(typeof rawMissing === 'string' && rawMissing.trim()
               ? { missingScriptFullName: rawMissing.trim() }
               : {}),
@@ -714,6 +719,21 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
     void handleUpdateInlineProperty(nodeId, key, value, isLive);
   };
 
+  nodeActionRef.current = (nodeId, action) => {
+    void (async () => {
+      try {
+        const updated = await api.invokeNodeAction(nodeId, action, graphName);
+        setApplyStatus({ ok: true, text: `Executed ${action}.` });
+        onApplied(updated);
+      } catch (err) {
+        setApplyStatus({
+          ok: false,
+          text: err instanceof Error ? err.message : `Failed to run ${action}.`,
+        });
+      }
+    })();
+  };
+
   const handleDeleteNodeById = useCallback(
     (nodeId: string) => {
       setRfNodes((nds) =>
@@ -941,6 +961,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
             displayName:
               catalogMap.get(item.pipelineNode.scriptFullName)?.displayName ?? undefined,
             onUpdateInlineProperty: stableOnUpdateInlineProperty,
+            onInvokeNodeAction: stableOnInvokeNodeAction,
             ...(item.missingScriptFullName
               ? { missingScriptFullName: item.missingScriptFullName }
               : {}),
@@ -1539,6 +1560,7 @@ function PipelineCanvas({ graph, catalog, settings, onApplied }: PipelineCanvasP
         orientation: 'horizontal',
         displayName: descriptor.displayName ?? undefined,
         onUpdateInlineProperty: stableOnUpdateInlineProperty,
+        onInvokeNodeAction: stableOnInvokeNodeAction,
       },
     };
 

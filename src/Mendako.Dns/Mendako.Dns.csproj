@@ -12,6 +12,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="MaxMind.Db" Version="5.3.0" />
     <PackageReference Include="ZiggyCreatures.FusionCache" Version="2.10.0" />
   </ItemGroup>
 

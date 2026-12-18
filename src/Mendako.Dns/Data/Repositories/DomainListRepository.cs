@@ -314,10 +314,11 @@ namespace Mendako.Repositories
                     continue;
                 }
 
-                // Strip inline `# ...` comments (require whitespace before # on URLs to keep fragments intact)
-                var isUrlCandidate = line.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-                    || line.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-                    || line.StartsWith("file://", StringComparison.OrdinalIgnoreCase);
+                // Strip inline `# ...` comments (require whitespace before # on URLs and excluded URLs to keep fragments intact)
+                var withoutBang = line.StartsWith('!') ? line[1..].TrimStart() : line;
+                var isUrlCandidate = withoutBang.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                    || withoutBang.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                    || withoutBang.StartsWith("file://", StringComparison.OrdinalIgnoreCase);
 
                 var commentIdx = isUrlCandidate
                     ? line.IndexOf(" #", StringComparison.Ordinal)
@@ -331,7 +332,7 @@ namespace Mendako.Repositories
                     }
                 }
 
-                if (isUrlCandidate)
+                if (isUrlCandidate && !line.StartsWith('!'))
                 {
                     urls.Add(line);
                 }

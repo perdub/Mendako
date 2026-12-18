@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { api, type IngressStatusDto, type LogEntry } from '../api/client';
+import { IpIntelDetails } from '../components/IpIntelDetails';
 import { loadLogsPreferences, saveLogsPreferences } from '../settings/storage';
 import { buildIpLookupUrl, extractCleanIp, splitTextWithIps } from '../utils/ipLookup';
 
@@ -66,6 +67,7 @@ export function LogsPage() {
   const [loadingSni, setLoadingSni] = useState(false);
   const [sniError, setSniError] = useState<string | null>(null);
   const [sniProtoFilter, setSniProtoFilter] = useState<'all' | 'tls' | 'http' | 'quic' | 'ech'>('all');
+  const [selectedSniKey, setSelectedSniKey] = useState<string | null>(null);
 
   const listContainerRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -447,59 +449,116 @@ export function LogsPage() {
                     sniEvents.map((ev, idx) => {
                       const clientIp = extractCleanIp(ev.client);
                       const targetIp = extractCleanIp(ev.target);
+                      const rowKey = `${ev.timestampUtc}-${ev.client}-${ev.serverName ?? ''}-${idx}`;
+                      const isExpanded = selectedSniKey === rowKey;
+                      const hasInspectableIp = Boolean(clientIp || targetIp);
                       return (
-                        <tr key={`${ev.timestampUtc}-${idx}`} className="hover:bg-[#1f1f1f]">
-                          <td className="whitespace-nowrap px-3 py-2.5 text-[11px] text-zinc-400">
-                            {new Date(ev.timestampUtc).toLocaleTimeString()}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2.5">
-                            <span className="uppercase text-[var(--accent)]">{ev.protocol}</span>
-                            {ev.hasEch && (
-                              <span className="ml-1.5 rounded border border-sky-700/60 bg-sky-950/40 px-1 text-[10px] text-sky-300">
-                                ECH
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 text-zinc-300">
-                            {clientIp ? (
-                              <a
-                                href={buildIpLookupUrl(clientIp)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title={`Inspect ${clientIp} on Censys`}
-                                className="inline-flex items-center gap-1 hover:text-[var(--accent)] hover:underline"
-                              >
-                                {ev.client}
-                                <ExternalLink className="h-2.5 w-2.5 opacity-70" aria-hidden="true" />
-                              </a>
-                            ) : (
-                              ev.client
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 font-medium text-white">
-                            {ev.serverName ?? '<empty>'}
-                          </td>
-                          <td className="px-3 py-2.5 text-zinc-300">
-                            {targetIp ? (
-                              <a
-                                href={buildIpLookupUrl(targetIp)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title={`Inspect ${targetIp} on Censys`}
-                                className="inline-flex items-center gap-1 hover:text-[var(--accent)] hover:underline"
-                              >
-                                {ev.target}
-                                <ExternalLink className="h-2.5 w-2.5 opacity-70" aria-hidden="true" />
-                              </a>
-                            ) : (
-                              ev.target
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 text-zinc-400">{ev.rule}</td>
-                          <td className={`px-3 py-2.5 text-right font-medium ${sniStatusClass(ev.status)}`}>
-                            {ev.status}
-                          </td>
-                        </tr>
+                        <Fragment key={rowKey}>
+                          <tr
+                            onClick={() => {
+                              if (!hasInspectableIp) return;
+                              setSelectedSniKey((prev) => (prev === rowKey ? null : rowKey));
+                            }}
+                            className={`hover:bg-[#1f1f1f] ${hasInspectableIp ? 'cursor-pointer' : ''} ${
+                              isExpanded ? 'bg-[#1f1f1f]' : ''
+                            }`}
+                          >
+                            <td className="whitespace-nowrap px-3 py-2.5 text-[11px] text-zinc-400">
+                              {new Date(ev.timestampUtc).toLocaleTimeString()}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2.5">
+                              <span className="uppercase text-[var(--accent)]">{ev.protocol}</span>
+                              {ev.hasEch && (
+                                <span className="ml-1.5 rounded border border-sky-700/60 bg-sky-950/40 px-1 text-[10px] text-sky-300">
+                                  ECH
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-zinc-300">
+                              {clientIp ? (
+                                <a
+                                  href={buildIpLookupUrl(clientIp)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  title={`Inspect ${clientIp} on Censys`}
+                                  className="inline-flex items-center gap-1 hover:text-[var(--accent)] hover:underline"
+                                >
+                                  {ev.client}
+                                  <ExternalLink className="h-2.5 w-2.5 opacity-70" aria-hidden="true" />
+                                </a>
+                              ) : (
+                                ev.client
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 font-medium text-white">
+                              {ev.serverName ?? '<empty>'}
+                            </td>
+                            <td className="px-3 py-2.5 text-zinc-300">
+                              {targetIp ? (
+                                <a
+                                  href={buildIpLookupUrl(targetIp)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  title={`Inspect ${targetIp} on Censys`}
+                                  className="inline-flex items-center gap-1 hover:text-[var(--accent)] hover:underline"
+                                >
+                                  {ev.target}
+                                  <ExternalLink className="h-2.5 w-2.5 opacity-70" aria-hidden="true" />
+                                </a>
+                              ) : (
+                                ev.target
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-zinc-400">{ev.rule}</td>
+                            <td className={`px-3 py-2.5 text-right font-medium ${sniStatusClass(ev.status)}`}>
+                              {ev.status}
+                            </td>
+                          </tr>
+                          {isExpanded && hasInspectableIp && (
+                            <tr className="bg-[#161616]">
+                              <td colSpan={7} className="px-4 py-3">
+                                <div className="grid gap-3 md:grid-cols-2">
+                                  {clientIp && (
+                                    <div className="rounded border border-[#2a2a2a] bg-[#1a1a1a] p-2.5">
+                                      <div className="flex items-center justify-between text-[11px] font-medium text-zinc-300">
+                                        <span>Client: {clientIp}</span>
+                                        <a
+                                          href={buildIpLookupUrl(clientIp)}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
+                                        >
+                                          Censys
+                                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                                        </a>
+                                      </div>
+                                      <IpIntelDetails ip={clientIp} />
+                                    </div>
+                                  )}
+                                  {targetIp && (
+                                    <div className="rounded border border-[#2a2a2a] bg-[#1a1a1a] p-2.5">
+                                      <div className="flex items-center justify-between text-[11px] font-medium text-zinc-300">
+                                        <span>Target: {targetIp}</span>
+                                        <a
+                                          href={buildIpLookupUrl(targetIp)}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
+                                        >
+                                          Censys
+                                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                                        </a>
+                                      </div>
+                                      <IpIntelDetails ip={targetIp} />
+                                    </div>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
                       );
                     })
                   )}

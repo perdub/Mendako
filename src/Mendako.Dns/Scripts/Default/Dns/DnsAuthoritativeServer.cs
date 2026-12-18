@@ -13,6 +13,9 @@ namespace Mendako.Scripts.Default.Dns
     [ScriptNode(Name = "Authoritative DNS (Zones)", Category = "Resolvers", Description = "Serves local DNS Zones & Records from database (wildcards, SOA, TXT, ACME DNS-01, InterfaceA/AAAA); unknown domains go to Fallback.")]
     public sealed class DnsAuthoritativeServer(AuthoritativeDnsStore? store = null) : DnsScript
     {
+        [Property(Hidden = true)]
+        public new DnsScript? Next { get; set; }
+
         [Property(Name = "Fallback", Description = "Branch invoked when the queried domain is not inside any authoritative zone.")]
         public DnsScript? Fallback { get; set; }
 

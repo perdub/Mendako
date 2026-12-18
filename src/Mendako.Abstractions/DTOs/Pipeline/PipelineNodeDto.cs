@@ -10,5 +10,7 @@ namespace Mendako.DTOs
         IReadOnlyList<PipelineNodePropertyDto> Properties,
         IReadOnlyList<PipelineNodeLinkDto> Links,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-        bool IsMissing = false);
+        bool IsMissing = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        IReadOnlyList<PipelineNodeActionDto>? Actions = null);
 }

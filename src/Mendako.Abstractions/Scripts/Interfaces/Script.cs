@@ -18,6 +18,7 @@ namespace Mendako.Scripts.Interfaces
 
         private IScriptGraphLookup? _graphLookup;
         private IHttpClientFactory? _httpClientFactory;
+        private IListManager? _listManager;
 
         public string? VisibleName { get; internal set; }
 
@@ -63,6 +64,8 @@ namespace Mendako.Scripts.Interfaces
             return new HttpClient(FallbackHttpHandler.Value, disposeHandler: false);
         }
 
+        protected IListManager? ListManager => _listManager;
+
         internal void AttachGraph(IScriptGraphLookup? graphLookup)
         {
             _graphLookup = graphLookup;
@@ -71,6 +74,11 @@ namespace Mendako.Scripts.Interfaces
         internal void AttachHttpClientFactory(IHttpClientFactory? httpClientFactory)
         {
             _httpClientFactory = httpClientFactory;
+        }
+
+        internal void AttachListManager(IListManager? listManager)
+        {
+            _listManager = listManager;
         }
     }
 }

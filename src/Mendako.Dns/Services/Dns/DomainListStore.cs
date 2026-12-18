@@ -5,12 +5,13 @@ using System.Text;
 using System.Text.Json;
 using Mendako.Dns.Filtering;
 using Mendako.Models;
+using Mendako.Scripts.Interfaces;
 using Mendako.Utils;
 using Microsoft.EntityFrameworkCore;
 
 namespace Mendako.Services
 {
-    public sealed class DomainListStore : IHostedService, IDisposable
+    public sealed class DomainListStore : IHostedService, IListManager, IDisposable
     {
         private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
         private static readonly HttpClient SharedFallbackHttpClient = new()
@@ -27,8 +28,68 @@ namespace Mendako.Services
         private CompiledCatalog _catalog = CompiledCatalog.Empty;
         private CancellationTokenSource? _backgroundCts;
         private Task? _backgroundTask;
+        private CancellationTokenSource? _debouncedReloadCts;
+        private readonly Lock _debounceLock = new();
 
         public event Action? ListsChanged;
+
+        IReadOnlyList<string> IListManager.GetListNames() => Volatile.Read(ref _catalog).OrderedNames;
+
+        IMendakoList? IListManager.GetList(string nameOrId)
+        {
+            var compiled = ResolveCompiledList(nameOrId);
+            return compiled is null ? null : new ManagedDomainListHandle(this, compiled);
+        }
+
+        private CompiledDomainList? ResolveCompiledList(string? listNameOrId)
+        {
+            if (string.IsNullOrWhiteSpace(listNameOrId))
+            {
+                return null;
+            }
+
+            var catalog = Volatile.Read(ref _catalog);
+            var trimmed = listNameOrId.Trim();
+            if (Guid.TryParse(trimmed, out var id) && catalog.ById.TryGetValue(id, out var byId))
+            {
+                return byId;
+            }
+
+            return catalog.ByName.TryGetValue(trimmed, out var byName) ? byName : null;
+        }
+
+        private void ScheduleDebouncedReload()
+        {
+            CancellationTokenSource cts;
+            lock (_debounceLock)
+            {
+                if (_debouncedReloadCts is not null)
+                {
+                    try { _debouncedReloadCts.Cancel(); } catch (ObjectDisposedException) { }
+                    _debouncedReloadCts.Dispose();
+                }
+
+                cts = new CancellationTokenSource();
+                _debouncedReloadCts = cts;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(1200), cts.Token).ConfigureAwait(false);
+                    await ReloadFromDbAsync(fetchExternalUrls: false, onlyRefreshListId: null, cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Coalesced by a newer edit or shutdown
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Debounced DomainListStore reload failed.");
+                }
+            });
+        }
 
         [ActivatorUtilitiesConstructor]
         public DomainListStore(
@@ -241,31 +302,72 @@ namespace Mendako.Services
                 var parsedEntries = new Dictionary<Guid, ParsedListDefinition>(entities.Count);
                 var dbUpdated = false;
 
+                var entityLookupByName = entities
+                    .GroupBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase);
+
                 foreach (var entity in entities)
                 {
                     var urls = DeserializeStringList(entity.UrlsJson);
                     var domains = DeserializeStringList(entity.DomainsJson);
-                    var excludeDomains = DeserializeStringList(entity.ExcludeDomainsJson);
+                    var excludeEntries = DeserializeStringList(entity.ExcludeDomainsJson);
                     var referencedIds = DeserializeGuidList(entity.ReferencedListIdsJson);
+
+                    var excludeDomainLines = new List<string>();
+                    var excludeUrls = new List<string>();
+                    var excludedReferencedIds = new List<Guid>();
+
+                    foreach (var rawExc in excludeEntries)
+                    {
+                        var exc = rawExc?.Trim() ?? string.Empty;
+                        if (string.IsNullOrEmpty(exc))
+                        {
+                            continue;
+                        }
+
+                        if (IsListUrl(exc))
+                        {
+                            excludeUrls.Add(exc);
+                        }
+                        else if (exc.StartsWith('@'))
+                        {
+                            var refSpec = exc.StartsWith("@list:", StringComparison.OrdinalIgnoreCase)
+                                ? exc[6..].Trim()
+                                : exc[1..].Trim();
+                            if (Guid.TryParse(refSpec, out var refGuid) && refGuid != Guid.Empty && refGuid != entity.Id)
+                            {
+                                excludedReferencedIds.Add(refGuid);
+                            }
+                            else if (entityLookupByName.TryGetValue(refSpec, out var matchedId) && matchedId != entity.Id)
+                            {
+                                excludedReferencedIds.Add(matchedId);
+                            }
+                        }
+                        else
+                        {
+                            excludeDomainLines.Add(exc);
+                        }
+                    }
 
                     var ownPatterns = new List<DomainPattern>();
                     ownPatterns.AddRange(DomainListParser.ParseLines(domains, entity.MatchSubdomains, includeExceptions: true));
-                    ownPatterns.AddRange(DomainListParser.ParseLines(excludeDomains, entity.MatchSubdomains, includeExceptions: true, forceAsException: true));
+                    ownPatterns.AddRange(DomainListParser.ParseLines(excludeDomainLines, entity.MatchSubdomains, includeExceptions: true, forceAsException: true));
 
+                    var hasAnyUrls = urls.Count > 0 || excludeUrls.Count > 0;
                     var shouldFetchThis = fetchExternalUrls
                         && entity.Enabled
-                        && urls.Count > 0
+                        && hasAnyUrls
                         && (!onlyRefreshListId.HasValue || onlyRefreshListId.Value == entity.Id);
 
                     var listError = entity.LastError;
                     var listRefreshedAt = entity.LastRefreshedAtUtc;
 
-                    if (entity.Enabled && urls.Count > 0)
+                    if (entity.Enabled && hasAnyUrls)
                     {
                         var errors = new List<string>();
                         var fetchedAny = false;
 
-                        foreach (var url in urls)
+                        foreach (var (url, isExcludedUrl) in urls.Select(u => (u, false)).Concat(excludeUrls.Select(u => (u, true))))
                         {
                             cancellationToken.ThrowIfCancellationRequested();
                             var cachePath = GetCacheFilePath(url);
@@ -283,7 +385,8 @@ namespace Mendako.Services
                                         fetchedAny = true;
 
                                         using var reader = new StringReader(content);
-                                        ownPatterns.AddRange(DomainListParser.ParseReader(reader, entity.MatchSubdomains, includeExceptions: true));
+                                        var parsed = DomainListParser.ParseReader(reader, entity.MatchSubdomains, includeExceptions: true);
+                                        ownPatterns.AddRange(isExcludedUrl ? parsed.Select(p => p with { IsException = true }) : parsed);
                                         continue;
                                     }
                                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -301,7 +404,8 @@ namespace Mendako.Services
                             if (File.Exists(cachePath))
                             {
                                 using var reader = File.OpenText(cachePath);
-                                ownPatterns.AddRange(DomainListParser.ParseReader(reader, entity.MatchSubdomains, includeExceptions: true));
+                                var parsed = DomainListParser.ParseReader(reader, entity.MatchSubdomains, includeExceptions: true);
+                                ownPatterns.AddRange(isExcludedUrl ? parsed.Select(p => p with { IsException = true }) : parsed);
                             }
                         }
 
@@ -324,6 +428,7 @@ namespace Mendako.Services
                         entity,
                         ownPatterns,
                         referencedIds,
+                        excludedReferencedIds.Distinct().ToList(),
                         listRefreshedAt,
                         listError);
                 }
@@ -404,7 +509,8 @@ namespace Mendako.Services
             Guid id,
             Dictionary<Guid, ParsedListDefinition> defs,
             List<DomainPattern> destination,
-            HashSet<Guid> visiting)
+            HashSet<Guid> visiting,
+            bool forceException = false)
         {
             if (!visiting.Add(id))
             {
@@ -413,14 +519,37 @@ namespace Mendako.Services
 
             if (defs.TryGetValue(id, out var def) && def.Entity.Enabled)
             {
-                destination.AddRange(def.OwnPatterns);
+                if (forceException)
+                {
+                    foreach (var p in def.OwnPatterns)
+                    {
+                        destination.Add(p with { IsException = true });
+                    }
+                }
+                else
+                {
+                    destination.AddRange(def.OwnPatterns);
+                }
+
                 foreach (var refId in def.ReferencedListIds)
                 {
-                    CollectPatternsRecursive(refId, defs, destination, visiting);
+                    CollectPatternsRecursive(refId, defs, destination, visiting, forceException);
+                }
+
+                foreach (var excludedRefId in def.ExcludedReferencedListIds)
+                {
+                    CollectPatternsRecursive(excludedRefId, defs, destination, visiting, forceException: true);
                 }
             }
 
             visiting.Remove(id);
+        }
+
+        private static bool IsListUrl(string value)
+        {
+            return value.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || value.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                || value.StartsWith("file://", StringComparison.OrdinalIgnoreCase);
         }
 
         private async Task RunBackgroundRefreshLoopAsync(CancellationToken cancellationToken)
@@ -550,8 +679,236 @@ namespace Mendako.Services
             DomainList Entity,
             List<DomainPattern> OwnPatterns,
             IReadOnlyList<Guid> ReferencedListIds,
+            IReadOnlyList<Guid> ExcludedReferencedListIds,
             DateTime? LastRefreshedAtUtc,
             string? LastError);
+
+        private sealed class ManagedDomainListHandle(DomainListStore store, CompiledDomainList compiled) : IMendakoList
+        {
+            public Guid Id => compiled.Id;
+
+            public string Name => compiled.Name;
+
+            public int DomainCount => store.ResolveCompiledList(compiled.Id.ToString())?.DomainCount ?? compiled.DomainCount;
+
+            public IReadOnlyList<string> GetEntries()
+            {
+                using var scope = store._serviceProvider.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                var entity = db.DomainLists.AsNoTracking().FirstOrDefault(l => l.Id == compiled.Id);
+                if (entity is null)
+                {
+                    return [];
+                }
+
+                if (!string.IsNullOrWhiteSpace(entity.RawContent))
+                {
+                    return entity.RawContent
+                        .Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Where(l => !l.StartsWith('#') && !l.StartsWith("//", StringComparison.Ordinal))
+                        .ToArray();
+                }
+
+                var entries = new List<string>();
+                entries.AddRange(DeserializeStringList(entity.UrlsJson));
+                entries.AddRange(DeserializeStringList(entity.DomainsJson));
+                entries.AddRange(DeserializeStringList(entity.ExcludeDomainsJson).Select(e => $"!{e}"));
+                return entries;
+            }
+
+            public async ValueTask<bool> AddAsync(string entry, CancellationToken cancellationToken = default)
+            {
+                var line = entry?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(line))
+                {
+                    return false;
+                }
+
+                await store._reloadLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await using var scope = store._serviceProvider.CreateAsyncScope();
+                    var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                    var entity = await db.DomainLists.FirstOrDefaultAsync(l => l.Id == compiled.Id, cancellationToken).ConfigureAwait(false);
+                    if (entity is null)
+                    {
+                        return false;
+                    }
+
+                    var isException = line.StartsWith('!');
+                    var payload = isException ? line[1..].Trim() : line;
+                    if (string.IsNullOrEmpty(payload))
+                    {
+                        return false;
+                    }
+
+                    var targetChanged = false;
+                    if (isException)
+                    {
+                        var excludes = DeserializeStringList(entity.ExcludeDomainsJson).ToList();
+                        if (!excludes.Contains(payload, StringComparer.OrdinalIgnoreCase))
+                        {
+                            excludes.Add(payload);
+                            entity.ExcludeDomainsJson = JsonSerializer.Serialize(excludes, JsonOptions);
+                            targetChanged = true;
+                        }
+                    }
+                    else if (IsListUrl(payload))
+                    {
+                        var urls = DeserializeStringList(entity.UrlsJson).ToList();
+                        if (!urls.Contains(payload, StringComparer.OrdinalIgnoreCase))
+                        {
+                            urls.Add(payload);
+                            entity.UrlsJson = JsonSerializer.Serialize(urls, JsonOptions);
+                            targetChanged = true;
+                        }
+                    }
+                    else if (payload.StartsWith('@'))
+                    {
+                        var refSpec = payload.StartsWith("@list:", StringComparison.OrdinalIgnoreCase)
+                            ? payload[6..].Trim()
+                            : payload[1..].Trim();
+                        var targetList = Guid.TryParse(refSpec, out var parsedId)
+                            ? await db.DomainLists.AsNoTracking().FirstOrDefaultAsync(l => l.Id == parsedId, cancellationToken).ConfigureAwait(false)
+                            : await db.DomainLists.AsNoTracking().FirstOrDefaultAsync(l => l.Name.ToLower() == refSpec.ToLower(), cancellationToken).ConfigureAwait(false);
+                        if (targetList is null || targetList.Id == entity.Id)
+                        {
+                            return false;
+                        }
+
+                        var refs = DeserializeGuidList(entity.ReferencedListIdsJson).ToList();
+                        if (!refs.Contains(targetList.Id))
+                        {
+                            refs.Add(targetList.Id);
+                            entity.ReferencedListIdsJson = JsonSerializer.Serialize(refs, JsonOptions);
+                            targetChanged = true;
+                        }
+                    }
+                    else
+                    {
+                        var domains = DeserializeStringList(entity.DomainsJson).ToList();
+                        if (!domains.Contains(payload, StringComparer.OrdinalIgnoreCase))
+                        {
+                            domains.Add(payload);
+                            entity.DomainsJson = JsonSerializer.Serialize(domains, JsonOptions);
+                            targetChanged = true;
+                        }
+                    }
+
+                    if (!targetChanged)
+                    {
+                        return false;
+                    }
+
+                    entity.RawContent = string.IsNullOrWhiteSpace(entity.RawContent)
+                        ? line
+                        : $"{entity.RawContent.TrimEnd()}\n{line}";
+                    entity.UpdatedAtUtc = DateTime.UtcNow;
+                    await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    store._reloadLock.Release();
+                }
+
+                store.ScheduleDebouncedReload();
+                return true;
+            }
+
+            public async ValueTask<bool> RemoveAsync(string entry, CancellationToken cancellationToken = default)
+            {
+                var line = entry?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(line))
+                {
+                    return false;
+                }
+
+                await store._reloadLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await using var scope = store._serviceProvider.CreateAsyncScope();
+                    var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                    var entity = await db.DomainLists.FirstOrDefaultAsync(l => l.Id == compiled.Id, cancellationToken).ConfigureAwait(false);
+                    if (entity is null)
+                    {
+                        return false;
+                    }
+
+                    var isException = line.StartsWith('!');
+                    var payload = isException ? line[1..].Trim() : line;
+                    var changed = false;
+
+                    if (isException)
+                    {
+                        var excludes = DeserializeStringList(entity.ExcludeDomainsJson).ToList();
+                        if (excludes.RemoveAll(x => string.Equals(x, payload, StringComparison.OrdinalIgnoreCase)) > 0)
+                        {
+                            entity.ExcludeDomainsJson = JsonSerializer.Serialize(excludes, JsonOptions);
+                            changed = true;
+                        }
+                    }
+                    else if (IsListUrl(payload))
+                    {
+                        var urls = DeserializeStringList(entity.UrlsJson).ToList();
+                        if (urls.RemoveAll(x => string.Equals(x, payload, StringComparison.OrdinalIgnoreCase)) > 0)
+                        {
+                            entity.UrlsJson = JsonSerializer.Serialize(urls, JsonOptions);
+                            changed = true;
+                        }
+                    }
+                    else if (payload.StartsWith('@'))
+                    {
+                        var refSpec = payload.StartsWith("@list:", StringComparison.OrdinalIgnoreCase)
+                            ? payload[6..].Trim()
+                            : payload[1..].Trim();
+                        var targetList = Guid.TryParse(refSpec, out var parsedId)
+                            ? await db.DomainLists.AsNoTracking().FirstOrDefaultAsync(l => l.Id == parsedId, cancellationToken).ConfigureAwait(false)
+                            : await db.DomainLists.AsNoTracking().FirstOrDefaultAsync(l => l.Name.ToLower() == refSpec.ToLower(), cancellationToken).ConfigureAwait(false);
+                        if (targetList is not null)
+                        {
+                            var refs = DeserializeGuidList(entity.ReferencedListIdsJson).ToList();
+                            if (refs.Remove(targetList.Id))
+                            {
+                                entity.ReferencedListIdsJson = JsonSerializer.Serialize(refs, JsonOptions);
+                                changed = true;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        var domains = DeserializeStringList(entity.DomainsJson).ToList();
+                        if (domains.RemoveAll(x => string.Equals(x, payload, StringComparison.OrdinalIgnoreCase)) > 0)
+                        {
+                            entity.DomainsJson = JsonSerializer.Serialize(domains, JsonOptions);
+                            changed = true;
+                        }
+                    }
+
+                    if (!changed)
+                    {
+                        return false;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(entity.RawContent))
+                    {
+                        var kept = entity.RawContent
+                            .Split(["\r\n", "\n"], StringSplitOptions.None)
+                            .Where(l => !string.Equals(l.Trim(), line, StringComparison.OrdinalIgnoreCase));
+                        entity.RawContent = string.Join('\n', kept);
+                    }
+
+                    entity.UpdatedAtUtc = DateTime.UtcNow;
+                    await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    store._reloadLock.Release();
+                }
+
+                store.ScheduleDebouncedReload();
+                return true;
+            }
+        }
 
         public sealed record DomainListExportedRules(
             Guid Id,

@@ -135,6 +135,13 @@ export interface NodeLink {
   targetIds?: (string | null)[];
 }
 
+export interface PipelineNodeActionDto {
+  name: string;
+  label: string;
+  description?: string | null;
+  confirm?: boolean;
+}
+
 export interface PipelineNode {
   id: string;
   scriptFullName: string;
@@ -143,6 +150,7 @@ export interface PipelineNode {
   properties: NodeProperty[];
   links: NodeLink[];
   isMissing?: boolean;
+  actions?: PipelineNodeActionDto[] | null;
 }
 
 export interface PipelineGraphDetails {
@@ -723,6 +731,15 @@ export const api = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ nodeId, key, value, graph }),
+      },
+    ),
+  invokeNodeAction: (nodeId: string, action: string, graph = 'dns') =>
+    requestJson<PipelineGraphDetails>(
+      `/api/pipeline/action?graph=${encodeURIComponent(graph)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nodeId, action, graph }),
       },
     ),
   getScripts: () => requestJson<string[]>('/api/scripts'),

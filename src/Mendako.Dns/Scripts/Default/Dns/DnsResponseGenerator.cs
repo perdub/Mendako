@@ -25,7 +25,7 @@ namespace Mendako.Scripts.Default.Dns
     [ScriptNode(Name = "Block / Static Response", Category = "Responses", Description = "Terminates query with NXDOMAIN, REFUSED, 0.0.0.0, or one/multiple records (A, AAAA, TXT, CNAME, MX, INTERFACE_A/AAAA). Stops execution here by default.")]
     public sealed class DnsResponseGenerator(NetworkInterfaceMonitorService? networkMonitor = null) : DnsScript
     {
-        [Property(Name = "Mode", Description = "Response type to synthesize.")]
+        [Property(Name = "Mode", Description = "Response type to synthesize.", ShowOnNode = true, Live = true)]
         public ResponseGenerationMode Mode { get; set; } = ResponseGenerationMode.Records;
 
         [Property(Name = "Records", Description = "Multiple records: 'A 1.2.3.4 60', 'AAAA ::1 60', 'TXT \"hello\" 60', 'CNAME host 300', 'MX 10 mail 300', 'INTERFACE_A 60', 'INTERFACE_AAAA 60'.")]

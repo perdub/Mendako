@@ -297,6 +297,12 @@ export function SettingsPage({
   const [metricsSaving, setMetricsSaving] = useState(false);
   const [metricsStatus, setMetricsStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // GeoIP MMDB URL state
+  const DEFAULT_GEOIP_URL = 'https://github.com/perdub/Merged-IP-Data/releases/latest/download/Merged-IP.mmdb';
+  const [geoIpUrl, setGeoIpUrl] = useState(DEFAULT_GEOIP_URL);
+  const [geoIpSaving, setGeoIpSaving] = useState(false);
+  const [geoIpStatus, setGeoIpStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
   // Admin password change state
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -336,6 +342,7 @@ export function SettingsPage({
     setQueryLogging(readBool(map, 'dns_query_logging', true));
     setConsoleQueryLogging(readBool(map, 'dns_console_query_logging', false));
     setMetricsEnabled(readBool(map, 'metrics_enabled', true));
+    setGeoIpUrl(readStr(map, 'geoip_mmdb_url', DEFAULT_GEOIP_URL));
   }, [serverSettings]);
 
   const matchingSectionIds = useMemo(() => {
@@ -394,15 +401,6 @@ export function SettingsPage({
     onChangeVisual(next);
     const label = themeId === 'custom' ? `Custom (${customColor})` : ACCENT_THEMES[themeId].label;
     setThemeStatus(`Applied '${label}'.`);
-
-    try {
-      await Promise.all([
-        api.setServerSetting('ui_accent_theme', themeId),
-        api.setServerSetting('ui_accent_custom', customColor),
-      ]);
-    } catch {
-      // LocalStorage still persisted even if server save fails
-    }
   };
 
   const handleSaveVisual = () => {
@@ -536,6 +534,28 @@ export function SettingsPage({
       });
     } finally {
       setMetricsSaving(false);
+    }
+  };
+
+  const handleSaveGeoIpUrl = async () => {
+    setGeoIpSaving(true);
+    setGeoIpStatus(null);
+    try {
+      const value = geoIpUrl.trim() || DEFAULT_GEOIP_URL;
+      await api.setServerSetting('geoip_mmdb_url', value);
+      setGeoIpUrl(value);
+      setGeoIpStatus({
+        ok: true,
+        text: 'GeoIP database URL saved. Checked daily via SHA-256 / ETag.',
+      });
+      await onServerSettingsChanged();
+    } catch (err) {
+      setGeoIpStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to save GeoIP URL.',
+      });
+    } finally {
+      setGeoIpSaving(false);
     }
   };
 
@@ -1231,6 +1251,45 @@ export function SettingsPage({
                   {metricsStatus && (
                     <span className={`text-xs ${metricsStatus.ok ? 'text-zinc-300' : 'text-red-400'}`}>
                       {metricsStatus.text}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* GeoIP MMDB Source */}
+          {showSection('metrics') && (
+            <section className="rounded border border-[#2a2a2a] p-6">
+              <h2 className="text-base font-medium text-white">GeoIP database source</h2>
+              <p className="mt-1 text-xs text-zinc-400">
+                MMDB URL checked daily in the background using SHA-256 sidecar and HTTP ETag / Last-Modified headers so unchanged files are not re-downloaded.
+              </p>
+
+              <div className="mt-4 space-y-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-zinc-200">MMDB download URL</span>
+                  <input
+                    type="url"
+                    value={geoIpUrl}
+                    onChange={(e) => setGeoIpUrl(e.target.value)}
+                    placeholder={DEFAULT_GEOIP_URL}
+                    className="w-full rounded border border-[#333] bg-[#141414] px-3 py-1.5 font-mono text-xs text-zinc-100 focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </label>
+
+                <div className="flex items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveGeoIpUrl()}
+                    disabled={geoIpSaving}
+                    className="rounded bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  >
+                    {geoIpSaving ? 'Saving...' : 'Save GeoIP URL'}
+                  </button>
+                  {geoIpStatus && (
+                    <span className={`text-xs ${geoIpStatus.ok ? 'text-zinc-300' : 'text-red-400'}`}>
+                      {geoIpStatus.text}
                     </span>
                   )}
                 </div>

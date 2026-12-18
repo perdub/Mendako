@@ -38,7 +38,7 @@ namespace Mendako.Scripts.Default.Dns
     [ScriptNode(Name = "Interface / Manual IP", Category = "Responses", Description = "Selects host interface IPs (AutoPrimary / ByInterfaceName) or Manual IPs. Can emit A/AAAA directly or supply DnsResponseGenerator.")]
     public sealed class DnsInterfaceIpSelector(NetworkInterfaceMonitorService? networkMonitor = null) : DnsScript
     {
-        [Property(Name = "Selection Mode", Description = "Automatically pick primary interfaces, filter by Interface Name, or use Manual IPs.")]
+        [Property(Name = "Selection Mode", Description = "Automatically pick primary interfaces, filter by Interface Name, or use Manual IPs.", ShowOnNode = true, Live = true)]
         public InterfaceIpSelectionMode SelectionMode { get; set; } = InterfaceIpSelectionMode.AutoPrimary;
 
         [Property(Name = "Interface Name", Description = "Interface name when Selection Mode is ByInterfaceName (e.g. eth0, ens3).")]

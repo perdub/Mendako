@@ -27,7 +27,7 @@ namespace Mendako.Scripts.Default.Dns
         [Property(Name = "Upstreams", Description = "Upstream URIs: udp://1.1.1.1, tcp://8.8.8.8, tls://dns.google, quic://dns.adguard-dns.com, https://cloudflare-dns.com/dns-query")]
         public string[] Upstreams { get; set; } = ["udp://1.1.1.1", "udp://8.8.8.8"];
 
-        [Property(Name = "Strategy", Description = "How upstream servers are queried.")]
+        [Property(Name = "Strategy", Description = "How upstream servers are queried.", ShowOnNode = true, Live = true)]
         public UpstreamSelectionStrategy Strategy { get; set; } = UpstreamSelectionStrategy.Sequential;
 
         [Property(Name = "Max Attempts", Description = "Maximum upstream attempts for Sequential, RoundRobin, and Random strategies.")]

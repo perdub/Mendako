@@ -47,6 +47,7 @@ namespace Mendako.Scripts.Default.Dns
             return ValueTask.CompletedTask;
         }
 
+        [NodeAction(Label = "Clear Cache", Description = "Flush the recursive resolver internal DNS cache.")]
         public void ClearCache()
         {
             _plainResolver?.ClearCache();

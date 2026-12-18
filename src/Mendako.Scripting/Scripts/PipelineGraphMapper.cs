@@ -182,6 +182,7 @@ namespace Mendako.Scripts
             var (properties, links) = node is MissingScriptPlaceholder missing
                 ? ExtractMissingMembers(missing)
                 : ExtractNodeMembers(node, optionResolver);
+            var actions = isMissing ? null : ExtractNodeActions(node);
 
             var graphObjectDto = new GraphObjectDto(
                 VisibleName: instance.graphObject.VisibleName,
@@ -197,7 +198,35 @@ namespace Mendako.Scripts
                 GraphObject: graphObjectDto,
                 Properties: properties,
                 Links: links,
-                IsMissing: isMissing);
+                IsMissing: isMissing,
+                Actions: actions);
+        }
+
+        private static IReadOnlyList<PipelineNodeActionDto>? ExtractNodeActions(object node)
+        {
+            var actions = new List<PipelineNodeActionDto>();
+            foreach (var method in node.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public))
+            {
+                var attr = method.GetCustomAttribute<NodeActionAttribute>();
+                if (attr is null)
+                {
+                    continue;
+                }
+
+                var parameters = method.GetParameters();
+                if (parameters.Length > 1 || (parameters.Length == 1 && parameters[0].ParameterType != typeof(CancellationToken)))
+                {
+                    continue;
+                }
+
+                actions.Add(new PipelineNodeActionDto(
+                    Name: method.Name,
+                    Label: string.IsNullOrWhiteSpace(attr.Label) ? method.Name : attr.Label,
+                    Description: attr.Description,
+                    Confirm: attr.Confirm));
+            }
+
+            return actions.Count == 0 ? null : actions;
         }
 
         private static (IReadOnlyList<PipelineNodePropertyDto> Properties, IReadOnlyList<PipelineNodeLinkDto> Links)

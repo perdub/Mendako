@@ -26,7 +26,7 @@ namespace Mendako.Scripts.Default.Dns
         [Property(Name = "Use Ingress Proxy Targets", Description = "Fetch IPv4 subnet, masked IPv6 HMAC, and alt-port from mendako_ingress and whitelist client.")]
         public bool UseIngressProxyTargets { get; set; } = true;
 
-        [Property(Name = "Authorize Encrypted DNS Clients", Description = "Automatically add DoH / DoT / DoQ client IP into Tier 2 SNI proxy whitelist.")]
+        [Property(Name = "Authorize Encrypted DNS Clients", Description = "Automatically add DoH / DoT / DoQ client IP into Tier 2 SNI proxy whitelist.", ShowOnNode = true, Live = true)]
         public bool AuthorizeEncryptedClient { get; set; } = true;
 
         [Property(Name = "Allow Plain UDP/TCP Whitelist", Description = "Also allow non-encrypted DNS clients into Tier 2 whitelist (enable only on trusted LAN).")]

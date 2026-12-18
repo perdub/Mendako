@@ -127,7 +127,7 @@ export function Sidebar({
                 onClick={() => setDnsGroupOpen((v) => !v)}
                 className="flex w-full items-center justify-between px-2.5 py-1.5 text-xs font-medium text-zinc-500 hover:text-zinc-300"
               >
-                <span>DNS Engine</span>
+                <span>Dns</span>
                 {dnsGroupOpen ? (
                   <ChevronDown className="h-3.5 w-3.5" />
                 ) : (

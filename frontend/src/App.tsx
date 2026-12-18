@@ -32,7 +32,10 @@ import { SettingsPage } from './pages/SettingsPage';
 import { WikiPage } from './pages/WikiPage';
 import {
   ACCENT_THEMES,
+  FRONT_SETTINGS_SERVER_KEY,
   applyAccentTheme,
+  applyServerFrontSettings,
+  configureFrontSettingsSync,
   loadSettings,
   saveSettings,
   type AccentThemeId,
@@ -85,6 +88,16 @@ export default function App() {
     applyAccentTheme(settings.accentTheme, settings.customAccentColor);
   }, [settings.accentTheme, settings.customAccentColor]);
 
+  useEffect(() => {
+    configureFrontSettingsSync((bundle) => {
+      if (!authStatus.authenticated) return;
+      void api.setServerSetting(FRONT_SETTINGS_SERVER_KEY, JSON.stringify(bundle)).catch(() => {
+        // LocalStorage cache remains intact when offline
+      });
+    });
+    return () => configureFrontSettingsSync(null);
+  }, [authStatus.authenticated]);
+
   const handleSettingsChange = (next: FrontendSettings) => {
     setSettings(next);
     saveSettings(next);
@@ -127,26 +140,35 @@ export default function App() {
       setServerSettings(serverSettingsData);
       setIsDebug(debugInfo.isDebug);
 
-      const serverThemeRaw = serverSettingsData.find((s) => s.key === 'ui_accent_theme')?.value;
-      const serverCustomRaw = serverSettingsData.find((s) => s.key === 'ui_accent_custom')?.value;
-      if (
-        serverThemeRaw &&
-        (serverThemeRaw === 'custom' || serverThemeRaw in ACCENT_THEMES)
-      ) {
-        setSettings((prev) => {
-          const nextCustom =
-            serverCustomRaw && /^#[0-9a-fA-F]{6}$/.test(serverCustomRaw)
-              ? serverCustomRaw
-              : prev.customAccentColor;
-          const next: FrontendSettings = {
-            ...prev,
-            accentTheme: serverThemeRaw as AccentThemeId,
-            customAccentColor: nextCustom,
-          };
-          saveSettings(next);
-          applyAccentTheme(next.accentTheme, next.customAccentColor);
-          return next;
-        });
+      const frontSettingsRaw = serverSettingsData.find((s) => s.key === FRONT_SETTINGS_SERVER_KEY)?.value;
+      if (frontSettingsRaw) {
+        const hydrated = applyServerFrontSettings(frontSettingsRaw);
+        if (hydrated) {
+          setSettings(hydrated);
+          applyAccentTheme(hydrated.accentTheme, hydrated.customAccentColor);
+        }
+      } else {
+        const serverThemeRaw = serverSettingsData.find((s) => s.key === 'ui_accent_theme')?.value;
+        const serverCustomRaw = serverSettingsData.find((s) => s.key === 'ui_accent_custom')?.value;
+        if (
+          serverThemeRaw &&
+          (serverThemeRaw === 'custom' || serverThemeRaw in ACCENT_THEMES)
+        ) {
+          setSettings((prev) => {
+            const nextCustom =
+              serverCustomRaw && /^#[0-9a-fA-F]{6}$/.test(serverCustomRaw)
+                ? serverCustomRaw
+                : prev.customAccentColor;
+            const next: FrontendSettings = {
+              ...prev,
+              accentTheme: serverThemeRaw as AccentThemeId,
+              customAccentColor: nextCustom,
+            };
+            saveSettings(next, { sync: false });
+            applyAccentTheme(next.accentTheme, next.customAccentColor);
+            return next;
+          });
+        }
       }
 
       if (debugInfo.isDebug) {

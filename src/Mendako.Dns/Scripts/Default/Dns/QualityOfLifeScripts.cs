@@ -11,7 +11,7 @@ namespace Mendako.Scripts.Default.Dns
         [Property(Name = "Max UDP Response Bytes", Description = "Maximum outgoing UDP DNS response size in bytes before forcing TCP fallback (TC=1).")]
         public int MaxUdpResponseBytes { get; set; } = 100;
 
-        [Property(Name = "Force TCP On ANY / DNSKEY (DO=1)", Description = "Immediately upgrade UDP ANY or DNSSEC DNSKEY queries to TCP before calling Next.")]
+        [Property(Name = "Force TCP On ANY / DNSKEY (DO=1)", Description = "Immediately upgrade UDP ANY or DNSSEC DNSKEY queries to TCP before calling Next.", ShowOnNode = true, Live = true)]
         public bool ForceTcpOnAnyOrDnsKey { get; set; } = true;
 
         public override ValueTask Init()

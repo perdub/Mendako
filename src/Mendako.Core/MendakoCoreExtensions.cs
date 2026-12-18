@@ -43,6 +43,9 @@ namespace Mendako
             services.AddSingleton<AuthoritativeDnsStore>();
             services.AddScoped<DnsZoneRepository>();
             services.AddHostedServiceAsSingletone<DomainListStore>();
+            services.AddSingleton<IListManager>(sp => sp.GetRequiredService<DomainListStore>());
+            services.AddHostedServiceAsSingletone<GeoIpDatabaseStore>();
+            services.AddHostedServiceAsSingletone<SpamhausDropStore>();
             services.AddScoped<DomainListRepository>();
             services.AddHostedServiceAsSingletone<DnsClientStore>();
             services.AddScoped<DnsClientRepository>();

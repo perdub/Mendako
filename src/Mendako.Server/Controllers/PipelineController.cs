@@ -173,6 +173,41 @@ namespace Mendako.Controllers
             }
         }
 
+        [HttpPost("action")]
+        public async Task<ActionResult<PipelineGraphDetailsDto>> InvokeNodeAction(
+            [FromBody] NodeActionRequest request,
+            [FromQuery] string graph = "dns",
+            CancellationToken cancellationToken = default)
+        {
+            if (request is null
+                || !request.NodeId.HasValue
+                || request.NodeId.Value == Guid.Empty
+                || string.IsNullOrWhiteSpace(request.Action))
+            {
+                return BadRequest(new ApiErrorDto("NodeId and Action are required."));
+            }
+
+            try
+            {
+                var targetGraphName = string.IsNullOrWhiteSpace(request.Graph) ? graph : request.Graph;
+                var updated = await graphManager.InvokeNodeActionAsync(
+                    targetGraphName,
+                    request.NodeId.Value,
+                    request.Action,
+                    cancellationToken).ConfigureAwait(false);
+
+                return Ok(PipelineGraphMapper.ToGraphDto(updated, ResolvePropertyOptions));
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new ApiErrorDto(ex.Message));
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
         [HttpPost("live-property")]
         public async Task<ActionResult<PipelineGraphDetailsDto>> SetLiveProperty(
             [FromBody] LivePropertyRequest request,

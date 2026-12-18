@@ -228,6 +228,67 @@ namespace Mendako.Scripts
             return restored;
         }
 
+        public async Task<ScriptGraph<T>> InvokeNodeActionAsync(
+            string graphName,
+            Guid nodeId,
+            string actionName,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(graphName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(actionName);
+
+            var graph = GetGraph(graphName);
+            if (graph is null && string.Equals(graphName, DefaultGraphName, StringComparison.Ordinal))
+            {
+                graph = CurrentGraph;
+            }
+
+            if (graph is null)
+            {
+                throw new KeyNotFoundException($"Pipeline graph '{graphName}' is not loaded.");
+            }
+
+            var instance = graph.Instances.FirstOrDefault(i => i.Script?.Id == nodeId)
+                ?? throw new KeyNotFoundException($"Node '{nodeId}' was not found in live graph '{graphName}'.");
+
+            var script = instance.Script!;
+            var method = script.GetType().GetMethods(BindingFlags.Instance | BindingFlags.Public)
+                .FirstOrDefault(m =>
+                    string.Equals(m.Name, actionName, StringComparison.OrdinalIgnoreCase)
+                    && m.GetCustomAttribute<Mendako.Scripts.Attributes.NodeActionAttribute>() is not null);
+
+            if (method is null)
+            {
+                throw new ArgumentException($"Action '{actionName}' was not found on '{script.GetType().Name}'.", nameof(actionName));
+            }
+
+            var parameters = method.GetParameters();
+            object? result;
+            if (parameters.Length == 0)
+            {
+                result = method.Invoke(script, null);
+            }
+            else if (parameters.Length == 1 && parameters[0].ParameterType == typeof(CancellationToken))
+            {
+                result = method.Invoke(script, [cancellationToken]);
+            }
+            else
+            {
+                throw new ArgumentException($"Action '{actionName}' has unsupported parameters.", nameof(actionName));
+            }
+
+            if (result is Task task)
+            {
+                await task.ConfigureAwait(false);
+            }
+            else if (result is ValueTask valueTask)
+            {
+                await valueTask.ConfigureAwait(false);
+            }
+
+            return graph;
+        }
+
         public async Task<ScriptGraph<T>> SetLivePropertyAsync(
             string graphName,
             Guid nodeId,

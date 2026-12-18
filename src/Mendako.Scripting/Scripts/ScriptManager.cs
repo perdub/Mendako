@@ -94,6 +94,7 @@ namespace Mendako.Scripts
             {
                 var instance = ((T)ActivatorUtilities.CreateInstance(provider, type))!;
                 instance.AttachHttpClientFactory(provider.GetService<IHttpClientFactory>());
+                instance.AttachListManager(provider.GetService<IListManager>());
                 return instance;
             }
 

@@ -106,11 +106,50 @@ export function loadSettings(): FrontendSettings {
   }
 }
 
-export function saveSettings(settings: FrontendSettings): void {
+export interface FrontSettingsBundle {
+  visual: FrontendSettings;
+  viewport: PipelineViewport | null;
+  nodeOrientations: Record<string, NodeOrientation>;
+  logsPrefs: LogsPreferences;
+}
+
+export const FRONT_SETTINGS_SERVER_KEY = 'front_settings';
+
+let syncCallback: ((bundle: FrontSettingsBundle) => void) | null = null;
+let syncTimer: number | null = null;
+
+export function configureFrontSettingsSync(cb: ((bundle: FrontSettingsBundle) => void) | null): void {
+  syncCallback = cb;
+}
+
+export function buildFrontSettingsBundle(): FrontSettingsBundle {
+  return {
+    visual: loadSettings(),
+    viewport: loadPipelineViewport(),
+    nodeOrientations: loadNodeOrientations(),
+    logsPrefs: loadLogsPreferences(),
+  };
+}
+
+function scheduleFrontSettingsSync(): void {
+  if (!syncCallback) return;
+  if (syncTimer !== null) {
+    window.clearTimeout(syncTimer);
+  }
+  syncTimer = window.setTimeout(() => {
+    syncTimer = null;
+    syncCallback?.(buildFrontSettingsBundle());
+  }, 450);
+}
+
+export function saveSettings(settings: FrontendSettings, options?: { sync?: boolean }): void {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   } catch {
     // Ignore storage quota errors
+  }
+  if (options?.sync !== false) {
+    scheduleFrontSettingsSync();
   }
 }
 
@@ -146,11 +185,14 @@ export function loadPipelineViewport(): PipelineViewport | null {
   }
 }
 
-export function savePipelineViewport(viewport: PipelineViewport): void {
+export function savePipelineViewport(viewport: PipelineViewport, options?: { sync?: boolean }): void {
   try {
     localStorage.setItem(VIEWPORT_KEY, JSON.stringify(viewport));
   } catch {
     // Ignore storage quota errors
+  }
+  if (options?.sync !== false) {
+    scheduleFrontSettingsSync();
   }
 }
 
@@ -164,13 +206,20 @@ export function loadNodeOrientations(): Record<string, NodeOrientation> {
   }
 }
 
-export function saveNodeOrientation(nodeId: string, orientation: NodeOrientation): void {
+export function saveNodeOrientation(
+  nodeId: string,
+  orientation: NodeOrientation,
+  options?: { sync?: boolean },
+): void {
   try {
     const current = loadNodeOrientations();
     current[nodeId] = orientation;
     localStorage.setItem(NODE_ORIENTATIONS_KEY, JSON.stringify(current));
   } catch {
     // Ignore storage quota errors
+  }
+  if (options?.sync !== false) {
+    scheduleFrontSettingsSync();
   }
 }
 
@@ -253,10 +302,82 @@ export function loadLogsPreferences(): LogsPreferences {
   }
 }
 
-export function saveLogsPreferences(prefs: LogsPreferences): void {
+export function saveLogsPreferences(prefs: LogsPreferences, options?: { sync?: boolean }): void {
   try {
     localStorage.setItem(LOGS_PREFS_KEY, JSON.stringify(prefs));
   } catch {
     // Ignore storage quota errors
+  }
+  if (options?.sync !== false) {
+    scheduleFrontSettingsSync();
+  }
+}
+
+export function applyServerFrontSettings(rawJson: string): FrontendSettings | null {
+  try {
+    const parsed = JSON.parse(rawJson) as Partial<FrontSettingsBundle>;
+    if (!parsed || typeof parsed !== 'object') return null;
+
+    if (parsed.visual && typeof parsed.visual === 'object') {
+      const v = parsed.visual as Partial<FrontendSettings>;
+      const current = loadSettings();
+      const accentTheme =
+        v.accentTheme && (v.accentTheme === 'custom' || v.accentTheme in ACCENT_THEMES)
+          ? v.accentTheme
+          : current.accentTheme;
+      const customAccentColor =
+        typeof v.customAccentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(v.customAccentColor)
+          ? v.customAccentColor
+          : current.customAccentColor;
+      const edgeColor =
+        typeof v.edgeColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(v.edgeColor)
+          ? v.edgeColor
+          : current.edgeColor;
+      const merged: FrontendSettings = {
+        ...current,
+        ...v,
+        accentTheme,
+        customAccentColor,
+        edgeColor,
+      };
+      saveSettings(merged, { sync: false });
+    }
+
+    if (
+      parsed.viewport &&
+      typeof parsed.viewport.x === 'number' &&
+      Number.isFinite(parsed.viewport.x) &&
+      typeof parsed.viewport.y === 'number' &&
+      Number.isFinite(parsed.viewport.y) &&
+      typeof parsed.viewport.zoom === 'number' &&
+      Number.isFinite(parsed.viewport.zoom)
+    ) {
+      savePipelineViewport(parsed.viewport, { sync: false });
+    }
+
+    if (parsed.nodeOrientations && typeof parsed.nodeOrientations === 'object') {
+      try {
+        localStorage.setItem(NODE_ORIENTATIONS_KEY, JSON.stringify(parsed.nodeOrientations));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+
+    if (parsed.logsPrefs && typeof parsed.logsPrefs === 'object') {
+      const lp = parsed.logsPrefs as Partial<LogsPreferences>;
+      saveLogsPreferences(
+        {
+          minLevel: typeof lp.minLevel === 'string' && lp.minLevel ? lp.minLevel : DEFAULT_LOGS_PREFS.minLevel,
+          search: typeof lp.search === 'string' ? lp.search : DEFAULT_LOGS_PREFS.search,
+          live: typeof lp.live === 'boolean' ? lp.live : DEFAULT_LOGS_PREFS.live,
+          autoScroll: typeof lp.autoScroll === 'boolean' ? lp.autoScroll : DEFAULT_LOGS_PREFS.autoScroll,
+        },
+        { sync: false },
+      );
+    }
+
+    return loadSettings();
+  } catch {
+    return null;
   }
 }

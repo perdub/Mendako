@@ -30,7 +30,7 @@ namespace Mendako.Scripts.Default.Dns
         [Property(Name = "Execution Mode", Description = "Evaluate branches sequentially or in parallel.")]
         public SplitExecutionMode ExecutionMode { get; set; } = SplitExecutionMode.Sequential;
 
-        [Property(Name = "Merge Mode", Description = "How branch FilterVerdict flags are combined.")]
+        [Property(Name = "Merge Mode", Description = "How branch FilterVerdict flags are combined.", ShowOnNode = true, Live = true)]
         public MergeVerdictMode MergeMode { get; set; } = MergeVerdictMode.BlockUnlessAllowed;
 
         [Property(Name = "On Blocked", Description = "Optional branch invoked when merged verdict is blocked.")]
