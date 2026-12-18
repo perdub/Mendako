@@ -16,7 +16,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\src\Mendako.csproj" />
+    <ProjectReference Include="..\src\Mendako.Core\Mendako.Core.csproj" />
+    <ProjectReference Include="..\src\Mendako.Server\Mendako.Server.csproj" />
   </ItemGroup>
 
   <ItemGroup>

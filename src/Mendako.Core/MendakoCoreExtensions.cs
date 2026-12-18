@@ -1,0 +1,92 @@
+using Mendako.Repositories;
+using Mendako.Scripts;
+using Mendako.Scripts.Interfaces;
+using Mendako.Services;
+using Mendako.Services.Ingress;
+using Mendako.Utils;
+using Microsoft.EntityFrameworkCore;
+
+namespace Mendako
+{
+    public static class MendakoCoreExtensions
+    {
+        public static IServiceCollection AddMendakoCore(
+            this IServiceCollection services,
+            ILoggingBuilder? loggingBuilder = null)
+        {
+            ArgumentNullException.ThrowIfNull(services);
+
+            var inMemoryLogStore = new InMemoryLogStore();
+            services.AddSingleton(inMemoryLogStore);
+            services.AddSingleton<DnsQueryLogStore>();
+            loggingBuilder?.AddProvider(new InMemoryLoggerProvider(inMemoryLogStore));
+
+            services.AddSingleton<AppRuntimeInfo>();
+            services.AddMemoryCache();
+            services.AddHttpClient();
+            services.ConfigureHttpClientDefaults(http =>
+            {
+                http.ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+                {
+                    PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+                });
+            });
+
+            services.AddSingleton<IpLookupService>();
+            services.AddSingleton<ScriptCompiler>();
+            services.AddSingleton<ScriptLanguageService>();
+            services.AddSingleton<ScriptManager<DnsScript>>();
+            services.AddSingleton<GraphManager<DnsScript>>();
+
+            services.AddScoped<SettingsRepository>();
+            services.AddScoped<CertificateRepository>();
+            services.AddSingleton<AuthoritativeDnsStore>();
+            services.AddScoped<DnsZoneRepository>();
+            services.AddHostedServiceAsSingletone<DomainListStore>();
+            services.AddScoped<DomainListRepository>();
+            services.AddHostedServiceAsSingletone<DnsClientStore>();
+            services.AddScoped<DnsClientRepository>();
+            services.AddScoped<IngressRepository>();
+            services.AddHostedServiceAsSingletone<ProxyEdgeHostedService>();
+
+            services.AddDbContext<AppContext>();
+
+            services.AddSingleton<AuthService>();
+            services.AddSingleton<CertificateSecretProvider>();
+            services.AddHostedServiceAsSingletone<CertificateService>();
+            services.AddHostedServiceAsSingletone<NetworkInterfaceMonitorService>();
+            services.AddSingleton<AcmeService>();
+            services.AddSingleton<RuntimeMetricsState>();
+            services.AddHostedServiceAsSingletone<DnsListenService>();
+            services.AddHostedServiceAsSingletone<SystemMetricsService>();
+
+            return services;
+        }
+
+        public static async Task InitializeMendakoCoreAsync(
+            this IServiceProvider services,
+            bool fetchExternalDomainLists = false,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(services);
+
+            services.GetRequiredService<AppRuntimeInfo>();
+
+            await using (var scope = services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                await db.Database.MigrateAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await services.GetRequiredService<AuthoritativeDnsStore>().ReloadAsync(cancellationToken).ConfigureAwait(false);
+            await services.GetRequiredService<RuntimeMetricsState>().InitializeAsync(services, cancellationToken).ConfigureAwait(false);
+            await services.GetRequiredService<DomainListStore>().ReloadFromDbAsync(fetchExternalUrls: fetchExternalDomainLists, cancellationToken: cancellationToken).ConfigureAwait(false);
+            await services.GetRequiredService<DnsClientStore>().ReloadFromDbAsync(cancellationToken).ConfigureAwait(false);
+            await services.GetRequiredService<ScriptCompiler>().LoadAllFromDbAsync(services, cancellationToken).ConfigureAwait(false);
+            services.GetRequiredService<ScriptManager<DnsScript>>().FindAllPlugins();
+            await services.GetRequiredService<AuthService>().InitializeAsync(cancellationToken).ConfigureAwait(false);
+            await services.GetRequiredService<CertificateService>().LoadOrCreateCertificateAsync(cancellationToken).ConfigureAwait(false);
+            await services.GetRequiredService<GraphManager<DnsScript>>().LoadFromDb(cancellationToken).ConfigureAwait(false);
+        }
+    }
+}

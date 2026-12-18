@@ -1,4 +1,11 @@
 <Solution>
-    <Project Path="src/Mendako.csproj" />
+  <Project Path="src/Mendako.csproj" />
+  <Project Path="src/Mendako.Abstractions/Mendako.Abstractions.csproj" />
+  <Project Path="src/Mendako.Data/Mendako.Data.csproj" />
+  <Project Path="src/Mendako.Runtime/Mendako.Runtime.csproj" />
+  <Project Path="src/Mendako.Scripting/Mendako.Scripting.csproj" />
+  <Project Path="src/Mendako.Dns/Mendako.Dns.csproj" />
+  <Project Path="src/Mendako.Core/Mendako.Core.csproj" />
+  <Project Path="src/Mendako.Server/Mendako.Server.csproj" />
   <Project Path="tests/tests.csproj" />
 </Solution>

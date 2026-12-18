@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
   Activity,
@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Code2,
   Database,
+  Download,
   Globe,
   Home,
   ListFilter,
@@ -22,6 +23,11 @@ import {
   Users,
   Workflow,
 } from 'lucide-react';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+}
 
 interface SidebarProps {
   sidebarOpen: boolean;
@@ -42,6 +48,30 @@ export function Sidebar({
 }: SidebarProps) {
   const [dnsGroupOpen, setDnsGroupOpen] = useState(true);
   const [ingressGroupOpen, setIngressGroupOpen] = useState(true);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+
+  useEffect(() => {
+    const onBeforeInstall = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setInstallPrompt(null);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
+  }, []);
+
+  const handleInstallPwa = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    await installPrompt.userChoice;
+    setInstallPrompt(null);
+  };
 
   const linkClass = ({ isActive }: { isActive: boolean }) =>
     `flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition ${
@@ -258,7 +288,18 @@ export function Sidebar({
           </div>
         </nav>
 
-        <div className="border-t border-[#2b2b2b] p-2">
+        <div className="space-y-1 border-t border-[#2b2b2b] p-2">
+          {installPrompt && (
+            <button
+              type="button"
+              onClick={() => void handleInstallPwa()}
+              className="flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium text-sky-400 transition hover:bg-[#2a2d2e] hover:text-sky-300"
+              title="Install Mendako App"
+            >
+              <Download className="h-4 w-4 shrink-0" />
+              {sidebarOpen && <span>Install app</span>}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void onLogout()}

@@ -1,37 +1,27 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <UserSecretsId>f424afae-5c24-4a5d-ba1f-cb336f4b222e</UserSecretsId>
     <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
     <DockerfileContext>..</DockerfileContext>
     <DockerfileFile>..\Dockerfile</DockerfileFile>
     <DockerfileFastModeStage>base</DockerfileFastModeStage>
     <DockerfileTag>ghcr.io/perdub/mendako:latest-dev-debug</DockerfileTag>
-	  <PreserveCompilationContext>true</PreserveCompilationContext>
-	  <SatelliteResourceLanguages>none</SatelliteResourceLanguages>
+    <PreserveCompilationContext>true</PreserveCompilationContext>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Mendako.*/**</DefaultItemExcludes>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="Mendako.Core\Mendako.Core.csproj" />
+    <ProjectReference Include="Mendako.Server\Mendako.Server.csproj" />
+  </ItemGroup>
 
-	<ItemGroup>
-		<PackageReference Include="Basic.Reference.Assemblies.Net110" Version="*" />
-		<PackageReference Include="Certes" Version="4.1.0" />
-		<PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.9.0" />
-		<PackageReference Include="Microsoft.CodeAnalysis.CSharp.Features" Version="5.9.0" />
-		<PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.9.0" />
-		<PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.*">
-			<PrivateAssets>all</PrivateAssets>
-			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-		</PackageReference>
-		<PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.*" />
-		<PackageReference Include="Microsoft.VisualStudio.Azure.Containers.Tools.Targets" Version="1.24.2-preview.1" />
-		<PackageReference Include="perdub.ARSoft.Tools.Net.DoQ" Version="3.6.1-doq-17" />
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.*">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.VisualStudio.Azure.Containers.Tools.Targets" Version="1.24.2-preview.1" />
+  </ItemGroup>
 
-		<PackageReference Include="SonarAnalyzer.CSharp" Version="*" PrivateAssets="all" Condition="$(MSBuildProjectExtension) == '.csproj'" />
-		<PackageReference Include="Meziantou.Analyzer" Version="*" PrivateAssets="all" Condition="$(MSBuildProjectExtension) == '.csproj'" />
-		<PackageReference Include="ZiggyCreatures.FusionCache" Version="2.10.0" />
-	</ItemGroup>
 </Project>

@@ -72,8 +72,15 @@ FROM mcr.microsoft.com/dotnet/sdk:11.0 AS backend-build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /build
 
-COPY Mendako.slnx ./
+COPY Mendako.slnx Directory.Build.props ./
 COPY src/Mendako.csproj ./src/
+COPY src/Mendako.Abstractions/Mendako.Abstractions.csproj ./src/Mendako.Abstractions/
+COPY src/Mendako.Data/Mendako.Data.csproj ./src/Mendako.Data/
+COPY src/Mendako.Runtime/Mendako.Runtime.csproj ./src/Mendako.Runtime/
+COPY src/Mendako.Scripting/Mendako.Scripting.csproj ./src/Mendako.Scripting/
+COPY src/Mendako.Dns/Mendako.Dns.csproj ./src/Mendako.Dns/
+COPY src/Mendako.Core/Mendako.Core.csproj ./src/Mendako.Core/
+COPY src/Mendako.Server/Mendako.Server.csproj ./src/Mendako.Server/
 RUN --mount=type=cache,target=/root/.nuget/packages \
     dotnet restore ./src/Mendako.csproj
 

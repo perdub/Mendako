@@ -1,0 +1,32 @@
+name: Unit Tests
+
+on:
+  push:
+    branches:
+      - master
+      - main
+      - dev
+  pull_request:
+    branches:
+      - main
+      - master
+      - dev
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/dotnet/sdk:11.0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore dependencies
+        run: dotnet restore Mendako.slnx
+
+      - name: Build solution
+        run: dotnet build Mendako.slnx -c Release --no-restore
+
+      - name: Run unit tests
+        run: dotnet test tests/tests.csproj -c Release --no-build --verbosity normal
