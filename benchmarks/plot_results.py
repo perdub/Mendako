@@ -1667,7 +1667,7 @@ def _host_spec_rows(
                         ph.get("server_cpus") or prof_meta.get("server_cpus") or "?",
                     )
                 )
-    elif not pass_hosts:
+    else:
         prof_meta_host = prof_meta.get("host") or default_host
         for key, srv in _ordered_profile_items((profiles_summary or {}).get("servers") or {}):
             h = srv.get("host") or prof_meta_host
