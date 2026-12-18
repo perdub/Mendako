@@ -17,7 +17,19 @@ export interface PipelineNodeCardData {
   displayName?: string;
   scriptFullName?: string;
   missingScriptFullName?: string;
+  onSwitchPosition?: (nodeId: string, branch: string) => void;
   [key: string]: unknown;
+}
+
+const DNS_SWITCH_SCRIPT = 'Mendako.Scripts.Default.Dns.DnsSwitch';
+
+function getPropertyStr(node: PipelineNode, key: string, fallback: string): string {
+  const prop = node.properties.find(
+    (p) => p.key.toLowerCase() === key.toLowerCase(),
+  );
+  if (prop?.value === null || prop?.value === undefined) return fallback;
+  const text = String(prop.value).trim();
+  return text || fallback;
 }
 
 interface ExpandedHandlePort {
@@ -52,7 +64,12 @@ function expandLinkPorts(links: PipelineNode['links']): ExpandedHandlePort[] {
 }
 
 export function PipelineNodeCard({ id, data, selected }: NodeProps) {
-  const { node, orientation = 'horizontal', displayName } = data as PipelineNodeCardData;
+  const {
+    node,
+    orientation = 'horizontal',
+    displayName,
+    onSwitchPosition,
+  } = data as PipelineNodeCardData;
   const updateNodeInternals = useUpdateNodeInternals();
 
   const { isMissing, missingScriptFullName } = getMissingScriptInfo(
@@ -70,6 +87,20 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
   const ports = expandLinkPorts(node.links);
   const hasMultiLinks = ports.length > 1 || node.links.some((l) => Boolean(l.isCollection));
   const visibleDescription = node.graphObject.description?.trim();
+
+  const isSwitchNode = node.scriptFullName === DNS_SWITCH_SCRIPT;
+  const activeBranch = isSwitchNode
+    ? getPropertyStr(node, 'ActiveBranch', 'BranchA')
+    : null;
+  const activeSwitchHandleId = activeBranch === 'Bypass' ? 'Next' : activeBranch;
+  const switchChoices = isSwitchNode
+    ? [
+        { id: 'BranchA', label: getPropertyStr(node, 'BranchALabel', 'A') },
+        { id: 'BranchB', label: getPropertyStr(node, 'BranchBLabel', 'B') },
+        { id: 'BranchC', label: getPropertyStr(node, 'BranchCLabel', 'C') },
+        { id: 'Bypass', label: 'Bypass' },
+      ]
+    : [];
   const isConnectionCandidate = useConnection(
     (connection) =>
       connection.inProgress &&
@@ -152,59 +183,139 @@ export function PipelineNodeCard({ id, data, selected }: NodeProps) {
             {missingScriptFullName}
           </div>
         )}
+        {isSwitchNode && (
+          <div
+            className="nodrag nopan mt-2 grid grid-cols-4 gap-1 rounded border border-[#2d2d2d] bg-[#121212] p-1"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {switchChoices.map((choice) => {
+              const isCurrent = activeBranch === choice.id;
+              return (
+                <button
+                  key={choice.id}
+                  type="button"
+                  title={`Switch to ${choice.label} (${choice.id})`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSwitchPosition?.(id, choice.id);
+                  }}
+                  className={`truncate rounded px-1.5 py-1 font-mono text-[10px] font-semibold transition ${
+                    isCurrent
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm'
+                      : 'bg-[#1e1e1e] text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
+                  }`}
+                >
+                  {choice.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {isVertical ? (
         ports.length > 0 && (
           <div className="flex flex-wrap items-center justify-around gap-y-1 border-t border-[#2b2b2b] px-2 py-1.5">
-            {ports.map((port) => (
-              <div
-                key={port.id}
-                className="relative flex flex-col items-center px-2"
-              >
-                {hasMultiLinks && (
-                  <span className={`mb-1 text-[10px] ${port.isAddPort ? 'text-zinc-500' : 'text-zinc-400'}`}>
-                    {port.label}
-                  </span>
-                )}
-                <Handle
-                  key={`${orientation}-${port.id}`}
-                  type="source"
-                  id={port.id}
-                  position={Position.Bottom}
-                  isConnectableEnd={false}
-                  style={{ position: 'relative', left: 'auto', bottom: 'auto', transform: 'none' }}
-                  className={`!h-3.5 !w-3.5 !border-2 !border-[#181818] transition-transform hover:!scale-125 hover:!border-[var(--accent)] ${port.isAddPort ? '!bg-zinc-400' : '!bg-white'}`}
-                />
-              </div>
-            ))}
+            {ports.map((port) => {
+              const isActiveSwitchPort = isSwitchNode && port.id === activeSwitchHandleId;
+              const isInactiveSwitchPort = isSwitchNode && !isActiveSwitchPort;
+              const portDisplayLabel = isSwitchNode
+                ? (switchChoices.find((c) => (c.id === 'Bypass' ? 'Next' : c.id) === port.id)?.label ?? port.label)
+                : port.label;
+              return (
+                <div
+                  key={port.id}
+                  className="relative flex flex-col items-center px-2"
+                >
+                  {hasMultiLinks && (
+                    <span
+                      className={`mb-1 flex items-center gap-1 text-[10px] ${
+                        port.isAddPort
+                          ? 'text-zinc-500'
+                          : isActiveSwitchPort
+                            ? 'font-semibold text-emerald-300'
+                            : isInactiveSwitchPort
+                              ? 'text-zinc-500'
+                              : 'text-zinc-400'
+                      }`}
+                    >
+                      {isActiveSwitchPort && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
+                      {portDisplayLabel}
+                    </span>
+                  )}
+                  <Handle
+                    key={`${orientation}-${port.id}`}
+                    type="source"
+                    id={port.id}
+                    position={Position.Bottom}
+                    isConnectableEnd={false}
+                    style={{ position: 'relative', left: 'auto', bottom: 'auto', transform: 'none' }}
+                    className={`!h-3.5 !w-3.5 !border-2 !border-[#181818] transition-transform hover:!scale-125 hover:!border-[var(--accent)] ${
+                      port.isAddPort
+                        ? '!bg-zinc-400'
+                        : isActiveSwitchPort
+                          ? '!bg-emerald-400'
+                          : isInactiveSwitchPort
+                            ? '!bg-zinc-600'
+                            : '!bg-white'
+                    }`}
+                  />
+                </div>
+              );
+            })}
           </div>
         )
       ) : (
         ports.length > 0 && (
           <div className={hasMultiLinks ? 'divide-y divide-[#252526] border-t border-[#2b2b2b]' : ''}>
-            {ports.map((port) => (
-              <div
-                key={port.id}
-                className={
-                  hasMultiLinks
-                    ? `relative flex items-center justify-end px-3 py-1.5 text-[11px] ${port.isAddPort ? 'text-zinc-500' : 'text-zinc-300'}`
-                    : 'static'
-                }
-              >
-                {hasMultiLinks && (
-                  <span className="mr-1.5 truncate">{port.label}</span>
-                )}
-                <Handle
-                  key={`${orientation}-${port.id}`}
-                  type="source"
-                  id={port.id}
-                  position={Position.Right}
-                  isConnectableEnd={false}
-                  className={`!h-3.5 !w-3.5 !border-2 !border-[#181818] transition-transform hover:!scale-125 hover:!border-[var(--accent)] ${port.isAddPort ? '!bg-zinc-400' : '!bg-white'}`}
-                />
-              </div>
-            ))}
+            {ports.map((port) => {
+              const isActiveSwitchPort = isSwitchNode && port.id === activeSwitchHandleId;
+              const isInactiveSwitchPort = isSwitchNode && !isActiveSwitchPort;
+              const portDisplayLabel = isSwitchNode
+                ? (switchChoices.find((c) => (c.id === 'Bypass' ? 'Next' : c.id) === port.id)?.label ?? port.label)
+                : port.label;
+              return (
+                <div
+                  key={port.id}
+                  className={
+                    hasMultiLinks
+                      ? `relative flex items-center justify-end gap-1.5 px-3 py-1.5 text-[11px] ${
+                          port.isAddPort
+                            ? 'text-zinc-500'
+                            : isActiveSwitchPort
+                              ? 'bg-emerald-950/20 font-semibold text-emerald-300'
+                              : isInactiveSwitchPort
+                                ? 'text-zinc-500'
+                                : 'text-zinc-300'
+                        }`
+                      : 'static'
+                  }
+                >
+                  {hasMultiLinks && (
+                    <>
+                      {isActiveSwitchPort && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
+                      <span className="mr-1.5 truncate">{portDisplayLabel}</span>
+                    </>
+                  )}
+                  <Handle
+                    key={`${orientation}-${port.id}`}
+                    type="source"
+                    id={port.id}
+                    position={Position.Right}
+                    isConnectableEnd={false}
+                    className={`!h-3.5 !w-3.5 !border-2 !border-[#181818] transition-transform hover:!scale-125 hover:!border-[var(--accent)] ${
+                      port.isAddPort
+                        ? '!bg-zinc-400'
+                        : isActiveSwitchPort
+                          ? '!bg-emerald-400'
+                          : isInactiveSwitchPort
+                            ? '!bg-zinc-600'
+                            : '!bg-white'
+                    }`}
+                  />
+                </div>
+              );
+            })}
           </div>
         )
       )}

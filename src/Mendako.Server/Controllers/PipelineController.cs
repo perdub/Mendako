@@ -173,6 +173,39 @@ namespace Mendako.Controllers
             }
         }
 
+        [HttpPost("switch")]
+        public async Task<ActionResult<PipelineGraphDetailsDto>> SwitchNode(
+            [FromBody] SwitchNodeRequest request,
+            [FromQuery] string graph = "dns",
+            CancellationToken cancellationToken = default)
+        {
+            if (request is null || !request.NodeId.HasValue || request.NodeId.Value == Guid.Empty || string.IsNullOrWhiteSpace(request.ActiveBranch))
+            {
+                return BadRequest(new ApiErrorDto("NodeId and ActiveBranch are required."));
+            }
+
+            try
+            {
+                var targetGraphName = string.IsNullOrWhiteSpace(request.Graph) ? graph : request.Graph;
+                var updated = await graphManager.SetLiveEnumPropertyAsync(
+                    targetGraphName,
+                    request.NodeId.Value,
+                    "ActiveBranch",
+                    request.ActiveBranch,
+                    cancellationToken).ConfigureAwait(false);
+
+                return Ok(PipelineGraphMapper.ToGraphDto(updated, ResolvePropertyOptions));
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new ApiErrorDto(ex.Message));
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
         [HttpGet("graphs")]
         public async Task<ActionResult<IReadOnlyList<PipelineGraphDto>>> GetGraphs(CancellationToken cancellationToken)
         {
@@ -183,5 +216,7 @@ namespace Mendako.Controllers
 
             return Ok(result);
         }
+
+        public sealed record SwitchNodeRequest(Guid? NodeId, string? ActiveBranch, string? Graph = null);
     }
 }

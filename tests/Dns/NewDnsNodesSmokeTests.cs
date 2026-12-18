@@ -316,5 +316,213 @@ namespace tests.Dns
                 return ValueTask.CompletedTask;
             }
         }
+
+        [Fact]
+        public async Task TxtRecord_Utf8AndLongChunking_WorksInAuthoritativeAndWirePatch()
+        {
+            var dbPath = Path.Combine(Path.GetTempPath(), $"mendako-utf8txt-{Guid.NewGuid():N}.db");
+            try
+            {
+                var services = new ServiceCollection();
+                services.AddLogging();
+                services.AddDbContext<AppContext>(o => o.UseSqlite($"Data Source={dbPath}"));
+                services.AddSingleton<NetworkInterfaceMonitorService>();
+                services.AddSingleton<AuthoritativeDnsStore>();
+                services.AddScoped<DnsZoneRepository>();
+
+                using var sp = services.BuildServiceProvider();
+                await using (var scope = sp.CreateAsyncScope())
+                {
+                    var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                    await db.Database.MigrateAsync();
+
+                    var repo = scope.ServiceProvider.GetRequiredService<DnsZoneRepository>();
+                    var zone = await repo.CreateZoneAsync(new UpsertDnsZoneRequest("utf8.example.com", null, null, null, null, null, null, null, true));
+
+                    const string utf8Value = "Привет, мир! Тест UTF-8";
+                    var longRussian = new string('я', 160); // 320 UTF-8 bytes (> 255 byte single TXT chunk)
+
+                    await repo.AddRecordAsync(zone.Id, new UpsertDnsRecordRequest("short", DnsRecordKind.Txt, utf8Value, 120, 0, 0, 0, true));
+                    await repo.AddRecordAsync(zone.Id, new UpsertDnsRecordRequest("long", DnsRecordKind.Txt, longRussian, 120, 0, 0, 0, true));
+                    await repo.AddRecordAsync(zone.Id, new UpsertDnsRecordRequest("quoted", DnsRecordKind.Txt, "\"первый кусок\" \"второй кусок\"", 120, 0, 0, 0, true));
+
+                    var store = sp.GetRequiredService<AuthoritativeDnsStore>();
+                    Assert.True(store.TryResolve(CreateContext("short.utf8.example.com", RecordType.Txt), out var shortResp));
+                    Assert.True(DnsRecordHelper.TryExtractTxtText(Assert.Single(shortResp!.AnswerRecords), out var decodedShort));
+                    Assert.Equal(utf8Value, decodedShort);
+
+                    Assert.True(store.TryResolve(CreateContext("long.utf8.example.com", RecordType.Txt), out var longResp));
+                    var longRec = Assert.Single(longResp!.AnswerRecords);
+                    Assert.True(DnsRecordHelper.TryExtractTxtParts(longRec, out var longParts));
+                    Assert.True(longParts.Count >= 2);
+                    Assert.All(longParts, part => Assert.True(System.Text.Encoding.UTF8.GetByteCount(part) <= 255));
+                    Assert.Equal(longRussian, string.Concat(longParts));
+
+                    Assert.True(store.TryResolve(CreateContext("quoted.utf8.example.com", RecordType.Txt), out var quotedResp));
+                    Assert.True(DnsRecordHelper.TryExtractTxtParts(Assert.Single(quotedResp!.AnswerRecords), out var quotedParts));
+                    Assert.Equal(["первый кусок", "второй кусок"], quotedParts);
+
+                    // Simulate an upstream UDP/TCP wire packet returning UTF-8 TXT bytes -> DnsMessage.Parse corrupts -> PatchUtf8TxtRecordsFromWire restores exact UTF-8
+                    var rdata = DnsRecordHelper.EncodeTxtWireRdata([utf8Value]);
+                    var wirePacket = BuildTxtWireResponse("short.utf8.example.com", rdata);
+                    var parsed = DnsMessage.Parse(wirePacket);
+                    DnsRecordHelper.PatchUtf8TxtRecordsFromWire(wirePacket, parsed);
+
+                    var patchedRec = Assert.Single(parsed.AnswerRecords);
+                    Assert.True(DnsRecordHelper.TryExtractTxtText(patchedRec, out var restoredUtf8));
+                    Assert.Equal(utf8Value, restoredUtf8);
+                }
+            }
+            finally
+            {
+                SqliteConnection.ClearAllPools();
+                if (File.Exists(dbPath))
+                {
+                    File.Delete(dbPath);
+                }
+            }
+        }
+
+        [Fact]
+        public async Task DnsSwitch_RoutesSelectedBranch_AndLivePersistsAcrossReload()
+        {
+            var dbPath = Path.Combine(Path.GetTempPath(), $"mendako-switch-{Guid.NewGuid():N}.db");
+            try
+            {
+                var branchA = new StubTxtUpstreamScript { Id = Guid.NewGuid(), Text = "from-a" };
+                var branchB = new StubTxtUpstreamScript { Id = Guid.NewGuid(), Text = "from-b" };
+                var branchC = new StubTxtUpstreamScript { Id = Guid.NewGuid(), Text = "from-c" };
+                var bypass = new StubTxtUpstreamScript { Id = Guid.NewGuid(), Text = "from-bypass" };
+
+                var sw = new DnsSwitch
+                {
+                    Id = Guid.NewGuid(),
+                    ActiveBranch = SwitchPosition.BranchA,
+                    BranchA = branchA,
+                    BranchB = branchB,
+                    BranchC = branchC,
+                    Next = bypass,
+                };
+
+                var ctxA = CreateContext("sw.example.com", RecordType.Txt);
+                await sw.Process(ctxA);
+                Assert.Equal("from-a", Assert.IsType<ARSoft.Tools.Net.Dns.TxtRecord>(Assert.Single(ctxA.Response!.AnswerRecords)).TextData);
+
+                sw.ActiveBranch = SwitchPosition.BranchB;
+                var ctxB = CreateContext("sw.example.com", RecordType.Txt);
+                await sw.Process(ctxB);
+                Assert.Equal("from-b", Assert.IsType<ARSoft.Tools.Net.Dns.TxtRecord>(Assert.Single(ctxB.Response!.AnswerRecords)).TextData);
+
+                sw.ActiveBranch = SwitchPosition.BranchC;
+                var ctxC = CreateContext("sw.example.com", RecordType.Txt);
+                await sw.Process(ctxC);
+                Assert.Equal("from-c", Assert.IsType<ARSoft.Tools.Net.Dns.TxtRecord>(Assert.Single(ctxC.Response!.AnswerRecords)).TextData);
+
+                sw.ActiveBranch = SwitchPosition.Bypass;
+                var ctxBypass = CreateContext("sw.example.com", RecordType.Txt);
+                await sw.Process(ctxBypass);
+                Assert.Equal("from-bypass", Assert.IsType<ARSoft.Tools.Net.Dns.TxtRecord>(Assert.Single(ctxBypass.Response!.AnswerRecords)).TextData);
+
+                // Verify GraphManager live switch updates in-memory node AND persists in SQLite
+                var services = new ServiceCollection();
+                services.AddLogging();
+                services.AddDbContext<AppContext>(o => o.UseSqlite($"Data Source={dbPath}"));
+                services.AddSingleton<NetworkInterfaceMonitorService>();
+                services.AddSingleton<AuthoritativeDnsStore>();
+                services.AddSingleton<DomainListStore>();
+                services.AddSingleton<DnsClientStore>();
+                services.AddSingleton<ScriptCompiler>();
+                services.AddSingleton<ScriptManager<DnsScript>>();
+                services.AddSingleton<GraphManager<DnsScript>>();
+
+                using var sp = services.BuildServiceProvider();
+                await using (var scope = sp.CreateAsyncScope())
+                {
+                    await scope.ServiceProvider.GetRequiredService<AppContext>().Database.MigrateAsync();
+                }
+
+                sp.GetRequiredService<ScriptManager<DnsScript>>().FindAllPlugins();
+                var gm = sp.GetRequiredService<GraphManager<DnsScript>>();
+                await gm.LoadFromDb();
+
+                var enterId = Guid.NewGuid();
+                var switchId = Guid.NewGuid();
+                var activePropJson = System.Text.Json.JsonSerializer.SerializeToElement("BranchA");
+                var req = new SavePipelineGraphRequest(
+                    EnterId: enterId,
+                    Nodes:
+                    [
+                        new SavePipelineNodeDto(
+                            enterId,
+                            typeof(DnsEnter).FullName!,
+                            new GraphObjectDto("Enter", 0, 0, null),
+                            new Dictionary<string, System.Text.Json.JsonElement?>(),
+                            new Dictionary<string, Guid?> { ["Next"] = switchId }),
+                        new SavePipelineNodeDto(
+                            switchId,
+                            typeof(DnsSwitch).FullName!,
+                            new GraphObjectDto("Manual Switch", 240, 0, null),
+                            new Dictionary<string, System.Text.Json.JsonElement?> { ["ActiveBranch"] = activePropJson },
+                            new Dictionary<string, Guid?>()),
+                    ]);
+
+                var builtGraph = PipelineGraphMapper.FromSaveRequest("dns", gm.CurrentGraph.Id, req, sp.GetRequiredService<ScriptManager<DnsScript>>());
+                await gm.SaveGraphAsync(builtGraph);
+
+                var liveSwitch = Assert.IsType<DnsSwitch>(gm.CurrentGraph.Instances.Single(i => i.Id == switchId).Script);
+                Assert.Equal(SwitchPosition.BranchA, liveSwitch.ActiveBranch);
+
+                await gm.SetLiveEnumPropertyAsync("dns", switchId, "ActiveBranch", "BranchC");
+                Assert.Equal(SwitchPosition.BranchC, liveSwitch.ActiveBranch);
+
+                await gm.LoadFromDb();
+                var reloadedSwitch = Assert.IsType<DnsSwitch>(gm.CurrentGraph.Instances.Single(i => i.Id == switchId).Script);
+                Assert.Equal(SwitchPosition.BranchC, reloadedSwitch.ActiveBranch);
+            }
+            finally
+            {
+                SqliteConnection.ClearAllPools();
+                if (File.Exists(dbPath))
+                {
+                    File.Delete(dbPath);
+                }
+            }
+        }
+
+        private static byte[] BuildTxtWireResponse(string domain, byte[] txtRdata)
+        {
+            var packet = new List<byte>(64)
+            {
+                0x12, 0x34, // ID
+                0x81, 0x80, // QR=1 RD=1 RA=1
+                0x00, 0x01, // QDCOUNT=1
+                0x00, 0x01, // ANCOUNT=1
+                0x00, 0x00,
+                0x00, 0x00,
+            };
+
+            static void AppendQName(List<byte> buf, string name)
+            {
+                foreach (var label in name.TrimEnd('.').Split('.'))
+                {
+                    var bytes = System.Text.Encoding.ASCII.GetBytes(label);
+                    buf.Add((byte)bytes.Length);
+                    buf.AddRange(bytes);
+                }
+                buf.Add(0x00);
+            }
+
+            AppendQName(packet, domain);
+            packet.AddRange(new byte[] { 0x00, 0x10, 0x00, 0x01 }); // QTYPE=TXT, QCLASS=IN
+
+            // Answer pointer to offset 12 (0xC00C)
+            packet.AddRange(new byte[] { 0xC0, 0x0C });
+            packet.AddRange(new byte[] { 0x00, 0x10, 0x00, 0x01 }); // TYPE=TXT, CLASS=IN
+            packet.AddRange(new byte[] { 0x00, 0x00, 0x00, 0x3C }); // TTL=60
+            packet.Add((byte)(txtRdata.Length >> 8));
+            packet.Add((byte)(txtRdata.Length & 0xFF));
+            packet.AddRange(txtRdata);
+            return packet.ToArray();
+        }
     }
 }

@@ -13,8 +13,16 @@ namespace Mendako.Dns
     public sealed class DnsUpstreamEndpoint : IDisposable
     {
         private static readonly Lazy<DnsStubResolver> BootstrapResolver = new(() => new DnsStubResolver());
+        private static readonly HttpClient SharedDohHttpClient = new(new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        });
 
         private readonly FastUdpUpstreamPool? _fastUdp;
+        private readonly string _scheme;
+        private readonly Uri _uri;
+        private readonly IPAddress[] _addresses;
+        private readonly int _port;
         private readonly int _timeoutMs;
 
         public string RawAddress { get; }
@@ -23,11 +31,19 @@ namespace Mendako.Dns
 
         private DnsUpstreamEndpoint(
             string rawAddress,
+            string scheme,
+            Uri uri,
+            IPAddress[] addresses,
+            int port,
             DnsClient client,
             FastUdpUpstreamPool? fastUdp,
             int timeoutMs)
         {
             RawAddress = rawAddress;
+            _scheme = scheme;
+            _uri = uri;
+            _addresses = addresses;
+            _port = port;
             Client = client;
             _fastUdp = fastUdp;
             _timeoutMs = timeoutMs;
@@ -98,7 +114,7 @@ namespace Mendako.Dns
                 ? new FastUdpUpstreamPool(new IPEndPoint(addresses[0], port), clampedTimeoutMs)
                 : null;
 
-            return new DnsUpstreamEndpoint(rawAddress, client, fastUdp, clampedTimeoutMs);
+            return new DnsUpstreamEndpoint(rawAddress, scheme, uri, addresses, port, client, fastUdp, clampedTimeoutMs);
         }
 
         public async Task<DnsMessage?> SendAsync(DnsMessage request, CancellationToken cancellationToken = default)
@@ -112,9 +128,157 @@ namespace Mendako.Dns
                 }
             }
 
+            if (ShouldUseLosslessTxtWireFallback(request))
+            {
+                var rawTxtResponse = await TrySendTxtWireFallbackAsync(request, cancellationToken).ConfigureAwait(false);
+                if (rawTxtResponse is not null)
+                {
+                    return rawTxtResponse;
+                }
+            }
+
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(_timeoutMs);
             return await Client.SendMessageAsync(request, timeoutCts.Token).ConfigureAwait(false);
+        }
+
+        private bool ShouldUseLosslessTxtWireFallback(DnsMessage request)
+        {
+            if (request.Questions.Count != 1 || request.TSigOptions is not null)
+            {
+                return false;
+            }
+
+            var qType = request.Questions[0].RecordType;
+            return (qType == RecordType.Txt || qType == RecordType.Any)
+                && _scheme is "udp" or "tcp" or "tls" or "https";
+        }
+
+        private async Task<DnsMessage?> TrySendTxtWireFallbackAsync(DnsMessage request, CancellationToken cancellationToken)
+        {
+            var rented = ArrayPool<byte>.Shared.Rent(512);
+            byte[] queryBytes;
+            try
+            {
+                var txid = _scheme == "https" ? (ushort)0 : unchecked((ushort)Random.Shared.Next(1, 65536));
+                if (!FastUdpChannel.TryEncodeQuery(request, txid, rented, out var queryLen))
+                {
+                    return null;
+                }
+
+                queryBytes = rented.AsSpan(0, queryLen).ToArray();
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(_timeoutMs);
+
+            try
+            {
+                byte[]? wireResponse = _scheme switch
+                {
+                    "https" => await QueryDohWireAsync(_uri, queryBytes, timeoutCts.Token).ConfigureAwait(false),
+                    "tcp" or "udp" => await QueryTcpWireAsync(_addresses[0], _port, queryBytes, useTls: false, null, timeoutCts.Token).ConfigureAwait(false),
+                    "tls" => await QueryTcpWireAsync(_addresses[0], _port, queryBytes, useTls: true, _uri.IdnHost, timeoutCts.Token).ConfigureAwait(false),
+                    _ => null,
+                };
+
+                if (wireResponse is null || wireResponse.Length < 12)
+                {
+                    return null;
+                }
+
+                var parsed = DnsMessage.Parse(wireResponse);
+                parsed.TransactionID = request.TransactionID;
+                DnsRecordHelper.PatchUtf8TxtRecordsFromWire(wireResponse, parsed);
+                return parsed;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static async Task<byte[]?> QueryDohWireAsync(Uri uri, byte[] queryBytes, CancellationToken cancellationToken)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, uri);
+            req.Content = new ByteArrayContent(queryBytes);
+            req.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/dns-message");
+            req.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/dns-message"));
+
+            using var resp = await SharedDohHttpClient.SendAsync(req, HttpCompletionOption.ResponseContentRead, cancellationToken)
+                .ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            return await resp.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        private static async Task<byte[]?> QueryTcpWireAsync(
+            IPAddress address,
+            int port,
+            byte[] queryBytes,
+            bool useTls,
+            string? targetHost,
+            CancellationToken cancellationToken)
+        {
+            using var client = new TcpClient(address.AddressFamily);
+            await client.ConnectAsync(address, port, cancellationToken).ConfigureAwait(false);
+            Stream stream = client.GetStream();
+            SslStream? sslStream = null;
+            if (useTls)
+            {
+                sslStream = new SslStream(stream, leaveInnerStreamOpen: false);
+                await sslStream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                {
+                    TargetHost = targetHost,
+                }, cancellationToken).ConfigureAwait(false);
+                stream = sslStream;
+            }
+
+            await using (sslStream is not null ? sslStream : stream)
+            {
+                var framed = new byte[2 + queryBytes.Length];
+                BinaryPrimitives.WriteUInt16BigEndian(framed.AsSpan(0, 2), (ushort)queryBytes.Length);
+                Buffer.BlockCopy(queryBytes, 0, framed, 2, queryBytes.Length);
+                await stream.WriteAsync(framed, cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+
+                var lenBuf = new byte[2];
+                await ReadExactlyAsync(stream, lenBuf, cancellationToken).ConfigureAwait(false);
+                var msgLen = BinaryPrimitives.ReadUInt16BigEndian(lenBuf);
+                if (msgLen < 12)
+                {
+                    return null;
+                }
+
+                var msgBuf = new byte[msgLen];
+                await ReadExactlyAsync(stream, msgBuf, cancellationToken).ConfigureAwait(false);
+                return msgBuf;
+            }
+        }
+
+        private static async Task ReadExactlyAsync(Stream stream, byte[] buffer, CancellationToken cancellationToken)
+        {
+            var offset = 0;
+            while (offset < buffer.Length)
+            {
+                var read = await stream.ReadAsync(buffer.AsMemory(offset), cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    throw new EndOfStreamException("Unexpected EOF reading DNS TCP response.");
+                }
+                offset += read;
+            }
         }
 
         public void Dispose()
@@ -285,6 +449,7 @@ namespace Mendako.Dns
 
                     var parsed = DnsMessage.Parse(new ArraySegment<byte>(response.Buffer, 0, response.Length));
                     parsed.TransactionID = request.TransactionID;
+                    DnsRecordHelper.PatchUtf8TxtRecordsFromWire(response.Buffer.AsSpan(0, response.Length), parsed);
                     return parsed;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -381,7 +546,7 @@ namespace Mendako.Dns
                 }
             }
 
-            private static bool TryEncodeQuery(DnsMessage request, ushort txid, byte[] buffer, out int totalLength)
+            internal static bool TryEncodeQuery(DnsMessage request, ushort txid, byte[] buffer, out int totalLength)
             {
                 totalLength = 0;
                 if (request.Questions.Count != 1)

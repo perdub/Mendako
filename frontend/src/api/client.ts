@@ -714,6 +714,15 @@ export const api = {
       `/api/pipeline/versions/${encodeURIComponent(versionId)}/rollback?graph=${encodeURIComponent(graph)}`,
       { method: 'POST' },
     ),
+  switchPipelineNode: (nodeId: string, activeBranch: string, graph = 'dns') =>
+    requestJson<PipelineGraphDetails>(
+      `/api/pipeline/switch?graph=${encodeURIComponent(graph)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nodeId, activeBranch, graph }),
+      },
+    ),
   getScripts: () => requestJson<string[]>('/api/scripts'),
   getScriptCatalog: () => requestJson<ScriptDescriptor[]>('/api/scripts/catalog'),
   getScriptSources: () => requestJson<ScriptSourceSummary[]>('/api/scripts/sources'),

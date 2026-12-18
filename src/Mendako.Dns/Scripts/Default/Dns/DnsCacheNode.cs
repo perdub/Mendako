@@ -1130,6 +1130,20 @@ namespace Mendako.Scripts.Default.Dns
                         }
                         return true;
 
+                    case UnknownRecord { RecordType: RecordType.Txt } unkTxt:
+                    {
+                        var rawData = unkTxt.RecordData;
+                        if (rawData is null || rawData.Length == 0)
+                        {
+                            return writer.TryWriteTextString(string.Empty);
+                        }
+
+                        writer.EnsureCapacity(rawData.Length);
+                        rawData.AsSpan().CopyTo(writer.BufferSpanAtPosition(rawData.Length));
+                        writer.Position += rawData.Length;
+                        return true;
+                    }
+
                     case SoaRecord soa:
                         if (!writer.TryWriteDomainName(soa.MasterName)
                             || !writer.TryWriteDomainName(soa.ResponsibleName))
@@ -1258,6 +1272,8 @@ namespace Mendako.Scripts.Default.Dns
 
                 return true;
             }
+
+            public readonly Span<byte> BufferSpanAtPosition(int length) => _buffer.AsSpan(Position, length);
 
             public readonly byte[] ToArray() => _buffer.AsSpan(0, Position).ToArray();
         }

@@ -513,7 +513,9 @@ export function DnsZonesPage() {
                       ? 'Interface (auto, public, or nic name e.g. ens3)'
                       : recType === 'Caa'
                         ? 'Tag + Value (e.g. issue "letsencrypt.org")'
-                        : 'Value'}
+                        : recType === 'Txt'
+                          ? 'Value (UTF-8; >255 bytes or "a" "b" auto-chunked)'
+                          : 'Value'}
                   </label>
                   <input
                     type="text"

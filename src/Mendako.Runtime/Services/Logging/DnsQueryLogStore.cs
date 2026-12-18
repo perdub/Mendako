@@ -339,6 +339,7 @@ namespace Mendako.Services
                     ARSoft.Tools.Net.Dns.AaaaRecord aaaa => $"AAAA {aaaa.Address}",
                     ARSoft.Tools.Net.Dns.CNameRecord cname => $"CNAME {cname.CanonicalName.ToString().TrimEnd('.')}",
                     ARSoft.Tools.Net.Dns.TxtRecord txt => $"TXT {txt.TextData}",
+                    ARSoft.Tools.Net.Dns.UnknownRecord { RecordType: RecordType.Txt } unkTxt when Mendako.Dns.DnsRecordHelper.TryExtractTxtText(unkTxt, out var txtVal) => $"TXT {txtVal}",
                     ARSoft.Tools.Net.Dns.MxRecord mx => $"MX {mx.Preference} {mx.ExchangeDomainName.ToString().TrimEnd('.')}",
                     ARSoft.Tools.Net.Dns.NsRecord ns => $"NS {ns.NameServer.ToString().TrimEnd('.')}",
                     ARSoft.Tools.Net.Dns.PtrRecord ptr => $"PTR {ptr.PointerDomainName.ToString().TrimEnd('.')}",

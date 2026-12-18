@@ -228,7 +228,7 @@ namespace Mendako.Services
                     break;
 
                 case DnsRecordKind.Txt:
-                    answers.Add(new TxtRecord(qName, ttl, rec.Value));
+                    answers.Add(DnsRecordHelper.CreateTxtRecord(qName, ttl, rec.Value, allowMultiQuoted: true));
                     break;
 
                 case DnsRecordKind.Mx when !string.IsNullOrWhiteSpace(rec.Value):

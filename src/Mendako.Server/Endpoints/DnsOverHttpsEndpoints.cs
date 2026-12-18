@@ -301,6 +301,7 @@ namespace Mendako.Endpoints
                 ARSoft.Tools.Net.Dns.NsRecord ns => FormatDomainName(ns.NameServer),
                 ARSoft.Tools.Net.Dns.MxRecord mx => $"{mx.Preference} {FormatDomainName(mx.ExchangeDomainName)}",
                 ARSoft.Tools.Net.Dns.TxtRecord txt => $"\"{txt.TextData}\"",
+                ARSoft.Tools.Net.Dns.UnknownRecord { RecordType: RecordType.Txt } unkTxt when Mendako.Dns.DnsRecordHelper.TryExtractTxtText(unkTxt, out var txtVal) => $"\"{txtVal}\"",
                 ARSoft.Tools.Net.Dns.SoaRecord soa => $"{FormatDomainName(soa.MasterName)} {FormatDomainName(soa.ResponsibleName)} {soa.SerialNumber} {soa.RefreshInterval} {soa.RetryInterval} {soa.ExpireInterval} {soa.NegativeCachingTTL}",
                 ARSoft.Tools.Net.Dns.SrvRecord srv => $"{srv.Priority} {srv.Weight} {srv.Port} {FormatDomainName(srv.Target)}",
                 ARSoft.Tools.Net.Dns.CAARecord caa => $"{caa.Flags} {caa.Tag} \"{caa.Value}\"",

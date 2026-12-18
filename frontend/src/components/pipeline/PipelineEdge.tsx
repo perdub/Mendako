@@ -13,6 +13,8 @@ export interface PipelineEdgeData {
   edgeKind?: EdgeKind;
   edgeColor?: string;
   linkLabel?: string;
+  dimmed?: boolean;
+  activeHighlight?: boolean;
   onDeleteEdge?: (edgeId: string) => void;
   [key: string]: unknown;
 }
@@ -62,8 +64,14 @@ export function PipelineEdge({
         markerEnd={markerEnd}
         interactionWidth={22}
         style={{
-          stroke: selected ? '#ffffff' : (edgeData?.edgeColor ?? '#a1a1aa'),
-          strokeWidth: selected ? 2.5 : 1.75,
+          stroke: selected
+            ? '#ffffff'
+            : edgeData?.dimmed
+              ? '#52525b'
+              : (edgeData?.edgeColor ?? '#a1a1aa'),
+          strokeWidth: selected ? 2.5 : edgeData?.activeHighlight ? 2.3 : 1.75,
+          opacity: edgeData?.dimmed && !selected ? 0.32 : 1,
+          strokeDasharray: edgeData?.dimmed && !selected ? '5 4' : undefined,
         }}
       />
       {(selected || edgeData?.linkLabel) && (
@@ -72,6 +80,7 @@ export function PipelineEdge({
             style={{
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
               pointerEvents: selected ? 'all' : 'none',
+              opacity: edgeData?.dimmed && !selected ? 0.45 : 1,
             }}
             className="nodrag nopan absolute z-20 flex items-center gap-1"
           >

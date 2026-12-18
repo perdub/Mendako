@@ -228,6 +228,95 @@ namespace Mendako.Scripts
             return restored;
         }
 
+        public async Task<ScriptGraph<T>> SetLiveEnumPropertyAsync(
+            string graphName,
+            Guid nodeId,
+            string propertyName,
+            string enumValue,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(graphName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(propertyName);
+            ArgumentException.ThrowIfNullOrWhiteSpace(enumValue);
+
+            var graph = GetGraph(graphName);
+            if (graph is null && string.Equals(graphName, DefaultGraphName, StringComparison.Ordinal))
+            {
+                graph = CurrentGraph;
+            }
+
+            if (graph is null)
+            {
+                throw new KeyNotFoundException($"Pipeline graph '{graphName}' is not loaded.");
+            }
+
+            var instance = graph.Instances.FirstOrDefault(i => i.Script?.Id == nodeId)
+                ?? throw new KeyNotFoundException($"Node '{nodeId}' was not found in live graph '{graphName}'.");
+
+            var script = instance.Script!;
+            var prop = script.GetType().GetProperty(propertyName, BindingFlags.Instance | BindingFlags.Public);
+            if (prop is null || !prop.CanWrite || !prop.PropertyType.IsEnum)
+            {
+                throw new ArgumentException($"Enum property '{propertyName}' was not found on '{script.GetType().Name}'.", nameof(propertyName));
+            }
+
+            if (!Enum.TryParse(prop.PropertyType, enumValue.Trim(), ignoreCase: true, out var parsed)
+                || !Enum.IsDefined(prop.PropertyType, parsed))
+            {
+                throw new ArgumentException($"Invalid value '{enumValue}' for '{propertyName}'.", nameof(enumValue));
+            }
+
+            prop.SetValue(script, parsed);
+            scriptManager.SerializeGraph(graph);
+            graph.Hash = ComputeGraphHash(graph);
+
+            var scope = provider.CreateAsyncScope();
+            await using (scope.ConfigureAwait(false))
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                var now = DateTime.UtcNow;
+
+                var dbRow = await db.ScriptInstances
+                    .FirstOrDefaultAsync(r => r.Id == nodeId, cancellationToken)
+                    .ConfigureAwait(false);
+                if (dbRow is not null)
+                {
+                    dbRow.SerializedValues = instance.SerializedValues;
+                    dbRow.UpdatedAtUtc = now;
+                }
+
+                var pipelineGraph = await db.PipelineGraphs
+                    .FirstOrDefaultAsync(g => g.Id == graph.Id || g.Name == graphName, cancellationToken)
+                    .ConfigureAwait(false);
+                if (pipelineGraph is not null)
+                {
+                    pipelineGraph.UpdatedAtUtc = now;
+                    if (pipelineGraph.ActiveVersionId.HasValue)
+                    {
+                        var activeVer = await db.PipelineGraphVersions
+                            .FirstOrDefaultAsync(v => v.Id == pipelineGraph.ActiveVersionId.Value, cancellationToken)
+                            .ConfigureAwait(false);
+                        if (activeVer is not null)
+                        {
+                            activeVer.GraphHash = graph.Hash;
+                            activeVer.SnapshotJson = SerializeSnapshot(graph);
+                        }
+                    }
+                }
+
+                await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            logger.LogInformation(
+                "Live-updated {NodeId}.{Property} = '{Value}' in graph '{GraphName}' [{GraphHash}].",
+                nodeId,
+                propertyName,
+                enumValue,
+                graphName,
+                graph.Hash);
+            return graph;
+        }
+
         public async Task<IReadOnlyList<PipelineGraphSummary>> GetAllGraphsAsync(CancellationToken cancellationToken = default)
         {
             var scope = provider.CreateAsyncScope();
