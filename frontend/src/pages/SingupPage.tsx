@@ -12,7 +12,6 @@ import {
   Lock,
   Network,
   Radio,
-  Server,
   Settings,
   Shield,
   ShieldCheck,
@@ -474,9 +473,7 @@ export function SingupPage({
         <header className="overflow-hidden rounded-lg border border-[#2a2a2a] bg-[#1a1a1a]">
           <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
             <div className="flex items-center gap-3">
-              <div className="flex h-9 w-9 items-center justify-center rounded-md bg-[var(--accent)] text-[var(--accent-fg)]">
-                <Server className="h-4 w-4" />
-              </div>
+              <img src="/icon.png" alt="Mendako" className="h-9 w-9 shrink-0 object-contain" />
               <div>
                 <div className="text-sm font-semibold tracking-tight text-white">
                   Mendako Initial Setup

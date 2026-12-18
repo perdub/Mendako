@@ -16,7 +16,6 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   ScrollText,
-  Server,
   Settings,
   Shield,
   ShieldCheck,
@@ -97,9 +96,7 @@ export function Sidebar({
         <div className="flex h-12 items-center justify-between border-b border-[#2b2b2b] px-3">
           {sidebarOpen && (
             <div className="flex items-center gap-2.5">
-              <div className="flex h-6 w-6 items-center justify-center rounded bg-[var(--accent)] text-[var(--accent-fg)]">
-                <Server className="h-3.5 w-3.5" />
-              </div>
+              <img src="/icon.png" alt="Mendako" className="h-6 w-6 shrink-0 object-contain" />
               <span className="text-sm font-semibold text-white">Mendako</span>
             </div>
           )}

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Lock, Server } from 'lucide-react';
+import { Lock } from 'lucide-react';
 import { api, type AuthStatus } from '../api/client';
 
 interface AuthPageProps {
@@ -48,9 +48,7 @@ export function AuthPage({ configured, onAuthenticated }: AuthPageProps) {
     <div className="flex min-h-screen items-center justify-center bg-[#1e1e1e] px-4 text-[#cccccc]">
       <div className="w-full max-w-sm rounded border border-[#2b2b2b] bg-[#181818] p-6">
         <div className="flex items-center gap-2.5 border-b border-[#2b2b2b] pb-4">
-          <div className="flex h-7 w-7 items-center justify-center rounded bg-[var(--accent)] text-[var(--accent-fg)]">
-            <Server className="h-4 w-4" />
-          </div>
+          <img src="/icon.png" alt="Mendako" className="h-7 w-7 shrink-0 object-contain" />
           <div>
             <div className="text-sm font-semibold text-white">Mendako</div>
             <div className="text-[11px] text-zinc-400">
