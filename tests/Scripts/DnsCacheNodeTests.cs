@@ -174,5 +174,189 @@ namespace tests.Scripts
             Assert.Equal(3, downstream.Calls);
             Assert.IsType<ARecord>(aHit.Response.AnswerRecords[0]);
         }
+
+        [Fact]
+        public async Task CacheNode_ClampsUpstreamTtlsToMinAndMax_OnMissAndHit()
+        {
+            using var cache = new DnsCacheNode(NullLogger<DnsCacheNode>.Instance)
+            {
+                MinTtlSeconds = 30,
+                MaxTtlSeconds = 300,
+                AutoRefreshHotEnabled = false,
+            };
+
+            var downstream = new CountingDownstreamScript
+            {
+                Responder = ctx =>
+                {
+                    var q = ctx.Request.Questions[0];
+                    var resp = ctx.CreateResponse(ReturnCode.NoError);
+                    if (q.Name.ToString().StartsWith("low.", StringComparison.OrdinalIgnoreCase))
+                    {
+                        resp.AnswerRecords.Add(new ARecord(q.Name, 0, IPAddress.Parse("10.0.0.1")));
+                    }
+                    else
+                    {
+                        resp.AnswerRecords.Add(new ARecord(q.Name, 7200, IPAddress.Parse("10.0.0.2")));
+                    }
+                    return resp;
+                },
+            };
+
+            cache.Next = downstream;
+            await cache.Init();
+
+            // Too-low TTL (0) must be clamped up to MinTtlSeconds (30) on both miss and hit
+            var lowMiss = CreateContext("low.example.org");
+            await cache.Process(lowMiss);
+            Assert.Equal(30, lowMiss.Response.AnswerRecords[0].TimeToLive);
+
+            var lowHit = CreateContext("low.example.org");
+            await cache.Process(lowHit);
+            Assert.Equal(1, downstream.Calls);
+            Assert.InRange(lowHit.Response.AnswerRecords[0].TimeToLive, 28, 30);
+
+            // Too-high TTL (7200) must be clamped down to MaxTtlSeconds (300) on both miss and hit
+            var highMiss = CreateContext("high.example.org");
+            await cache.Process(highMiss);
+            Assert.Equal(300, highMiss.Response.AnswerRecords[0].TimeToLive);
+
+            var highHit = CreateContext("high.example.org");
+            await cache.Process(highHit);
+            Assert.Equal(2, downstream.Calls);
+            Assert.InRange(highHit.Response.AnswerRecords[0].TimeToLive, 298, 300);
+        }
+
+        [Fact]
+        public async Task TtlManager_RewritesPreEncodedCacheHitWireResponse_And_DnsSecRecords()
+        {
+            using var cache = new DnsCacheNode(NullLogger<DnsCacheNode>.Instance)
+            {
+                MinTtlSeconds = 60,
+                MaxTtlSeconds = 3600,
+                AutoRefreshHotEnabled = false,
+            };
+
+            var downstream = new CountingDownstreamScript
+            {
+                Responder = ctx =>
+                {
+                    var q = ctx.Request.Questions[0];
+                    var resp = ctx.CreateResponse(ReturnCode.NoError);
+                    resp.AnswerRecords.Add(new ARecord(q.Name, 1200, IPAddress.Parse("93.184.216.34")));
+                    return resp;
+                },
+            };
+
+            cache.Next = downstream;
+            await cache.Init();
+
+            var ttlMgr = new DnsTtlManager
+            {
+                MaxTtl = 90,
+                Next = cache,
+            };
+
+            // Build wire request so RawPacketBytes is populated and CanUsePreEncodedResponse is enabled
+            var encodedQuery = BuildRawQueryPacket(0x1234, "wire.example.com", RecordType.A, withEdns: true);
+
+            static DnsContext BuildAllowPreEncodedContext(byte[] raw)
+            {
+                var parsed = DnsMessage.Parse(raw);
+                typeof(DnsMessageBase).GetProperty(nameof(DnsMessageBase.RawPacketBytes))!
+                    .SetValue(parsed, new ReadOnlyMemory<byte>(raw));
+                var args = new QueryReceivedEventArgs(parsed, TransportProtocol.Udp, new IPEndPoint(IPAddress.Loopback, 5353));
+                return new DnsContext(args, allowPreEncoded: true);
+            }
+
+            // 1. Cache miss goes through DnsTtlManager via DnsContext.Response
+            var missCtx = BuildAllowPreEncodedContext(encodedQuery);
+            await ttlMgr.Process(missCtx);
+            Assert.NotNull(missCtx.Response);
+            Assert.Equal(90, missCtx.Response.AnswerRecords[0].TimeToLive);
+
+            // 2. Cache hit uses pre-encoded wire fast-path; DnsTtlManager must rewrite wire TTLs to <= 90 (OPT preserved)
+            var hitCtx = BuildAllowPreEncodedContext(encodedQuery);
+            await ttlMgr.Process(hitCtx);
+            Assert.Equal(1, downstream.Calls);
+            Assert.True(hitCtx.HasPreEncodedResponse);
+            Assert.True(hitCtx.TryGetPreEncodedPayload(out var payload));
+            var parsedHit = DnsMessage.Parse(payload.ToArray());
+            Assert.Single(parsedHit.AnswerRecords);
+            Assert.Equal(90, parsedHit.AnswerRecords[0].TimeToLive);
+            Assert.True(parsedHit.IsEDnsEnabled);
+
+            hitCtx.Clear();
+
+            // 3. CloneRecord / DnsTtlManager must also rewrite DNSSEC & TLSA record TTLs
+            var rrsig = new RrSigRecord(
+                DomainName.Parse("sec.example.com"),
+                RecordClass.INet,
+                600,
+                RecordType.A,
+                DnsSecAlgorithm.RsaSha256,
+                3,
+                600,
+                DateTime.UtcNow.AddDays(7),
+                DateTime.UtcNow.AddDays(-1),
+                12345,
+                DomainName.Parse("example.com"),
+                [1, 2, 3, 4]);
+            var tlsa = new TlsaRecord(
+                DomainName.Parse("_443._tcp.sec.example.com"),
+                600,
+                TlsaRecord.TlsaCertificateUsage.DaneEE,
+                TlsaRecord.TlsaSelector.SubjectPublicKeyInfo,
+                TlsaRecord.TlsaMatchingType.Sha256Hash,
+                [5, 6, 7, 8]);
+
+            var secCtx = CreateContext("sec.example.com");
+            var secResp = secCtx.CreateResponse(ReturnCode.NoError);
+            secResp.AnswerRecords.Add(rrsig);
+            secResp.AdditionalRecords.Add(tlsa);
+            secCtx.Response = secResp;
+
+            var secTtlMgr = new DnsTtlManager { OverrideTtl = 45 };
+            await secTtlMgr.Process(secCtx);
+
+            Assert.Equal(45, secCtx.Response.AnswerRecords[0].TimeToLive);
+            Assert.Equal(45, secCtx.Response.AdditionalRecords[0].TimeToLive);
+        }
+
+        private static byte[] BuildRawQueryPacket(ushort txId, string domain, RecordType type, bool withEdns)
+        {
+            var bytes = new List<byte>
+            {
+                (byte)(txId >> 8), (byte)txId,
+                0x01, 0x00, // RD=1
+                0x00, 0x01, // QDCOUNT=1
+                0x00, 0x00, // ANCOUNT=0
+                0x00, 0x00, // NSCOUNT=0
+                0x00, (byte)(withEdns ? 1 : 0), // ARCOUNT
+            };
+
+            foreach (var label in domain.Split('.', StringSplitOptions.RemoveEmptyEntries))
+            {
+                bytes.Add((byte)label.Length);
+                bytes.AddRange(System.Text.Encoding.ASCII.GetBytes(label));
+            }
+            bytes.Add(0); // root label
+            bytes.Add((byte)((ushort)type >> 8));
+            bytes.Add((byte)(ushort)type);
+            bytes.Add(0x00);
+            bytes.Add(0x01); // IN
+
+            if (withEdns)
+            {
+                bytes.Add(0x00); // root name
+                bytes.Add(0x00);
+                bytes.Add(41); // OPT
+                bytes.Add(0x04);
+                bytes.Add(0xd0); // 1232 UDP payload
+                bytes.AddRange([0x00, 0x00, 0x00, 0x00, 0x00, 0x00]); // ext rcode + ver + flags + rdlen
+            }
+
+            return [.. bytes];
+        }
     }
 }

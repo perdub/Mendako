@@ -115,6 +115,23 @@ namespace Mendako.Dns
                 && Request is { RawPacketBytes.IsEmpty: false };
         }
 
+        public bool HasPreEncodedResponse => _preEncodedBuffer is not null && _preEncodedLength >= 12;
+
+        /// <summary>
+        /// Provides mutable access to the active pre-encoded DNS wire payload (excluding the 2-byte length header).
+        /// </summary>
+        public bool TryGetPreEncodedPayload(out Span<byte> payload)
+        {
+            if (_preEncodedBuffer is not null && _preEncodedLength >= 12)
+            {
+                payload = _preEncodedBuffer.AsSpan(2, _preEncodedLength);
+                return true;
+            }
+
+            payload = default;
+            return false;
+        }
+
         /// <summary>
         /// Attaches a pooled DNS wire response buffer (2-byte big-endian length header space at <c>[0..2]</c>
         /// followed by <paramref name="payloadLength"/> DNS wire bytes at <c>[2..2+payloadLength]</c>).

@@ -278,17 +278,30 @@ namespace Mendako.Scripts.Default.Dns
                 {
                     Interlocked.Decrement(ref _l1Count);
                 }
-                return (ToCachedPayload(response, TimeSpan.Zero, null, default, default), response);
+                return (ToCachedPayload(response, TimeSpan.Zero, 0, int.MaxValue, null, default, default), response);
             }
 
-            var ttlSeconds = isNegative
-                ? Math.Clamp(NegativeTtlSeconds, 1, Math.Max(1, MaxTtlSeconds))
-                : ComputeEffectiveTtlSeconds(response);
+            int minBound;
+            int maxBound;
+            int ttlSeconds;
+            if (isNegative)
+            {
+                maxBound = Math.Clamp(NegativeTtlSeconds, 1, Math.Max(1, MaxTtlSeconds));
+                minBound = 1;
+                ttlSeconds = maxBound;
+            }
+            else
+            {
+                minBound = Math.Max(1, MinTtlSeconds);
+                maxBound = Math.Max(minBound, MaxTtlSeconds);
+                ttlSeconds = ComputeEffectiveTtlSeconds(response, minBound, maxBound);
+            }
 
             var duration = TimeSpan.FromSeconds(ttlSeconds);
             ctx.Options.Duration = duration;
 
-            var payload = ToCachedPayload(response, duration, qName, recordType, recordClass);
+            var payload = ToCachedPayload(response, duration, minBound, maxBound, qName, recordType, recordClass);
+            ClampResponseTtls(response, minBound, maxBound);
             if (AutoRefreshHotEnabled)
             {
                 UpdateHotMetaOnStore(in l1Key, cacheKey, normalizedDomainHint ?? NormalizeDomainName(qName), payload);
@@ -297,7 +310,7 @@ namespace Mendako.Scripts.Default.Dns
             return (payload, response);
         }
 
-        private int ComputeEffectiveTtlSeconds(DnsMessage response)
+        private static int ComputeEffectiveTtlSeconds(DnsMessage response, int minBound, int maxBound)
         {
             var minObserved = int.MaxValue;
 
@@ -309,8 +322,6 @@ namespace Mendako.Scripts.Default.Dns
                 }
             }
 
-            var minBound = Math.Max(1, MinTtlSeconds);
-            var maxBound = Math.Max(minBound, MaxTtlSeconds);
             if (minObserved == int.MaxValue)
             {
                 return minBound;
@@ -319,7 +330,32 @@ namespace Mendako.Scripts.Default.Dns
             return Math.Clamp(minObserved, minBound, maxBound);
         }
 
-        private static DnsRecordBase[] CloneWithoutOpt(List<DnsRecordBase> records)
+        private static void ClampResponseTtls(DnsMessage response, int minTtl, int maxTtl)
+        {
+            ClampRecordListTtls(response.AnswerRecords, minTtl, maxTtl);
+            ClampRecordListTtls(response.AuthorityRecords, minTtl, maxTtl);
+            ClampRecordListTtls(response.AdditionalRecords, minTtl, maxTtl);
+        }
+
+        private static void ClampRecordListTtls(List<DnsRecordBase> records, int minTtl, int maxTtl)
+        {
+            for (var i = 0; i < records.Count; i++)
+            {
+                var r = records[i];
+                if (r is OptRecord)
+                {
+                    continue;
+                }
+
+                var clamped = Math.Clamp(r.TimeToLive, minTtl, maxTtl);
+                if (clamped != r.TimeToLive)
+                {
+                    records[i] = DnsRecordHelper.CloneRecord(r, clamped);
+                }
+            }
+        }
+
+        private static DnsRecordBase[] CloneWithoutOpt(List<DnsRecordBase> records, int minTtl, int maxTtl)
         {
             if (records.Count == 0)
             {
@@ -334,7 +370,8 @@ namespace Mendako.Scripts.Default.Dns
                     continue;
                 }
 
-                list.Add(DnsRecordHelper.CloneRecord(r, r.TimeToLive));
+                var clamped = Math.Clamp(r.TimeToLive, minTtl, maxTtl);
+                list.Add(DnsRecordHelper.CloneRecord(r, clamped));
             }
 
             return [.. list];
@@ -343,13 +380,15 @@ namespace Mendako.Scripts.Default.Dns
         private static CachedDnsPayload ToCachedPayload(
             DnsMessage response,
             TimeSpan duration,
+            int minTtl,
+            int maxTtl,
             DomainName? questionName,
             RecordType recordType,
             RecordClass recordClass)
         {
-            var answers = CloneWithoutOpt(response.AnswerRecords);
-            var authorities = CloneWithoutOpt(response.AuthorityRecords);
-            var additionals = CloneWithoutOpt(response.AdditionalRecords);
+            var answers = CloneWithoutOpt(response.AnswerRecords, minTtl, maxTtl);
+            var authorities = CloneWithoutOpt(response.AuthorityRecords, minTtl, maxTtl);
+            var additionals = CloneWithoutOpt(response.AdditionalRecords, minTtl, maxTtl);
             var wireTemplate = duration > TimeSpan.Zero && questionName is not null
                 ? CachedWireTemplate.TryCreate(
                     questionName,

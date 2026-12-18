@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       preset:
-        description: 'Benchmark preset (quick ~5m, balanced ~25m, thorough ~45m)'
+        description: 'Benchmark preset (quick ~5m, balanced ~15m, thorough ~25m)'
         required: true
         type: choice
         default: 'balanced'
@@ -21,20 +21,15 @@ on:
         required: true
         default: '3'
       cooldown_secs:
-        description: 'Cooldown pause (seconds) between repeats (e.g. 120-420)'
+        description: 'Cooldown pause (seconds) between repeats inside each job'
         required: true
-        default: '120'
+        default: '30'
       upstream_delay_ms:
         description: 'Artificial delay on local mock upstream (ms)'
         required: true
         default: '0'
-      shuffle_servers:
-        description: 'Randomize server execution order in each repeat pass'
-        required: true
-        type: boolean
-        default: true
       seed:
-        description: 'RNG seed for reproducible shuffle order and Zipf/cold datasets'
+        description: 'RNG seed for reproducible Zipf/cold query datasets'
         required: true
         default: '42'
       bench_ref:
@@ -42,7 +37,7 @@ on:
         required: true
         default: 'benchmarks'
       compare_profiles:
-        description: 'Compare MENDAKO_PROFILE presets (performance, balanced, low-memory) in a parallel job'
+        description: 'Compare MENDAKO_PROFILE presets (performance, balanced, low-memory) in parallel per-profile jobs'
         required: false
         type: boolean
         default: true
@@ -51,7 +46,40 @@ jobs:
   prepare:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs:
+      servers_json: ${{ steps.matrix.outputs.servers_json }}
+      has_mendako: ${{ steps.matrix.outputs.has_mendako }}
+      profiles_json: ${{ steps.matrix.outputs.profiles_json }}
     steps:
+      - name: Compute server & profile matrix
+        id: matrix
+        shell: python3 {0}
+        run: |
+          import json
+          import os
+
+          allowed = ("mendako", "adguard", "technitium", "pihole", "coredns", "unbound")
+          raw = "${{ inputs.servers }}"
+          selected = []
+          for part in raw.split(","):
+              key = part.strip().lower()
+              if key in allowed and key not in selected:
+                  selected.append(key)
+
+          has_mendako = "mendako" in selected
+          compare_profiles = "${{ inputs.compare_profiles }}" == "true"
+          profiles = (
+              ["mendako-performance", "mendako-balanced", "mendako-low-memory"]
+              if (has_mendako and compare_profiles)
+              else []
+          )
+
+          out_path = os.environ["GITHUB_OUTPUT"]
+          with open(out_path, "a", encoding="utf-8") as fp:
+              fp.write(f"servers_json={json.dumps(selected)}\n")
+              fp.write(f"has_mendako={'true' if has_mendako else 'false'}\n")
+              fp.write(f"profiles_json={json.dumps(profiles)}\n")
+
       - name: Checkout Mendako target branch
         uses: actions/checkout@v4
 
@@ -103,6 +131,7 @@ jobs:
           go build -ldflags="-s -w" -o "${GITHUB_WORKSPACE}/_bundle/bin/mock-upstream" .
 
       - name: Log in to Docker Hub
+        if: steps.matrix.outputs.has_mendako == 'true'
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -114,9 +143,11 @@ jobs:
           fi
 
       - name: Set up Docker Buildx
+        if: steps.matrix.outputs.has_mendako == 'true'
         uses: docker/setup-buildx-action@v3
 
       - name: Build Mendako Docker image for benchmarks (with Rust/.NET/Node GHA cache)
+        if: steps.matrix.outputs.has_mendako == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -130,6 +161,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=bench-release
 
       - name: Export Mendako Docker image bundle
+        if: steps.matrix.outputs.has_mendako == 'true'
         run: |
           mkdir -p _bundle
           docker save mendako:bench | gzip -1 > _bundle/mendako-image.tar.gz
@@ -152,7 +184,7 @@ jobs:
 
   diagnostics:
     needs: prepare
-    if: contains(format(',{0},', inputs.servers), ',mendako,')
+    if: needs.prepare.outputs.has_mendako == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -239,17 +271,16 @@ jobs:
 
   benchmark:
     needs: prepare
+    if: needs.prepare.outputs.servers_json != '[]'
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        server: ${{ fromJSON(needs.prepare.outputs.servers_json) }}
     steps:
       - name: Clean noisy runner daemons, prune Docker & check headroom
         run: |
-          echo "=== Running services before cleanup ==="
-          systemctl list-units --type=service --state=running --no-pager || true
-          echo "=== Pre-existing Docker containers / images ==="
-          docker ps -a || true
-          docker images || true
-
           NOISY_SERVICES=(
             snapd.service snapd.socket
             unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
@@ -259,12 +290,10 @@ jobs:
           )
           for svc in "${NOISY_SERVICES[@]}"; do
             if systemctl is-active --quiet "$svc" 2>/dev/null; then
-              echo "Stopping noisy unit: $svc"
               sudo systemctl stop "$svc" || true
             fi
           done
 
-          # Remove any pre-existing containers/images before pulling target DNS servers
           CONTAINERS=$(docker ps -aq || true)
           if [ -n "$CONTAINERS" ]; then
             docker rm -f $CONTAINERS || true
@@ -289,12 +318,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends openssl util-linux
           chmod +x bench-work/bin/dnspyre bench-work/bin/mock-upstream
-          SERVERS=",${{ inputs.servers }},"
-          if [[ "$SERVERS" == *",mendako,"* ]] && [ -f bench-work/mendako-image.tar.gz ]; then
+          if [ "${{ matrix.server }}" = "mendako" ] && [ -f bench-work/mendako-image.tar.gz ]; then
             gunzip -c bench-work/mendako-image.tar.gz | docker load
           fi
 
       - name: Log in to Docker Hub
+        if: matrix.server != 'mendako'
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -305,17 +334,19 @@ jobs:
             echo "Docker Hub secrets not set, skipping login."
           fi
 
-      - name: Pre-pull selected competitor Docker images
+      - name: Pull target competitor Docker image
+        if: matrix.server != 'mendako'
         run: |
-          SERVERS=",${{ inputs.servers }},"
-          if [[ "$SERVERS" == *",adguard,"* ]]; then docker pull adguard/adguardhome:latest; fi
-          if [[ "$SERVERS" == *",technitium,"* ]]; then docker pull technitium/dns-server:latest; fi
-          if [[ "$SERVERS" == *",pihole,"* ]]; then docker pull pihole/pihole:latest; fi
-          if [[ "$SERVERS" == *",coredns,"* ]]; then docker pull coredns/coredns:latest; fi
-          if [[ "$SERVERS" == *",unbound,"* ]]; then docker pull mvance/unbound:latest; fi
+          case "${{ matrix.server }}" in
+            adguard)    docker pull adguard/adguardhome:latest ;;
+            technitium) docker pull technitium/dns-server:latest ;;
+            pihole)     docker pull pihole/pihole:latest ;;
+            coredns)    docker pull coredns/coredns:latest ;;
+            unbound)    docker pull mvance/unbound:latest ;;
+          esac
           sync
 
-      - name: Detect CPU topology & run benchmark passes on single VM
+      - name: Detect CPU topology & run single-server benchmark
         run: |
           TOTAL_CPUS=$(nproc)
           if [ "$TOTAL_CPUS" -ge 4 ]; then
@@ -329,43 +360,54 @@ jobs:
             LOAD_CPUS="0"
           fi
           echo "Using SERVER_CPUS=${SERVER_CPUS}, LOAD_CPUS=${LOAD_CPUS}"
-
-          SHUFFLE_FLAG="--shuffle-servers"
-          if [ "${{ inputs.shuffle_servers }}" != "true" ]; then
-            SHUFFLE_FLAG="--no-shuffle-servers"
-          fi
+          lscpu || true
 
           mkdir -p bench-results
           python3 bench-work/scripts/run_benchmarks.py \
             --work-dir bench-work \
             --out-dir bench-results \
+            --summary-name "summary_${{ matrix.server }}.json" \
+            --step-summary "$GITHUB_STEP_SUMMARY" \
             --preset "${{ inputs.preset }}" \
-            --servers "${{ inputs.servers }}" \
+            --servers "${{ matrix.server }}" \
             --repeats "${{ inputs.repeats }}" \
             --cooldown-secs "${{ inputs.cooldown_secs }}" \
             --upstream-delay-ms "${{ inputs.upstream_delay_ms }}" \
             --seed "${{ inputs.seed }}" \
-            "$SHUFFLE_FLAG" \
+            --no-shuffle-servers \
             --server-cpus "${SERVER_CPUS}" \
             --load-cpus "${LOAD_CPUS}" \
             --dnspyre-bin "${PWD}/bench-work/bin/dnspyre" \
             --mock-upstream-bin "${PWD}/bench-work/bin/mock-upstream" \
             --mendako-image "mendako:bench"
 
-      - name: Upload raw benchmark JSON
+      - name: Upload individual server benchmark JSON
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: raw-results-${{ github.run_id }}
-          path: bench-results
+          name: raw-server-${{ matrix.server }}-${{ github.run_id }}
+          path: bench-results/summary_${{ matrix.server }}.json
           retention-days: 3
 
   profiles:
     needs: prepare
-    if: inputs.compare_profiles != false && contains(format(',{0},', inputs.servers), ',mendako,')
+    if: inputs.compare_profiles != false && needs.prepare.outputs.has_mendako == 'true' && needs.prepare.outputs.profiles_json != '[]'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ${{ fromJSON(needs.prepare.outputs.profiles_json) }}
     steps:
+      - name: Clean noisy runner daemons & prune Docker
+        run: |
+          CONTAINERS=$(docker ps -aq || true)
+          if [ -n "$CONTAINERS" ]; then
+            docker rm -f $CONTAINERS || true
+          fi
+          docker system prune -af --volumes || true
+          sudo swapoff -a || true
+
       - name: Download prepared bundle
         uses: actions/download-artifact@v4
         with:
@@ -386,7 +428,7 @@ jobs:
             gunzip -c bench-work/mendako-image.tar.gz | docker load
           fi
 
-      - name: Compare Mendako GC & memory profiles
+      - name: Run Mendako profile benchmark
         run: |
           TOTAL_CPUS=$(nproc)
           if [ "$TOTAL_CPUS" -ge 4 ]; then
@@ -400,14 +442,16 @@ jobs:
             LOAD_CPUS="0"
           fi
           echo "Using SERVER_CPUS=${SERVER_CPUS}, LOAD_CPUS=${LOAD_CPUS}"
+          lscpu || true
 
           mkdir -p profile-results
           python3 bench-work/scripts/run_benchmarks.py \
             --work-dir bench-work \
             --out-dir profile-results \
-            --summary-name profiles_summary.json \
+            --summary-name "profile_${{ matrix.profile }}.json" \
+            --step-summary "$GITHUB_STEP_SUMMARY" \
             --preset "${{ inputs.preset }}" \
-            --servers "mendako-performance,mendako-balanced,mendako-low-memory" \
+            --servers "${{ matrix.profile }}" \
             --repeats "${{ inputs.repeats }}" \
             --cooldown-secs 15 \
             --upstream-delay-ms "${{ inputs.upstream_delay_ms }}" \
@@ -419,12 +463,12 @@ jobs:
             --mock-upstream-bin "${PWD}/bench-work/bin/mock-upstream" \
             --mendako-image "mendako:bench"
 
-      - name: Upload Mendako profile comparison results
+      - name: Upload Mendako profile result JSON
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: profiles-results-${{ github.run_id }}
-          path: profile-results
+          name: raw-profile-${{ matrix.profile }}-${{ github.run_id }}
+          path: profile-results/profile_${{ matrix.profile }}.json
           retention-days: 3
 
   report:
@@ -440,12 +484,13 @@ jobs:
           path: bench-work
           pattern: scripts/**
 
-      - name: Download raw benchmark results
+      - name: Download individual server results
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          name: raw-results-${{ github.run_id }}
-          path: bench-results
+          pattern: raw-server-*-${{ github.run_id }}
+          path: bench-results/servers
+          merge-multiple: true
 
       - name: Download standalone diagnostics results
         continue-on-error: true
@@ -454,32 +499,35 @@ jobs:
           name: diag-results-${{ github.run_id }}
           path: bench-results
 
-      - name: Download Mendako profiles results
+      - name: Download Mendako profile results
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          name: profiles-results-${{ github.run_id }}
-          path: bench-results
+          pattern: raw-profile-*-${{ github.run_id }}
+          path: bench-results/profiles
+          merge-multiple: true
 
       - name: Set up Python & plotting libraries
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Generate Python charts, Markdown & PDF report
+      - name: Merge per-server results & generate charts, Markdown & PDF reports
         run: |
           python3 -m pip install -r bench-work/scripts/requirements.txt
+          ls -la bench-results bench-results/servers bench-results/profiles || true
+          python3 bench-work/scripts/plot_results.py --results-dir bench-results --lang both
           if [ -f bench-results/summary.json ] || [ -f bench-results/profiles_summary.json ]; then
-            python3 bench-work/scripts/plot_results.py --results-dir bench-results --lang both
             {
-              echo "> **PDF-отчёты и графики (RU + EN)** сохранены в артефакте **\`dns-benchmark-results-${{ inputs.preset }}-${{ github.run_id }}\`** внизу страницы этого запуска (блок **Artifacts**)."
+              echo "> **PDF-отчёты, графики (RU + EN) и JSON каждого сервера** сохранены в артефакте **\`dns-benchmark-results-${{ inputs.preset }}-${{ github.run_id }}\`** внизу страницы этого запуска (блок **Artifacts**)."
               echo ""
             } >> "$GITHUB_STEP_SUMMARY"
             if [ -f bench-results/REPORT.md ]; then
               cat bench-results/REPORT.md >> "$GITHUB_STEP_SUMMARY"
             fi
           else
-            echo "summary.json missing; benchmark job did not finish cleanly." >> "$GITHUB_STEP_SUMMARY"
+            echo "No benchmark summaries produced; all benchmark jobs failed or were skipped." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
 
       - name: Upload charts & benchmark report artifacts
@@ -490,6 +538,7 @@ jobs:
           path: |
             bench-results/**/*.png
             bench-results/*.json
+            bench-results/**/*.json
             bench-results/**/*.md
             bench-results/**/*.pdf
             bench-results/REPORT.md

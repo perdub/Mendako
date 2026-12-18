@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Net.Sockets;
 using System.Text;
@@ -402,8 +403,192 @@ namespace Mendako.Dns
                 CAARecord caa => new CAARecord(name, ttl, caa.Flags, caa.Tag, caa.Value),
                 HttpsRecord https => new HttpsRecord(name, ttl, https.Priority, https.Target, https.Parameters),
                 SvcBRecord svcb => new SvcBRecord(name, ttl, svcb.Priority, svcb.Target, svcb.Parameters),
+                DNameRecord dname => new DNameRecord(name, ttl, dname.Target),
+                RrSigRecord rrsig => new RrSigRecord(
+                    name,
+                    rrsig.RecordClass,
+                    ttl,
+                    rrsig.TypeCovered,
+                    rrsig.Algorithm,
+                    rrsig.Labels,
+                    rrsig.OriginalTimeToLive,
+                    rrsig.SignatureExpiration,
+                    rrsig.SignatureInception,
+                    rrsig.KeyTag,
+                    rrsig.SignersName,
+                    rrsig.Signature),
+                DnsKeyRecord dnskey => new DnsKeyRecord(
+                    name,
+                    dnskey.RecordClass,
+                    ttl,
+                    dnskey.Flags,
+                    dnskey.Protocol,
+                    dnskey.Algorithm,
+                    dnskey.PublicKey,
+                    dnskey.PrivateKey),
+                DsRecord ds => new DsRecord(name, ds.RecordClass, ttl, ds.KeyTag, ds.Algorithm, ds.DigestType, ds.Digest),
+                CDnsKeyRecord cdnskey => new CDnsKeyRecord(
+                    name,
+                    cdnskey.RecordClass,
+                    ttl,
+                    cdnskey.Flags,
+                    cdnskey.Protocol,
+                    cdnskey.Algorithm,
+                    cdnskey.PublicKey,
+                    cdnskey.PrivateKey),
+                CDsRecord cds => new CDsRecord(name, cds.RecordClass, ttl, cds.KeyTag, cds.Algorithm, cds.DigestType, cds.Digest),
+                NSecRecord nsec => new NSecRecord(name, nsec.RecordClass, ttl, nsec.NextDomainName, nsec.Types),
+                NSec3Record nsec3 => new NSec3Record(
+                    name,
+                    nsec3.RecordClass,
+                    ttl,
+                    nsec3.HashAlgorithm,
+                    nsec3.Flags,
+                    nsec3.Iterations,
+                    nsec3.Salt,
+                    nsec3.NextHashedOwner,
+                    nsec3.Types),
+                NSec3ParamRecord nsec3Param => new NSec3ParamRecord(
+                    name,
+                    nsec3Param.RecordClass,
+                    ttl,
+                    nsec3Param.HashAlgorithm,
+                    nsec3Param.Flags,
+                    nsec3Param.Iterations,
+                    nsec3Param.Salt),
+                TlsaRecord tlsa => new TlsaRecord(
+                    name,
+                    ttl,
+                    tlsa.CertificateUsage,
+                    tlsa.Selector,
+                    tlsa.MatchingType,
+                    tlsa.CertificateAssociationData),
+                NaptrRecord naptr => new NaptrRecord(
+                    name,
+                    ttl,
+                    naptr.Order,
+                    naptr.Preference,
+                    naptr.Flags,
+                    naptr.Services,
+                    naptr.RegExp,
+                    naptr.Replacement),
+                SshFpRecord sshfp => new SshFpRecord(name, ttl, sshfp.Algorithm, sshfp.FingerPrintType, sshfp.FingerPrint),
+                UriRecord uri => new UriRecord(name, ttl, uri.Priority, uri.Weight, uri.Target),
+                UnknownRecord unknown => new UnknownRecord(name, unknown.RecordType, unknown.RecordClass, ttl, unknown.RecordData),
                 _ => record,
             };
+        }
+
+        public static int ComputeAdjustedTtl(int currentTtl, int minTtl, int maxTtl, int overrideTtl)
+        {
+            if (overrideTtl > 0)
+            {
+                return overrideTtl;
+            }
+
+            var ttl = Math.Max(0, currentTtl);
+            if (minTtl > 0 && ttl < minTtl)
+            {
+                ttl = minTtl;
+            }
+
+            if (maxTtl > 0 && ttl > maxTtl)
+            {
+                ttl = maxTtl;
+            }
+
+            return ttl;
+        }
+
+        /// <summary>
+        /// Rewrites TTL fields in-place across Answer, Authority, and Additional sections (excluding OPT)
+        /// of a DNS wire-format message.
+        /// </summary>
+        public static bool TryRewriteWireTtls(Span<byte> wirePacket, int minTtl, int maxTtl, int overrideTtl)
+        {
+            if (wirePacket.Length < 12)
+            {
+                return false;
+            }
+
+            var qdCount = BinaryPrimitives.ReadUInt16BigEndian(wirePacket[4..]);
+            var rrCount = BinaryPrimitives.ReadUInt16BigEndian(wirePacket[6..])
+                + BinaryPrimitives.ReadUInt16BigEndian(wirePacket[8..])
+                + BinaryPrimitives.ReadUInt16BigEndian(wirePacket[10..]);
+
+            var offset = 12;
+            for (var q = 0; q < qdCount; q++)
+            {
+                if (!TrySkipWireDomainName(wirePacket, ref offset) || offset + 4 > wirePacket.Length)
+                {
+                    return false;
+                }
+
+                offset += 4; // QTYPE + QCLASS
+            }
+
+            for (var i = 0; i < rrCount; i++)
+            {
+                if (!TrySkipWireDomainName(wirePacket, ref offset) || offset + 10 > wirePacket.Length)
+                {
+                    return false;
+                }
+
+                var rrType = BinaryPrimitives.ReadUInt16BigEndian(wirePacket[offset..]);
+                var rdLength = BinaryPrimitives.ReadUInt16BigEndian(wirePacket[(offset + 8)..]);
+                if (offset + 10 + rdLength > wirePacket.Length)
+                {
+                    return false;
+                }
+
+                if (rrType != (ushort)RecordType.Opt)
+                {
+                    var currentTtl = BinaryPrimitives.ReadInt32BigEndian(wirePacket[(offset + 4)..]);
+                    var nextTtl = ComputeAdjustedTtl(currentTtl, minTtl, maxTtl, overrideTtl);
+                    if (nextTtl != currentTtl)
+                    {
+                        BinaryPrimitives.WriteInt32BigEndian(wirePacket[(offset + 4)..], nextTtl);
+                    }
+                }
+
+                offset += 10 + rdLength;
+            }
+
+            return true;
+        }
+
+        private static bool TrySkipWireDomainName(ReadOnlySpan<byte> packet, ref int offset)
+        {
+            var steps = 0;
+            while (offset < packet.Length)
+            {
+                var len = packet[offset];
+                if (len == 0)
+                {
+                    offset++;
+                    return true;
+                }
+
+                if ((len & 0xC0) == 0xC0)
+                {
+                    if (offset + 2 > packet.Length)
+                    {
+                        return false;
+                    }
+
+                    offset += 2;
+                    return true;
+                }
+
+                if ((len & 0xC0) != 0 || offset + 1 + len > packet.Length || ++steps > 128)
+                {
+                    return false;
+                }
+
+                offset += 1 + len;
+            }
+
+            return false;
         }
 
         private static List<string> Tokenize(string input)

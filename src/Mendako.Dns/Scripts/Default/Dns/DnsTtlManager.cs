@@ -24,19 +24,23 @@ namespace Mendako.Scripts.Default.Dns
 
         public override async ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
         {
-            if (dnsContext.Response is null && Next is not null)
+            if (dnsContext.Response is null && !dnsContext.HasPreEncodedResponse && Next is not null)
             {
                 await Next.Process(dnsContext, cancellationToken).ConfigureAwait(false);
             }
 
-            if (dnsContext.Response is null)
+            if (dnsContext.Response is not null)
             {
+                RewriteRecordList(dnsContext.Response.AnswerRecords);
+                RewriteRecordList(dnsContext.Response.AuthorityRecords);
+                RewriteRecordList(dnsContext.Response.AdditionalRecords);
                 return;
             }
 
-            RewriteRecordList(dnsContext.Response.AnswerRecords);
-            RewriteRecordList(dnsContext.Response.AuthorityRecords);
-            RewriteRecordList(dnsContext.Response.AdditionalRecords);
+            if (dnsContext.TryGetPreEncodedPayload(out var wirePayload))
+            {
+                DnsRecordHelper.TryRewriteWireTtls(wirePayload, MinTtl, MaxTtl, OverrideTtl);
+            }
         }
 
         private void RewriteRecordList(List<DnsRecordBase> records)
@@ -49,33 +53,12 @@ namespace Mendako.Scripts.Default.Dns
                     continue;
                 }
 
-                var nextTtl = ComputeAdjustedTtl(record.TimeToLive);
+                var nextTtl = DnsRecordHelper.ComputeAdjustedTtl(record.TimeToLive, MinTtl, MaxTtl, OverrideTtl);
                 if (nextTtl != record.TimeToLive)
                 {
                     records[i] = DnsRecordHelper.CloneRecord(record, nextTtl);
                 }
             }
-        }
-
-        private int ComputeAdjustedTtl(int currentTtl)
-        {
-            if (OverrideTtl > 0)
-            {
-                return OverrideTtl;
-            }
-
-            var ttl = Math.Max(0, currentTtl);
-            if (MinTtl > 0 && ttl < MinTtl)
-            {
-                ttl = MinTtl;
-            }
-
-            if (MaxTtl > 0 && ttl > MaxTtl)
-            {
-                ttl = MaxTtl;
-            }
-
-            return ttl;
         }
     }
 }
