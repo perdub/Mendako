@@ -95,7 +95,7 @@ class HttpSession:
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
 
     def request_json(
-        self, method: str, path: str, body: dict | list | None = None, timeout: int = 15
+        self, method: str, path: str, body: dict | list | None = None, timeout: int = 45
     ) -> dict | list | None:
         data = None
         headers = {}

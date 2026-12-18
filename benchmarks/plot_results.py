@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import statistics
 from typing import Any
 
 import matplotlib
@@ -1604,14 +1605,11 @@ def _host_spec_rows(
     tr: dict[str, Any],
     profiles_summary: dict[str, Any] | None = None,
 ) -> list[list[str]]:
-    """Build hardware & CPU specification rows for each server (and profile if available)."""
+    """Build hardware & CPU specification rows for each pass runner or server."""
     rows: list[list[str]] = []
     default_host = meta.get("host") or {}
 
-    def add_entry(label: str, srv: dict[str, Any], fallback_host: dict[str, Any]) -> None:
-        h = srv.get("host") or fallback_host
-        if not h:
-            return
+    def format_row(label: str, h: dict[str, Any], scpu: Any) -> list[str]:
         cpu_model = str(h.get("cpu_model") or "—")
         cores = h.get("cpu_cores_total") or "?"
         mhz = float(h.get("cpu_mhz") or 0)
@@ -1624,21 +1622,63 @@ def _host_spec_rows(
         ram_str = f"{ram:.1f} {tr['host_ram']}" if ram > 0 else "—"
         os_str = str(h.get("os") or "—")
         hostname = str(h.get("hostname") or "—")
-        scpu = srv.get("server_cpus") or meta.get("server_cpus") or "?"
-        rows.append([
+        return [
             label,
             cpu_model,
             f"{core_spec} (pin {scpu})",
             isa_hv,
             f"{ram_str}, {os_str} ({hostname})",
-        ])
+        ]
 
-    for key, srv in servers.items():
-        add_entry(str(srv.get("display_name") or key), srv, default_host)
+    pass_hosts = meta.get("pass_hosts") or []
+    if pass_hosts:
+        for ph in pass_hosts:
+            h = ph.get("host") or default_host
+            if h:
+                rows.append(
+                    format_row(
+                        f"Pass #{ph.get('pass_index', '?')}",
+                        h,
+                        ph.get("server_cpus") or meta.get("server_cpus") or "?",
+                    )
+                )
+    else:
+        for key, srv in servers.items():
+            h = srv.get("host") or default_host
+            if h:
+                rows.append(
+                    format_row(
+                        str(srv.get("display_name") or key),
+                        h,
+                        srv.get("server_cpus") or meta.get("server_cpus") or "?",
+                    )
+                )
 
-    prof_meta_host = (profiles_summary or {}).get("meta", {}).get("host") or default_host
-    for key, srv in _ordered_profile_items((profiles_summary or {}).get("servers") or {}):
-        add_entry(str(srv.get("display_name") or key), srv, prof_meta_host)
+    prof_meta = (profiles_summary or {}).get("meta") or {}
+    prof_pass_hosts = prof_meta.get("pass_hosts") or []
+    if prof_pass_hosts:
+        for ph in prof_pass_hosts:
+            h = ph.get("host") or prof_meta.get("host") or default_host
+            if h:
+                rows.append(
+                    format_row(
+                        f"Profiles Pass #{ph.get('pass_index', '?')}",
+                        h,
+                        ph.get("server_cpus") or prof_meta.get("server_cpus") or "?",
+                    )
+                )
+    elif not pass_hosts:
+        prof_meta_host = prof_meta.get("host") or default_host
+        for key, srv in _ordered_profile_items((profiles_summary or {}).get("servers") or {}):
+            h = srv.get("host") or prof_meta_host
+            if h:
+                rows.append(
+                    format_row(
+                        str(srv.get("display_name") or key),
+                        h,
+                        srv.get("server_cpus") or prof_meta.get("server_cpus") or "?",
+                    )
+                )
 
     return rows
 
@@ -1651,8 +1691,18 @@ def _individual_pass_sections(servers: dict[str, Any], meta: dict[str, Any], tr:
         passes = srv.get("passes") or []
         if not passes:
             continue
-        host = srv.get("host") or default_host
-        cpu_line = f"{tr['indiv_cpu']}: {_format_cpu_short(host)} | pin={srv.get('server_cpus') or meta.get('server_cpus', '?')}"
+        pass_cpu_parts: list[str] = []
+        distinct_models: set[str] = set()
+        for p in passes:
+            ph = p.get("host") or srv.get("host") or default_host
+            if ph:
+                distinct_models.add(str(ph.get("cpu_model") or ""))
+                pass_cpu_parts.append(f"#{p.get('pass_index', '?')}: {_format_cpu_short(ph)}")
+        if len(distinct_models) > 1 and pass_cpu_parts:
+            cpu_line = f"{tr['indiv_cpu']}: " + " | ".join(pass_cpu_parts)
+        else:
+            host = (passes[0].get("host") if passes else None) or srv.get("host") or default_host
+            cpu_line = f"{tr['indiv_cpu']}: {_format_cpu_short(host)} | pin={srv.get('server_cpus') or meta.get('server_cpus', '?')}"
         rows: list[list[str]] = []
         for p in passes:
             pc = p.get("cold") or {}
@@ -1680,6 +1730,15 @@ def _individual_pass_sections(servers: dict[str, Any], meta: dict[str, Any], tr:
 
 def _format_host_lines(meta: dict[str, Any], tr: dict[str, Any], servers: dict[str, Any] | None = None) -> list[str]:
     host = meta.get("host") or {}
+    pass_hosts = meta.get("pass_hosts") or []
+    if pass_hosts:
+        unique_cpus = {
+            str((ph.get("host") or {}).get("cpu_model") or "")
+            for ph in pass_hosts
+            if (ph.get("host") or {}).get("cpu_model")
+        }
+        if len(unique_cpus) > 1:
+            return [f"{tr['host_hdr']}: {tr['host_multi_cpu'].format(n=len(unique_cpus))}"]
     if servers:
         unique_cpus = {
             str((srv.get("host") or {}).get("cpu_model") or "")
@@ -2441,6 +2500,179 @@ def render_language_bundle(
     return len(chart_entries)
 
 
+_STD_KEYS = {
+    "qps", "mean_ms", "p50_ms", "p99_ms",
+    "avg_cpu_pct", "peak_rss_mb", "cache_hit_ratio_pct",
+}
+
+
+def _aggregate_metric_dicts(samples: list[dict[str, Any]]) -> dict[str, Any]:
+    if not samples:
+        return {}
+    agg: dict[str, Any] = {}
+    all_keys: list[str] = []
+    seen_keys: set[str] = set()
+    for s in samples:
+        for k in s:
+            if k not in seen_keys:
+                seen_keys.add(k)
+                all_keys.append(k)
+
+    for k in all_keys:
+        if k.endswith("_std"):
+            continue
+        vals = [s[k] for s in samples if k in s]
+        if not vals:
+            continue
+        if isinstance(vals[0], (int, float)) and not isinstance(vals[0], bool):
+            nums = [float(v) for v in vals]
+            agg[k] = round(statistics.mean(nums), 3)
+            if k in _STD_KEYS:
+                agg[f"{k}_std"] = round(statistics.stdev(nums), 3) if len(nums) > 1 else 0.0
+        elif isinstance(vals[0], dict):
+            sub_keys: list[str] = []
+            seen_sub: set[str] = set()
+            for d in vals:
+                if isinstance(d, dict):
+                    for sk in d:
+                        if sk not in seen_sub:
+                            seen_sub.add(sk)
+                            sub_keys.append(sk)
+            sub_agg: dict[str, Any] = {}
+            for sk in sub_keys:
+                sub_nums = [
+                    float(d[sk])
+                    for d in vals
+                    if isinstance(d, dict) and sk in d and isinstance(d[sk], (int, float)) and not isinstance(d[sk], bool)
+                ]
+                if sub_nums:
+                    sub_agg[sk] = round(statistics.mean(sub_nums), 3)
+            agg[k] = sub_agg
+        else:
+            agg[k] = vals[0]
+    return agg
+
+
+def _merge_pass_json_files(files: list[Path], ordered_keys: tuple[str, ...]) -> dict[str, Any] | None:
+    if not files:
+        return None
+    parsed_files: list[tuple[int, dict[str, Any]]] = []
+    for idx, fp in enumerate(sorted(files), start=1):
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+        except Exception as exc:
+            print(f"[warn] failed to read {fp}: {exc}")
+            continue
+        p_idx = int((data.get("meta") or {}).get("pass_index") or idx)
+        parsed_files.append((p_idx, data))
+    if not parsed_files:
+        return None
+    parsed_files.sort(key=lambda item: item[0])
+
+    merged_meta = dict(parsed_files[0][1].get("meta") or {})
+    pass_hosts: list[dict[str, Any]] = []
+    per_server_entries: dict[str, list[tuple[int, dict[str, Any], dict[str, Any]]]] = {}
+
+    for p_idx, data in parsed_files:
+        meta = data.get("meta") or {}
+        host = meta.get("host") or {}
+        pass_hosts.append({
+            "pass_index": p_idx,
+            "host": host,
+            "server_cpus": meta.get("server_cpus") or merged_meta.get("server_cpus"),
+            "load_cpus": meta.get("load_cpus") or merged_meta.get("load_cpus"),
+            "timestamp_utc": meta.get("timestamp_utc") or "",
+        })
+        for srv_key, srv_data in (data.get("servers") or {}).items():
+            if isinstance(srv_data, dict):
+                per_server_entries.setdefault(srv_key, []).append((p_idx, srv_data, meta))
+
+    if not per_server_entries:
+        return None
+
+    raw_servers: dict[str, Any] = {}
+    for srv_key, entries in per_server_entries.items():
+        display_name = str(entries[0][1].get("display_name") or srv_key)
+        startup_vals = [float(s.get("startup_ms", 0) or 0) for _, s, _ in entries]
+        idle_vals = [float(s.get("idle_rss_mb", 0) or 0) for _, s, _ in entries]
+
+        ramp_by_target: dict[int, list[dict[str, Any]]] = {}
+        for _, s, _ in entries:
+            for step in s.get("ramp") or []:
+                if isinstance(step, dict) and "target_rps" in step:
+                    ramp_by_target.setdefault(int(step["target_rps"]), []).append(step)
+        agg_ramp = []
+        for target_rps in sorted(ramp_by_target):
+            r_entry = _aggregate_metric_dicts(ramp_by_target[target_rps])
+            r_entry["target_rps"] = target_rps
+            agg_ramp.append(r_entry)
+
+        all_protos: set[str] = set()
+        for _, s, _ in entries:
+            all_protos.update((s.get("transports") or {}).keys())
+        agg_transports: dict[str, Any] = {}
+        for proto in sorted(all_protos):
+            valid = [
+                s["transports"][proto]
+                for _, s, _ in entries
+                if isinstance((s.get("transports") or {}).get(proto), dict) and "qps" in s["transports"][proto]
+            ]
+            if valid:
+                agg_transports[proto] = _aggregate_metric_dicts(valid)
+
+        individual_passes: list[dict[str, Any]] = []
+        for p_idx, s, p_meta in entries:
+            p_list = s.get("passes") or []
+            if p_list and isinstance(p_list[0], dict):
+                p_item = dict(p_list[0])
+            else:
+                p_item = {
+                    "display_name": display_name,
+                    "startup_ms": s.get("startup_ms", 0.0),
+                    "idle_rss_mb": s.get("idle_rss_mb", 0.0),
+                    "cold": s.get("cold") or {},
+                    "hot": s.get("hot") or {},
+                    "transports": s.get("transports") or {},
+                    "ramp": s.get("ramp") or [],
+                }
+            p_item["pass_index"] = p_idx
+            if "host" not in p_item:
+                p_item["host"] = s.get("host") or p_meta.get("host") or {}
+            if "server_cpus" not in p_item:
+                p_item["server_cpus"] = s.get("server_cpus") or p_meta.get("server_cpus")
+            individual_passes.append(p_item)
+
+        raw_servers[srv_key] = {
+            "display_name": display_name,
+            "repeats": len(entries),
+            "startup_ms": round(statistics.mean(startup_vals), 2),
+            "startup_ms_std": round(statistics.stdev(startup_vals), 2) if len(startup_vals) > 1 else 0.0,
+            "idle_rss_mb": round(statistics.mean(idle_vals), 2),
+            "idle_rss_mb_std": round(statistics.stdev(idle_vals), 2) if len(idle_vals) > 1 else 0.0,
+            "cold": _aggregate_metric_dicts([s["cold"] for _, s, _ in entries if s.get("cold")]),
+            "hot": _aggregate_metric_dicts([s["hot"] for _, s, _ in entries if s.get("hot")]),
+            "ramp": agg_ramp,
+            "transports": agg_transports,
+            "passes": individual_passes,
+            "host": entries[0][1].get("host") or entries[0][2].get("host") or {},
+            "server_cpus": entries[0][1].get("server_cpus") or entries[0][2].get("server_cpus"),
+            "load_cpus": entries[0][1].get("load_cpus") or entries[0][2].get("load_cpus"),
+        }
+
+    ordered_servers: dict[str, Any] = {}
+    for k in ordered_keys:
+        if k in raw_servers:
+            ordered_servers[k] = raw_servers[k]
+    for k, v in raw_servers.items():
+        if k not in ordered_servers:
+            ordered_servers[k] = v
+
+    merged_meta["repeats"] = len(parsed_files)
+    merged_meta["execution_mode"] = "parallel-per-pass"
+    merged_meta["pass_hosts"] = pass_hosts
+    return {"meta": merged_meta, "servers": ordered_servers}
+
+
 def _merge_split_json_files(files: list[Path], ordered_keys: tuple[str, ...]) -> dict[str, Any] | None:
     if not files:
         return None
@@ -2473,24 +2705,42 @@ def _merge_split_json_files(files: list[Path], ordered_keys: tuple[str, ...]) ->
 
 
 def merge_split_summaries(results_dir: Path) -> None:
-    """Merge per-server and per-profile JSON artifacts if unified summaries are absent."""
+    """Merge per-pass or per-server JSON artifacts if unified summaries are absent."""
     summary_path = results_dir / "summary.json"
     if not summary_path.exists():
-        srv_files = list((results_dir / "servers").rglob("summary_*.json")) if (results_dir / "servers").exists() else []
-        srv_files += list(results_dir.glob("summary_*.json"))
-        merged = _merge_split_json_files(srv_files, _CANONICAL_SERVER_ORDER)
+        pass_files = list((results_dir / "passes").rglob("pass_*.json")) if (results_dir / "passes").exists() else []
+        pass_files += list(results_dir.glob("pass_*.json"))
+        merged = _merge_pass_json_files(pass_files, _CANONICAL_SERVER_ORDER)
         if merged:
             summary_path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
-            print(f"Merged {len(merged['servers'])} per-server summaries into {summary_path}")
+            print(f"Merged {len(pass_files)} per-pass summaries into {summary_path}")
+        else:
+            srv_files = list((results_dir / "servers").rglob("summary_*.json")) if (results_dir / "servers").exists() else []
+            srv_files += list(results_dir.glob("summary_*.json"))
+            merged = _merge_split_json_files(srv_files, _CANONICAL_SERVER_ORDER)
+            if merged:
+                summary_path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+                print(f"Merged {len(merged['servers'])} per-server summaries into {summary_path}")
 
     profiles_path = results_dir / "profiles_summary.json"
     if not profiles_path.exists():
-        prof_files = list((results_dir / "profiles").rglob("profile_*.json")) if (results_dir / "profiles").exists() else []
-        prof_files += list(results_dir.glob("profile_*.json"))
-        merged_prof = _merge_split_json_files(prof_files, _PROFILE_ORDER)
+        prof_pass_files = (
+            list((results_dir / "profile_passes").rglob("profile_pass_*.json"))
+            if (results_dir / "profile_passes").exists()
+            else []
+        )
+        prof_pass_files += list(results_dir.glob("profile_pass_*.json"))
+        merged_prof = _merge_pass_json_files(prof_pass_files, _PROFILE_ORDER)
         if merged_prof:
             profiles_path.write_text(json.dumps(merged_prof, indent=2), encoding="utf-8")
-            print(f"Merged {len(merged_prof['servers'])} per-profile summaries into {profiles_path}")
+            print(f"Merged {len(prof_pass_files)} per-pass profile summaries into {profiles_path}")
+        else:
+            prof_files = list((results_dir / "profiles").rglob("profile_*.json")) if (results_dir / "profiles").exists() else []
+            prof_files += list(results_dir.glob("profile_*.json"))
+            merged_prof = _merge_split_json_files(prof_files, _PROFILE_ORDER)
+            if merged_prof:
+                profiles_path.write_text(json.dumps(merged_prof, indent=2), encoding="utf-8")
+                print(f"Merged {len(merged_prof['servers'])} per-profile summaries into {profiles_path}")
 
 
 def main() -> None:

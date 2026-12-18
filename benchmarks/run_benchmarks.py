@@ -678,7 +678,14 @@ def run_one_pass_for_server(
     return result
 
 
-def summarize_individual_pass(pass_idx: int, p: dict[str, Any]) -> dict[str, Any]:
+def summarize_individual_pass(
+    pass_idx: int,
+    p: dict[str, Any],
+    host_info: dict[str, Any] | None = None,
+    server_cpus: str | None = None,
+    load_cpus: str | None = None,
+    timestamp_utc: str | None = None,
+) -> dict[str, Any]:
     """Extract compact per-pass metrics without oversized sample timelines."""
     def pick_stage(d: dict[str, Any]) -> dict[str, Any]:
         if not d:
@@ -693,7 +700,7 @@ def summarize_individual_pass(pass_idx: int, p: dict[str, Any]) -> dict[str, Any
         )
         return {k: d[k] for k in keys if k in d}
 
-    return {
+    entry: dict[str, Any] = {
         "pass_index": pass_idx,
         "display_name": p.get("display_name", ""),
         "startup_ms": p.get("startup_ms", 0.0),
@@ -713,6 +720,15 @@ def summarize_individual_pass(pass_idx: int, p: dict[str, Any]) -> dict[str, Any
             for s in (p.get("ramp") or [])
         ],
     }
+    if host_info:
+        entry["host"] = host_info
+    if server_cpus:
+        entry["server_cpus"] = server_cpus
+    if load_cpus:
+        entry["load_cpus"] = load_cpus
+    if timestamp_utc:
+        entry["timestamp_utc"] = timestamp_utc
+    return entry
 
 
 def aggregate_server_passes(
@@ -721,6 +737,7 @@ def aggregate_server_passes(
     server_cpus: str | None = None,
     load_cpus: str | None = None,
     timestamp_utc: str | None = None,
+    pass_index_start: int = 1,
 ) -> dict[str, Any]:
     if not passes:
         return {}
@@ -763,7 +780,17 @@ def aggregate_server_passes(
         "hot": aggregate_metrics([p["hot"] for p in passes if p.get("hot")]),
         "ramp": agg_ramp,
         "transports": agg_transports,
-        "passes": [summarize_individual_pass(i + 1, p) for i, p in enumerate(passes)],
+        "passes": [
+            summarize_individual_pass(
+                pass_index_start + i,
+                p,
+                host_info=host_info,
+                server_cpus=server_cpus,
+                load_cpus=load_cpus,
+                timestamp_utc=timestamp_utc,
+            )
+            for i, p in enumerate(passes)
+        ],
     }
     if host_info:
         out["host"] = host_info
@@ -831,6 +858,7 @@ def main() -> None:
     )
     parser.add_argument("--transports", default="udp,tcp,dot,doh,doq")
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--pass-index", type=int, default=1)
     parser.add_argument("--cooldown-secs", type=int, default=30)
     parser.add_argument("--shuffle-servers", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--seed", type=int, default=42)
@@ -974,6 +1002,7 @@ def main() -> None:
             "meta": {
                 "preset": preset,
                 "repeats": args.repeats,
+                "pass_index": args.pass_index,
                 "cooldown_secs": args.cooldown_secs,
                 "shuffle_servers": args.shuffle_servers,
                 "seed": args.seed,
@@ -992,6 +1021,7 @@ def main() -> None:
                     server_cpus=args.server_cpus,
                     load_cpus=args.load_cpus,
                     timestamp_utc=ts_utc,
+                    pass_index_start=args.pass_index,
                 )
                 for s, passes in passes_by_server.items()
                 if passes
