@@ -17,8 +17,8 @@ interface SingupPageProps {
   onRefreshAll: () => Promise<void>;
 }
 
-type SetupStep = 1 | 2 | 3 | 4 | 5 | 6 | 7;
-const TOTAL_STEPS = 7;
+type SetupStep = 1 | 2 | 3 | 4 | 5 | 6;
+const TOTAL_STEPS = 6;
 
 function generateStrongPassword(length = 20): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*';
@@ -106,14 +106,12 @@ export function SingupPage({
   const [issuingCerts, setIssuingCerts] = useState(false);
   const [certStatus, setCertStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Step 6: Authoritative Zone
+  // Step 5: Domain, Authoritative Zone & TLS Certificates
   const [zoneInterface, setZoneInterface] = useState('auto');
-  const [creatingZone, setCreatingZone] = useState(false);
-  const [zoneStatus, setZoneStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [zoneCreated, setZoneCreated] = useState(false);
   const [copiedGlue, setCopiedGlue] = useState(false);
 
-  // Step 7: Finish
+  // Step 6: Finish
   const [completing, setCompleting] = useState(false);
 
   useEffect(() => {
@@ -421,56 +419,24 @@ export function SingupPage({
     }
   };
 
-  const handleCreateZone = async () => {
+  const handleCreateZoneOnly = async () => {
     if (!cleanDomain) {
-      setZoneStatus({ ok: false, text: 'Enter a zone domain first.' });
+      setCertStatus({ ok: false, text: 'Enter a domain name first.' });
       return;
     }
 
-    setCreatingZone(true);
-    setZoneStatus(null);
+    setIssuingCerts(true);
+    setCertStatus(null);
     try {
-      const created = await api.createDnsZone({
-        name: cleanDomain,
-        primaryNs: delegationNsHost,
-        adminEmail: `hostmaster.${cleanDomain}`,
-        serial: 1,
-        refresh: 3600,
-        retry: 900,
-        expire: 1209600,
-        minimumTtl: 60,
-        enabled: true,
-      });
+      const ok = await ensureAuthoritativeZoneExists();
+      if (!ok) {
+        setCertStatus({ ok: false, text: 'Failed to create authoritative DNS zone.' });
+        return;
+      }
 
-      await Promise.all(
-        zonePreviewRecords.map((rec) =>
-          api.addDnsRecord(created.id, {
-            name: rec.name,
-            type: rec.type,
-            value: rec.value,
-            ttl: rec.ttl,
-            priority: 0,
-            weight: 0,
-            port: 0,
-            enabled: true,
-          }),
-        ),
-      );
-
-      setZoneCreated(true);
-      setZoneStatus({
-        ok: true,
-        text: `Created authoritative zone "${cleanDomain}" (${zoneInterface}).`,
-      });
-      await onRefreshAll();
-      setStep(7);
-    } catch (err) {
-      setZoneStatus({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Failed to create authoritative DNS zone.',
-      });
+      setStep(6);
     } finally {
-      setCreatingZone(false);
+      setIssuingCerts(false);
     }
   };
 
@@ -920,67 +886,90 @@ export function SingupPage({
               {savingTransports
                 ? 'Saving listeners...'
                 : encryptedEnabled
-                  ? 'Continue to Certificates'
-                  : 'Skip to Auth Zone'}
+                  ? 'Continue to Domain & Certs'
+                  : 'Skip to Domain & Zone'}
             </button>
           </div>
         )}
 
-        {/* STEP 5: Certificates */}
+        {/* STEP 5: Domain, Authoritative Zone & Certificates */}
         {step === 5 && (
-          <div className="space-y-6">
+          <div className="space-y-5">
             <div className="space-y-2">
               <div className="text-xs font-medium text-[var(--accent)]">Step 5 of {TOTAL_STEPS}</div>
               <h1 className="text-2xl font-semibold tracking-tight text-white">
-                Issue TLS Certificates for Your Domain
+                Domain, Zone &amp; TLS Certificates
               </h1>
               <p className="text-sm leading-relaxed text-zinc-400">
-                We automatically issue trusted Let&apos;s Encrypt certificates for your domain
+                Create the authoritative zone bound to your host NIC and issue Let&apos;s Encrypt certificates
                 {detectedIps.primaryIpv4 ? (
                   <>
                     {' '}
-                    (and public IP <span className="font-mono text-zinc-200">{detectedIps.primaryIpv4}</span>)
+                    (plus public IP <span className="font-mono text-zinc-200">{detectedIps.primaryIpv4}</span>)
                   </>
                 ) : null}{' '}
-                so DoT, DoQ, and DoH work without browser or device warnings.
+                for DoT, DoQ, and DoH in one step.
               </p>
             </div>
 
             <div className="space-y-4">
-              <div>
-                <label htmlFor="cert-domain" className="block text-xs font-medium text-zinc-400">
-                  Your domain name
-                </label>
-                <input
-                  id="cert-domain"
-                  type="text"
-                  value={dohDomain}
-                  onChange={(e) => setDohDomain(e.target.value)}
-                  placeholder="e.g. mydns.duckdns.org or dns.example.com"
-                  className="mt-1.5 w-full rounded-lg border border-[#333333] bg-[#141414] px-3.5 py-2.5 font-mono text-sm text-white placeholder:text-zinc-500 focus:border-[var(--accent)] focus:outline-none"
-                />
-                <p className="mt-2 text-xs leading-relaxed text-zinc-400">
-                  Don&apos;t have a domain yet? You can get a free subdomain on{' '}
-                  <a
-                    href="https://www.duckdns.org"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[var(--accent)] hover:underline"
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="cert-domain" className="block text-xs font-medium text-zinc-400">
+                    Your domain name
+                  </label>
+                  <input
+                    id="cert-domain"
+                    type="text"
+                    value={dohDomain}
+                    onChange={(e) => setDohDomain(e.target.value)}
+                    placeholder="e.g. dns.example.com"
+                    className="mt-1.5 w-full rounded-lg border border-[#333333] bg-[#141414] px-3 py-2 font-mono text-xs text-white placeholder:text-zinc-500 focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="zone-iface" className="block text-xs font-medium text-zinc-400">
+                    Interface binding
+                  </label>
+                  <select
+                    id="zone-iface"
+                    value={zoneInterface}
+                    onChange={(e) => setZoneInterface(e.target.value)}
+                    className="mt-1.5 w-full rounded-lg border border-[#333333] bg-[#141414] px-3 py-2 font-mono text-xs text-white focus:border-[var(--accent)] focus:outline-none"
                   >
-                    DuckDNS
-                  </a>{' '}
-                  or{' '}
-                  <a
-                    href="https://freedns.afraid.org"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[var(--accent)] hover:underline"
-                  >
-                    FreeDNS
-                  </a>
-                  .
-                </p>
+                    <option value="auto">auto (Primary public NIC)</option>
+                    <option value="public">public (All public IPs)</option>
+                    {interfaceOptions.map((nic) => (
+                      <option key={nic.name} value={nic.name}>
+                        {nic.name}
+                        {nic.ips[0] ? ` (${nic.ips[0]})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
+
+              <p className="-mt-2 text-xs leading-relaxed text-zinc-400">
+                Don&apos;t have a domain yet? You can get a free subdomain on{' '}
+                <a
+                  href="https://www.duckdns.org"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[var(--accent)] hover:underline"
+                >
+                  DuckDNS
+                </a>{' '}
+                or{' '}
+                <a
+                  href="https://freedns.afraid.org"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[var(--accent)] hover:underline"
+                >
+                  FreeDNS
+                </a>
+                .
+              </p>
 
               <label className="flex cursor-pointer items-center gap-2.5 text-xs text-zinc-300">
                 <input
@@ -995,33 +984,74 @@ export function SingupPage({
                 </span>
               </label>
 
-              {includeWildcard && cleanDomain && (
-                <div className="space-y-2 rounded-lg border border-[#2b2b2b] bg-[#141414] p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-zinc-300">
-                      Authoritative zone <code className="font-mono text-emerald-300">{cleanDomain}</code> will be created automatically
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (navigator.clipboard) {
-                          navigator.clipboard.writeText(registrarGlueSnippet).catch(() => {});
-                        }
-                        setCopiedGlue(true);
-                        window.setTimeout(() => setCopiedGlue(false), 1500);
-                      }}
-                      className="shrink-0 text-xs font-medium text-[var(--accent)] hover:underline"
-                    >
-                      {copiedGlue ? 'Copied' : 'Copy records'}
-                    </button>
+              {cleanDomain && (
+                <>
+                  <div className="border-b border-t border-[#2b2b2b] py-3 font-mono text-[11px]">
+                    <div className="mb-2 flex items-center justify-between font-sans text-xs text-zinc-400">
+                      <span>Zone records to create</span>
+                      <span className="text-[11px] text-emerald-300">Dynamic NIC sync</span>
+                    </div>
+                    <div className="space-y-1 text-zinc-200">
+                      <div className="flex justify-between">
+                        <span>@ · NS</span>
+                        <span className="text-zinc-400">{delegationNsHost}</span>
+                      </div>
+                      {selectedNicCaps.hasV4 && (
+                        <div className="flex justify-between">
+                          <span>
+                            @ · <span className="text-emerald-300">InterfaceA</span>
+                          </span>
+                          <span className="text-zinc-400">{zoneInterface}</span>
+                        </div>
+                      )}
+                      {selectedNicCaps.hasV6 && (
+                        <div className="flex justify-between">
+                          <span>
+                            @ · <span className="text-emerald-300">InterfaceAAAA</span>
+                          </span>
+                          <span className="text-zinc-400">{zoneInterface}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between">
+                        <span>
+                          * ·{' '}
+                          <span className="text-emerald-300">
+                            {selectedNicCaps.hasV4 && selectedNicCaps.hasV6
+                              ? 'InterfaceA / AAAA'
+                              : selectedNicCaps.hasV6
+                                ? 'InterfaceAAAA'
+                                : 'InterfaceA'}
+                          </span>
+                        </span>
+                        <span className="text-zinc-400">{zoneInterface}</span>
+                      </div>
+                    </div>
                   </div>
-                  <p className="text-[11px] leading-relaxed text-zinc-400">
-                    Add these records in your domain registrar&apos;s DNS panel (DNS-only) so Let&apos;s Encrypt can verify the DNS-01 challenge against Mendako:
-                  </p>
-                  <pre className="overflow-x-auto rounded border border-[#262626] bg-[#0f0f0f] p-2.5 font-mono text-[11px] text-zinc-200">
-                    {registrarGlueSnippet}
-                  </pre>
-                </div>
+
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="text-xs font-medium text-zinc-400">
+                        Add at your registrar (DNS-only)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (navigator.clipboard) {
+                            navigator.clipboard.writeText(registrarGlueSnippet).catch(() => {});
+                          }
+                          setCopiedGlue(true);
+                          window.setTimeout(() => setCopiedGlue(false), 1500);
+                        }}
+                        className="text-xs font-medium text-[var(--accent)] hover:underline"
+                      >
+                        {copiedGlue ? 'Copied' : 'Copy records'}
+                      </button>
+                    </div>
+                    <pre className="overflow-x-auto rounded-lg border border-[#2d2d2d] bg-[#141414] p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
+                      {registrarGlueSnippet}
+                    </pre>
+                  </div>
+                </>
               )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1074,169 +1104,36 @@ export function SingupPage({
                 onClick={() => void handleIssueCertificates()}
                 className="w-full rounded-lg bg-[var(--accent)] py-2.5 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-60"
               >
-                {issuingCerts ? 'Issuing certificates...' : 'Issue Certificates & Continue'}
+                {issuingCerts ? 'Working...' : cleanDomain ? 'Create Zone, Issue Certs & Continue' : 'Issue IP Certificate & Continue'}
               </button>
-              <button
-                type="button"
-                onClick={() => setStep(6)}
-                className="w-full py-1.5 text-xs font-medium text-zinc-400 transition hover:text-white"
-              >
-                Skip for now
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* STEP 6: Auth Zone */}
-        {step === 6 && (
-          <div className="space-y-6">
-            <div className="space-y-2">
-              <div className="text-xs font-medium text-[var(--accent)]">Step 6 of {TOTAL_STEPS}</div>
-              <h1 className="text-2xl font-semibold tracking-tight text-white">
-                Configure Authoritative Zone
-              </h1>
-              <p className="text-sm leading-relaxed text-zinc-400">
-                Bind <code className="font-mono text-emerald-300">InterfaceA</code> and{' '}
-                <code className="font-mono text-emerald-300">InterfaceAAAA</code> records to keep your zone synced with host IPs.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label htmlFor="zone-domain" className="block text-xs font-medium text-zinc-400">
-                  Zone domain
-                </label>
-                <input
-                  id="zone-domain"
-                  type="text"
-                  value={dohDomain}
-                  onChange={(e) => setDohDomain(e.target.value)}
-                  placeholder="dns.example.com"
-                  className="mt-1.5 w-full rounded-lg border border-[#333333] bg-[#141414] px-3 py-2 font-mono text-xs text-white focus:border-[var(--accent)] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label htmlFor="zone-iface" className="block text-xs font-medium text-zinc-400">
-                  Interface binding
-                </label>
-                <select
-                  id="zone-iface"
-                  value={zoneInterface}
-                  onChange={(e) => setZoneInterface(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-[#333333] bg-[#141414] px-3 py-2 font-mono text-xs text-white focus:border-[var(--accent)] focus:outline-none"
-                >
-                  <option value="auto">auto (Primary public NIC)</option>
-                  <option value="public">public (All public IPs)</option>
-                  {interfaceOptions.map((nic) => (
-                    <option key={nic.name} value={nic.name}>
-                      {nic.name}
-                      {nic.ips[0] ? ` (${nic.ips[0]})` : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="border-b border-t border-[#2b2b2b] py-3 font-mono text-[11px]">
-              <div className="mb-2 flex items-center justify-between font-sans text-xs text-zinc-400">
-                <span>Records to create</span>
-                <span className="text-[11px] text-emerald-300">Dynamic NIC sync</span>
-              </div>
-              <div className="space-y-1 text-zinc-200">
-                <div className="flex justify-between">
-                  <span>@ · NS</span>
-                  <span className="text-zinc-400">{delegationNsHost}</span>
-                </div>
-                {selectedNicCaps.hasV4 && (
-                  <div className="flex justify-between">
-                    <span>
-                      @ · <span className="text-emerald-300">InterfaceA</span>
-                    </span>
-                    <span className="text-zinc-400">{zoneInterface}</span>
-                  </div>
+              <div className="flex items-center justify-center gap-5 text-xs text-zinc-400">
+                {cleanDomain && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={issuingCerts}
+                      onClick={() => void handleCreateZoneOnly()}
+                      className="transition hover:text-white disabled:opacity-50"
+                    >
+                      Create zone only
+                    </button>
+                    <span className="text-[#333333]">·</span>
+                  </>
                 )}
-                {selectedNicCaps.hasV6 && (
-                  <div className="flex justify-between">
-                    <span>
-                      @ · <span className="text-emerald-300">InterfaceAAAA</span>
-                    </span>
-                    <span className="text-zinc-400">{zoneInterface}</span>
-                  </div>
-                )}
-                <div className="flex justify-between">
-                  <span>
-                    * ·{' '}
-                    <span className="text-emerald-300">
-                      {selectedNicCaps.hasV4 && selectedNicCaps.hasV6
-                        ? 'InterfaceA / AAAA'
-                        : selectedNicCaps.hasV6
-                          ? 'InterfaceAAAA'
-                          : 'InterfaceA'}
-                    </span>
-                  </span>
-                  <span className="text-zinc-400">{zoneInterface}</span>
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-xs font-medium text-zinc-400">
-                  Add at your registrar (DNS-only)
-                </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (navigator.clipboard) {
-                      navigator.clipboard.writeText(registrarGlueSnippet).catch(() => {});
-                    }
-                    setCopiedGlue(true);
-                    window.setTimeout(() => setCopiedGlue(false), 1500);
-                  }}
-                  className="text-xs font-medium text-[var(--accent)] hover:underline"
+                  onClick={() => setStep(6)}
+                  className="transition hover:text-white"
                 >
-                  {copiedGlue ? 'Copied' : 'Copy records'}
+                  Skip for now
                 </button>
               </div>
-              <pre className="overflow-x-auto rounded-lg border border-[#2d2d2d] bg-[#141414] p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
-                {registrarGlueSnippet}
-              </pre>
-            </div>
-
-            {zoneStatus && (
-              <div
-                className={`rounded-lg border px-3.5 py-2.5 text-xs ${
-                  zoneStatus.ok
-                    ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-300'
-                    : 'border-red-700/60 bg-red-950/40 text-red-300'
-                }`}
-              >
-                {zoneStatus.text}
-              </div>
-            )}
-
-            <div className="space-y-2.5">
-              <button
-                type="button"
-                disabled={creatingZone}
-                onClick={() => void handleCreateZone()}
-                className="w-full rounded-lg bg-[var(--accent)] py-2.5 text-sm font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-60"
-              >
-                {creatingZone ? 'Creating zone...' : 'Create Zone & Continue'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setStep(7)}
-                className="w-full py-1.5 text-xs font-medium text-zinc-400 transition hover:text-white"
-              >
-                Skip for now
-              </button>
             </div>
           </div>
         )}
 
-        {/* STEP 7: Finish */}
-        {step === 7 && (
+        {/* STEP 6: Finish */}
+        {step === 6 && (
           <div className="space-y-6">
             <div className="space-y-3">
               <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--accent)]/15 text-[var(--accent)]">
