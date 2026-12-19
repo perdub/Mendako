@@ -75,6 +75,7 @@ export default function App() {
 
   const [settings, setSettings] = useState<FrontendSettings>(() => loadSettings());
   const [authChecked, setAuthChecked] = useState(false);
+  const [authLoadError, setAuthLoadError] = useState<string | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus>({
     configured: false,
     authenticated: false,
@@ -227,12 +228,14 @@ export default function App() {
         });
       }
 
+      setAuthLoadError(null);
       setAuthStatus(nextAuth);
       setAuthChecked(true);
       if (nextAuth.configured && nextAuth.authenticated) {
         await fetchAll();
       }
-    } catch {
+    } catch (err) {
+      setAuthLoadError(err instanceof Error ? err.message : 'Failed to reach /api/auth/status.');
       setAuthChecked(true);
     }
   }, [fetchAll]);
@@ -312,6 +315,28 @@ export default function App() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#1e1e1e] text-xs text-zinc-400">
         Checking session...
+      </div>
+    );
+  }
+
+  if (authLoadError) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[#1e1e1e] p-6 text-center">
+        <div className="text-sm font-medium text-white">Cannot verify server session</div>
+        <div className="max-w-md rounded border border-red-700/60 bg-red-950/40 px-3.5 py-2 font-mono text-xs text-red-300">
+          {authLoadError}
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setAuthChecked(false);
+            setAuthLoadError(null);
+            void checkAuthAndLoad();
+          }}
+          className="rounded bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+        >
+          Retry
+        </button>
       </div>
     );
   }
