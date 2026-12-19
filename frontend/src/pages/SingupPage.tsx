@@ -365,55 +365,84 @@ export function SingupPage({
     setIssuingCerts(true);
     setCertStatus(null);
     const messages: string[] = [];
+    const errors: string[] = [];
     let zoneAutoCreated = false;
+    let ipCertIssued = false;
+    let domainCertIssued = false;
+
     try {
       if (cleanDomain && includeWildcard) {
         zoneAutoCreated = await ensureAuthoritativeZoneExists();
       }
 
       if (detectedIps.allPublic.length > 0) {
-        const ipOverview = await api.issueAcmeCertificate({
-          domain: detectedIps.allPublic.join(', '),
-          environment: acmeEnvironment,
-          challengeType: 'http-01',
-          email: acmeEmail.trim() || null,
-          autoRenew: true,
-          setAsAdmin: true,
-        });
-        setCertOverview(ipOverview);
-        messages.push(`IP cert (${detectedIps.allPublic.join(', ')})`);
+        try {
+          const ipOverview = await api.issueAcmeCertificate({
+            domain: detectedIps.allPublic.join(', '),
+            environment: acmeEnvironment,
+            challengeType: 'http-01',
+            email: acmeEmail.trim() || null,
+            autoRenew: true,
+            setAsAdmin: true,
+          });
+          setCertOverview(ipOverview);
+          ipCertIssued = true;
+          messages.push(`IP cert (${detectedIps.allPublic.join(', ')})`);
+        } catch (err) {
+          errors.push(`IP cert failed: ${err instanceof Error ? err.message : 'Unknown error'}`);
+        }
       }
 
       if (cleanDomain) {
         const challengeType = includeWildcard ? 'dns-01' : 'http-01';
         const targetList = includeWildcard ? `${cleanDomain}, *.${cleanDomain}` : cleanDomain;
-        const domOverview = await api.issueAcmeCertificate({
-          domain: targetList,
-          environment: acmeEnvironment,
-          challengeType,
-          email: acmeEmail.trim() || null,
-          autoRenew: true,
-          setAsAdmin: detectedIps.allPublic.length === 0,
-        });
-        setCertOverview(domOverview);
-        messages.push(`Domain cert (${targetList})`);
+        try {
+          const domOverview = await api.issueAcmeCertificate({
+            domain: targetList,
+            environment: acmeEnvironment,
+            challengeType,
+            email: acmeEmail.trim() || null,
+            autoRenew: true,
+            setAsAdmin: !ipCertIssued,
+          });
+          setCertOverview(domOverview);
+          domainCertIssued = true;
+          messages.push(`Domain cert (${targetList})`);
+        } catch (err) {
+          errors.push(
+            `Domain cert failed: ${err instanceof Error ? err.message : 'Unknown error'}${
+              zoneAutoCreated
+                ? ` Authoritative zone "${cleanDomain}" was created — make sure the NS/A records above are added at your registrar before retrying.`
+                : ''
+            }`,
+          );
+        }
       }
 
-      if (messages.length === 0) {
+      if (messages.length === 0 && errors.length === 0) {
         setCertStatus({ ok: false, text: 'Enter a domain name (or ensure a public IP is detected).' });
+        return;
+      }
+
+      if (errors.length > 0 && messages.length === 0) {
+        setCertStatus({ ok: false, text: errors.join(' | ') });
+        return;
+      }
+
+      if (errors.length > 0) {
+        setCertStatus({
+          ok: true,
+          text: `Issued: ${messages.join(' + ')}. Warning: ${errors.join(' | ')}`,
+        });
+        // Continue automatically when the requested domain cert succeeded (or no domain was entered).
+        if (!cleanDomain || domainCertIssued) {
+          setStep(6);
+        }
         return;
       }
 
       setCertStatus({ ok: true, text: `Issued ACME certificates: ${messages.join(' + ')}.` });
       setStep(6);
-    } catch (err) {
-      setCertStatus({
-        ok: false,
-        text:
-          err instanceof Error
-            ? `${err.message}${zoneAutoCreated ? ` Authoritative zone "${cleanDomain}" was created — make sure the NS/A records above are added at your registrar before retrying.` : ''}`
-            : 'ACME certificate issuance failed. For DNS-01 wildcards, add the NS/A records above at your registrar first.',
-      });
     } finally {
       setIssuingCerts(false);
     }
