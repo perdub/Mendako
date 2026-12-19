@@ -6,8 +6,27 @@ namespace Mendako.Controllers
 {
     [ApiController]
     [Route("api/auth")]
-    public class AuthController(AuthService authService) : ControllerBase
+    public class AuthController(AuthService authService, Mendako.Repositories.SettingsRepository settingsRepository) : ControllerBase
     {
+        [HttpGet("frontend-settings")]
+        public async Task<ActionResult<object>> GetPublicFrontendSettings(CancellationToken cancellationToken)
+        {
+            var frontSettingsJson = await settingsRepository.Read("front_settings").ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(frontSettingsJson))
+            {
+                return Ok(new { frontSettings = frontSettingsJson });
+            }
+
+            var accentTheme = await settingsRepository.Read("ui_accent_theme").ConfigureAwait(false);
+            var customAccentColor = await settingsRepository.Read("ui_accent_custom").ConfigureAwait(false);
+            return Ok(new
+            {
+                frontSettings = (string?)null,
+                accentTheme,
+                customAccentColor,
+            });
+        }
+
         [HttpGet("status")]
         public async Task<ActionResult<AuthStatusDto>> GetStatus(CancellationToken cancellationToken)
         {

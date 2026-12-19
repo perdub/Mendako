@@ -16,7 +16,7 @@ partial class AppContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261215135019_AddDnsClients";
+    public override string LastMigrationId => "20261219215553_AddScheduledJobs";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -305,6 +305,72 @@ partial class AppContextModelSnapshot : ModelSnapshot
                 b.ToTable("NetworkInterfaces");
             });
 
+        modelBuilder.Entity("Mendako.Models.IpList", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("AutoRefreshEnabled")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Description")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("Enabled")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("EntriesJson")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("ExcludeEntriesJson")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<int>("LastEntryCount")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("LastError")
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime?>("LastRefreshedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("RawContent")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("ReferencedListIdsJson")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<int>("RefreshIntervalHours")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("UrlsJson")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Name")
+                    .IsUnique();
+
+                b.ToTable("IpLists");
+            });
+
         modelBuilder.Entity("Mendako.Models.KeyValue", b =>
             {
                 b.Property<string>("Key")
@@ -443,6 +509,10 @@ partial class AppContextModelSnapshot : ModelSnapshot
                 b.Property<Guid>("PipelineGraphId")
                     .HasColumnType("TEXT");
 
+                b.Property<byte[]>("SnapshotCompressed")
+                    .IsRequired()
+                    .HasColumnType("BLOB");
+
                 b.Property<string>("SnapshotJson")
                     .IsRequired()
                     .HasColumnType("TEXT");
@@ -459,6 +529,66 @@ partial class AppContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("PipelineGraphVersions");
+            });
+
+        modelBuilder.Entity("Mendako.Models.ScheduledJob", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("CronExpression")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Description")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("Enabled")
+                    .HasColumnType("INTEGER");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("INTEGER");
+
+                b.Property<long?>("LastDurationMs")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("LastError")
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime?>("LastRunAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("LastStatus")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<DateTime?>("NextRunAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.Property<int>("RunCount")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("ScriptName")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<int>("TimeoutSeconds")
+                    .HasColumnType("INTEGER");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Name")
+                    .IsUnique();
+
+                b.ToTable("ScheduledJobs");
             });
 
         modelBuilder.Entity("Mendako.Models.SniRoute", b =>

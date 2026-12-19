@@ -9,9 +9,49 @@ namespace Mendako.Services
     public sealed class DnsQueryLogStore
     {
         public const int MaxEntries = 32_768;
+        public const int MinCapacity = 512;
+        public const int MaxCapacity = 262_144;
+        public const string CapacitySettingKey = "dns_query_log_buffer_size";
 
-        private readonly DnsQueryLogItem[] _buffer = new DnsQueryLogItem[MaxEntries];
+        private DnsQueryLogItem[] _buffer = new DnsQueryLogItem[MaxEntries];
+        private int _capacity = MaxEntries;
         private readonly Lock _lock = new();
+
+        public int Capacity
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _capacity;
+                }
+            }
+        }
+
+        public void Resize(int newCapacity)
+        {
+            var target = Math.Clamp(newCapacity, MinCapacity, MaxCapacity);
+            lock (_lock)
+            {
+                if (target == _capacity)
+                {
+                    return;
+                }
+
+                var next = new DnsQueryLogItem[target];
+                var toCopy = Math.Min(_count, target);
+                var startOffset = _count - toCopy;
+                for (var i = 0; i < toCopy; i++)
+                {
+                    next[i] = _buffer[(_head + startOffset + i) % _capacity];
+                }
+
+                _buffer = next;
+                _capacity = target;
+                _head = 0;
+                _count = toCopy;
+            }
+        }
         private readonly Dictionary<long, Channel<DnsQueryStreamEvent>> _subscribers = [];
         private long _nextSubscriberId;
         private int _head;
@@ -60,17 +100,17 @@ namespace Mendako.Services
                     ElapsedMs: roundedMs,
                     RawAnswers: answers);
 
-                var writeIndex = (_head + _count) % MaxEntries;
-                var overwritten = _count == MaxEntries ? _buffer[writeIndex] : null;
+                var writeIndex = (_head + _count) % _capacity;
+                var overwritten = _count == _capacity ? _buffer[writeIndex] : null;
                 _buffer[writeIndex] = item;
 
-                if (_count < MaxEntries)
+                if (_count < _capacity)
                 {
                     _count++;
                 }
                 else
                 {
-                    _head = (_head + 1) % MaxEntries;
+                    _head = (_head + 1) % _capacity;
                 }
 
                 _totalLogged++;
@@ -173,11 +213,13 @@ namespace Mendako.Services
             long cachedLoggedSnapshot;
             double avgMsSnapshot;
 
+            int capSnapshot;
             lock (_lock)
             {
+                capSnapshot = _capacity;
                 for (var i = _count - 1; i >= 0; i--)
                 {
-                    var index = (_head + i) % MaxEntries;
+                    var index = (_head + i) % _capacity;
                     var item = _buffer[index];
 
                     if (afterId.HasValue && item.Id <= afterId.Value)
@@ -223,7 +265,7 @@ namespace Mendako.Services
             }
 
             return new DnsQueryLogsResponseDto(
-                Capacity: MaxEntries,
+                Capacity: capSnapshot,
                 TotalCount: countSnapshot,
                 LatestId: latestIdSnapshot,
                 TotalQueries: totalLoggedSnapshot,

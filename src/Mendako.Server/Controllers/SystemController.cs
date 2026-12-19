@@ -33,19 +33,16 @@ namespace Mendako.Controllers
             [FromQuery] bool restart = true,
             CancellationToken cancellationToken = default)
         {
-            logger.LogWarning("Database reset requested. Deleting SQLite database and scheduling application stop.");
+            logger.LogWarning("Full factory reset requested. Clearing data directory '{DataDirectory}' and scheduling application stop.", AppPaths.DataDirectory);
 
             SqliteConnection.ClearAllPools();
             await dbContext.Database.EnsureDeletedAsync(cancellationToken).ConfigureAwait(false);
             SqliteConnection.ClearAllPools();
 
+            ClearDataDirectoryContents(AppPaths.DataDirectory, logger);
+
             if (restart)
             {
-                if (System.IO.File.Exists(AppPaths.CertificateSecretPath))
-                {
-                    System.IO.File.Delete(AppPaths.CertificateSecretPath);
-                }
-
                 _ = Task.Run(async () =>
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(350)).ConfigureAwait(false);
@@ -54,6 +51,35 @@ namespace Mendako.Controllers
             }
 
             return Ok(new { reset = true, restarting = restart });
+        }
+
+        private static void ClearDataDirectoryContents(string dataDirectory, ILogger logger)
+        {
+            if (!Directory.Exists(dataDirectory))
+            {
+                return;
+            }
+
+            // Delete contents inside the mount point without deleting the directory itself
+            // (so Docker volume/bind-mount targets remain intact).
+            foreach (var entry in Directory.EnumerateFileSystemEntries(dataDirectory))
+            {
+                try
+                {
+                    if (Directory.Exists(entry))
+                    {
+                        Directory.Delete(entry, recursive: true);
+                    }
+                    else
+                    {
+                        System.IO.File.Delete(entry);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    logger.LogWarning(ex, "Failed to delete '{Entry}' during data directory reset.", entry);
+                }
+            }
         }
     }
 }

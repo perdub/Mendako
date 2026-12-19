@@ -17,6 +17,7 @@ namespace Mendako.Controllers
         ScriptManager<DnsScript> scriptManager,
         GraphManager<DnsScript> graphManager,
         DomainListStore? domainListStore = null,
+        IpListStore? ipListStore = null,
         DnsClientStore? clientStore = null) : ControllerBase
     {
         [HttpGet]
@@ -34,6 +35,7 @@ namespace Mendako.Controllers
                 source => source switch
                 {
                     "DomainLists" => domainListStore?.GetAllListNames(),
+                    "IpLists" => ipListStore?.GetAllListNames(),
                     "DnsClients" => clientStore?.GetAllClientNames(),
                     _ => null,
                 }));

@@ -10,7 +10,9 @@ namespace Mendako.Controllers
     public class SettingsController(
         SettingsRepository settingsRepository,
         DnsListenService? dnsListenService = null,
-        RuntimeMetricsState? runtimeMetricsState = null) : ControllerBase
+        RuntimeMetricsState? runtimeMetricsState = null,
+        DnsQueryLogStore? dnsQueryLogStore = null,
+        InMemoryLogStore? inMemoryLogStore = null) : ControllerBase
     {
         [HttpGet]
         public async Task<ActionResult<IReadOnlyList<SettingDto>>> GetAll(CancellationToken cancellationToken)
@@ -68,6 +70,16 @@ namespace Mendako.Controllers
             if (string.Equals(key, RuntimeMetricsState.SettingKey, StringComparison.Ordinal))
             {
                 runtimeMetricsState?.SetEnabled(RuntimeMetricsState.ParseBool(request.Value, fallback: true));
+            }
+            else if (string.Equals(key, DnsQueryLogStore.CapacitySettingKey, StringComparison.Ordinal)
+                && int.TryParse(request.Value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var dnsBuf))
+            {
+                dnsQueryLogStore?.Resize(dnsBuf);
+            }
+            else if (string.Equals(key, InMemoryLogStore.CapacitySettingKey, StringComparison.Ordinal)
+                && int.TryParse(request.Value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var sysBuf))
+            {
+                inMemoryLogStore?.Resize(sysBuf);
             }
             var updated = await settingsRepository.ReadEntry(key, cancellationToken).ConfigureAwait(false);
 

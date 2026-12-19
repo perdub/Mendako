@@ -18,34 +18,53 @@ namespace Mendako.Dns
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
         });
 
-        private readonly FastUdpUpstreamPool? _fastUdp;
+        private static readonly TimeSpan RefreshTtl = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan ErrorRefreshCooldown = TimeSpan.FromSeconds(30);
+
         private readonly string _scheme;
         private readonly Uri _uri;
-        private readonly IPAddress[] _addresses;
+        private readonly bool _isHostname;
         private readonly int _port;
         private readonly int _timeoutMs;
+        private readonly SemaphoreSlim _refreshLock = new(1, 1);
+
+        private UpstreamTarget _target;
+        private int _disposed;
 
         public string RawAddress { get; }
 
-        public DnsClient Client { get; }
+        public DnsClient Client => Volatile.Read(ref _target).Client;
+
+        private sealed class UpstreamTarget(
+            IPAddress[] addresses,
+            DnsClient client,
+            FastUdpUpstreamPool? fastUdp,
+            long resolvedAtTicks)
+        {
+            public IPAddress[] Addresses { get; } = addresses;
+
+            public DnsClient Client { get; } = client;
+
+            public FastUdpUpstreamPool? FastUdp { get; } = fastUdp;
+
+            public long ResolvedAtTicks { get; } = resolvedAtTicks;
+        }
 
         private DnsUpstreamEndpoint(
             string rawAddress,
             string scheme,
             Uri uri,
-            IPAddress[] addresses,
+            bool isHostname,
             int port,
-            DnsClient client,
-            FastUdpUpstreamPool? fastUdp,
+            UpstreamTarget target,
             int timeoutMs)
         {
             RawAddress = rawAddress;
             _scheme = scheme;
             _uri = uri;
-            _addresses = addresses;
+            _isHostname = isHostname;
             _port = port;
-            Client = client;
-            _fastUdp = fastUdp;
+            _target = target;
             _timeoutMs = timeoutMs;
         }
 
@@ -82,7 +101,20 @@ namespace Mendako.Dns
             }
 
             var clampedTimeoutMs = Math.Clamp(timeoutMs, 200, 30_000);
+            var target = BuildTarget(rawAddress, scheme, uri, addresses, port, clampedTimeoutMs);
+            var isHostname = uri.HostNameType == UriHostNameType.Dns;
 
+            return new DnsUpstreamEndpoint(rawAddress, scheme, uri, isHostname, port, target, clampedTimeoutMs);
+        }
+
+        private static UpstreamTarget BuildTarget(
+            string rawAddress,
+            string scheme,
+            Uri uri,
+            IPAddress[] addresses,
+            int port,
+            int clampedTimeoutMs)
+        {
             IClientTransport[] transports = scheme switch
             {
                 "udp" => [new UdpClientTransport(port), new TcpClientTransport(port)],
@@ -114,14 +146,160 @@ namespace Mendako.Dns
                 ? new FastUdpUpstreamPool(new IPEndPoint(addresses[0], port), clampedTimeoutMs)
                 : null;
 
-            return new DnsUpstreamEndpoint(rawAddress, scheme, uri, addresses, port, client, fastUdp, clampedTimeoutMs);
+            return new UpstreamTarget(addresses, client, fastUdp, Environment.TickCount64);
+        }
+
+        private bool ShouldRefresh(UpstreamTarget target, TimeSpan interval)
+        {
+            if (!_isHostname || Volatile.Read(ref _disposed) != 0)
+            {
+                return false;
+            }
+
+            var elapsedMs = unchecked(Environment.TickCount64 - target.ResolvedAtTicks);
+            return elapsedMs >= (long)interval.TotalMilliseconds;
+        }
+
+        private void TriggerBackgroundRefresh(TimeSpan minAge)
+        {
+            var current = Volatile.Read(ref _target);
+            if (!ShouldRefresh(current, minAge))
+            {
+                return;
+            }
+
+            _ = Task.Run(() => RefreshAddressesAsync(minAge, CancellationToken.None));
+        }
+
+        private async Task<bool> RefreshAddressesAsync(TimeSpan minAge, CancellationToken cancellationToken)
+        {
+            if (!_isHostname || Volatile.Read(ref _disposed) != 0)
+            {
+                return false;
+            }
+
+            if (!await _refreshLock.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            try
+            {
+                var current = Volatile.Read(ref _target);
+                if (!ShouldRefresh(current, minAge))
+                {
+                    return false;
+                }
+
+                IPAddress[] resolved;
+                try
+                {
+                    resolved = await ResolveAddressesAsync(_uri, cancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Keep the existing working target when bootstrap re-resolution fails.
+                    return false;
+                }
+
+                if (resolved.Length == 0)
+                {
+                    return false;
+                }
+
+                if (AddressesEqual(current.Addresses, resolved))
+                {
+                    var refreshed = new UpstreamTarget(current.Addresses, current.Client, current.FastUdp, Environment.TickCount64);
+                    Interlocked.Exchange(ref _target, refreshed);
+                    return false;
+                }
+
+                var next = BuildTarget(RawAddress, _scheme, _uri, resolved, _port, _timeoutMs);
+                var previous = Interlocked.Exchange(ref _target, next);
+                DisposeTargetDelayed(previous);
+                return true;
+            }
+            finally
+            {
+                _refreshLock.Release();
+            }
+        }
+
+        private static bool AddressesEqual(IPAddress[] a, IPAddress[] b)
+        {
+            if (a.Length != b.Length)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < a.Length; i++)
+            {
+                if (!a[i].Equals(b[i]))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static void DisposeTargetDelayed(UpstreamTarget target)
+        {
+            if (target.FastUdp is null)
+            {
+                return;
+            }
+
+            var fastUdp = target.FastUdp;
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+                fastUdp.Dispose();
+            });
         }
 
         public async Task<DnsMessage?> SendAsync(DnsMessage request, CancellationToken cancellationToken = default)
         {
-            if (_fastUdp is not null && request.Questions.Count == 1 && request.TSigOptions is null)
+            var target = Volatile.Read(ref _target);
+            TriggerBackgroundRefresh(RefreshTtl);
+
+            try
             {
-                var fastResponse = await _fastUdp.TrySendAsync(request, cancellationToken).ConfigureAwait(false);
+                var response = await SendCoreAsync(target, request, cancellationToken).ConfigureAwait(false);
+                if (response is not null)
+                {
+                    return response;
+                }
+
+                if (ShouldRefresh(target, ErrorRefreshCooldown)
+                    && await RefreshAddressesAsync(ErrorRefreshCooldown, cancellationToken).ConfigureAwait(false))
+                {
+                    return await SendCoreAsync(Volatile.Read(ref _target), request, cancellationToken).ConfigureAwait(false);
+                }
+
+                return null;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                if (ShouldRefresh(target, ErrorRefreshCooldown)
+                    && await RefreshAddressesAsync(ErrorRefreshCooldown, cancellationToken).ConfigureAwait(false))
+                {
+                    return await SendCoreAsync(Volatile.Read(ref _target), request, cancellationToken).ConfigureAwait(false);
+                }
+
+                throw;
+            }
+        }
+
+        private async Task<DnsMessage?> SendCoreAsync(UpstreamTarget target, DnsMessage request, CancellationToken cancellationToken)
+        {
+            if (target.FastUdp is not null && request.Questions.Count == 1 && request.TSigOptions is null)
+            {
+                var fastResponse = await target.FastUdp.TrySendAsync(request, cancellationToken).ConfigureAwait(false);
                 if (fastResponse is not null)
                 {
                     return fastResponse;
@@ -130,7 +308,7 @@ namespace Mendako.Dns
 
             if (ShouldUseLosslessTxtWireFallback(request))
             {
-                var rawTxtResponse = await TrySendTxtWireFallbackAsync(request, cancellationToken).ConfigureAwait(false);
+                var rawTxtResponse = await TrySendTxtWireFallbackAsync(target, request, cancellationToken).ConfigureAwait(false);
                 if (rawTxtResponse is not null)
                 {
                     return rawTxtResponse;
@@ -139,7 +317,7 @@ namespace Mendako.Dns
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(_timeoutMs);
-            return await Client.SendMessageAsync(request, timeoutCts.Token).ConfigureAwait(false);
+            return await target.Client.SendMessageAsync(request, timeoutCts.Token).ConfigureAwait(false);
         }
 
         private bool ShouldUseLosslessTxtWireFallback(DnsMessage request)
@@ -154,7 +332,7 @@ namespace Mendako.Dns
                 && _scheme is "udp" or "tcp" or "tls" or "https";
         }
 
-        private async Task<DnsMessage?> TrySendTxtWireFallbackAsync(DnsMessage request, CancellationToken cancellationToken)
+        private async Task<DnsMessage?> TrySendTxtWireFallbackAsync(UpstreamTarget target, DnsMessage request, CancellationToken cancellationToken)
         {
             var rented = ArrayPool<byte>.Shared.Rent(512);
             byte[] queryBytes;
@@ -181,8 +359,8 @@ namespace Mendako.Dns
                 byte[]? wireResponse = _scheme switch
                 {
                     "https" => await QueryDohWireAsync(_uri, queryBytes, timeoutCts.Token).ConfigureAwait(false),
-                    "tcp" or "udp" => await QueryTcpWireAsync(_addresses[0], _port, queryBytes, useTls: false, null, timeoutCts.Token).ConfigureAwait(false),
-                    "tls" => await QueryTcpWireAsync(_addresses[0], _port, queryBytes, useTls: true, _uri.IdnHost, timeoutCts.Token).ConfigureAwait(false),
+                    "tcp" or "udp" => await QueryTcpWireAsync(target.Addresses[0], _port, queryBytes, useTls: false, null, timeoutCts.Token).ConfigureAwait(false),
+                    "tls" => await QueryTcpWireAsync(target.Addresses[0], _port, queryBytes, useTls: true, _uri.IdnHost, timeoutCts.Token).ConfigureAwait(false),
                     _ => null,
                 };
 
@@ -283,7 +461,13 @@ namespace Mendako.Dns
 
         public void Dispose()
         {
-            _fastUdp?.Dispose();
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            Volatile.Read(ref _target).FastUdp?.Dispose();
+            _refreshLock.Dispose();
         }
 
         private static async Task<IPAddress[]> ResolveAddressesAsync(Uri uri, CancellationToken cancellationToken)

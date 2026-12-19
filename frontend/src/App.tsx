@@ -24,6 +24,8 @@ const DnsPipelinePage = lazy(() =>
 import { MainPage } from './pages/MainPage';
 import { DnsZonesPage } from './pages/DnsZonesPage';
 import { DomainListsPage } from './pages/DomainListsPage';
+import { IpListsPage } from './pages/IpListsPage';
+import { ScheduledJobsPage } from './pages/ScheduledJobsPage';
 import { ClientsPage } from './pages/ClientsPage';
 import { SniConnectionsPage } from './pages/SniConnectionsPage';
 import { SniProxyPage } from './pages/SniProxyPage';
@@ -48,6 +50,8 @@ const ROUTE_TITLES: Record<string, string> = {
   '/dnspipeline': 'DNS Pipeline',
   '/dnszones': 'DNS Zones',
   '/domainlists': 'Domain Lists',
+  '/iplists': 'IP Lists',
+  '/jobs': 'Scheduled Jobs',
   '/clients': 'Clients',
   '/querylog': 'DNS Query Log',
   '/sniproxy': 'SNI Proxy',
@@ -192,7 +196,37 @@ export default function App() {
 
   const checkAuthAndLoad = useCallback(async () => {
     try {
-      const nextAuth = await api.getAuthStatus();
+      const [nextAuth, publicUi] = await Promise.all([
+        api.getAuthStatus(),
+        api.getPublicFrontendSettings().catch(() => null),
+      ]);
+
+      if (publicUi?.frontSettings) {
+        const hydrated = applyServerFrontSettings(publicUi.frontSettings);
+        if (hydrated) {
+          setSettings(hydrated);
+          applyAccentTheme(hydrated.accentTheme, hydrated.customAccentColor);
+        }
+      } else if (
+        publicUi?.accentTheme &&
+        (publicUi.accentTheme === 'custom' || publicUi.accentTheme in ACCENT_THEMES)
+      ) {
+        setSettings((prev) => {
+          const nextCustom =
+            publicUi.customAccentColor && /^#[0-9a-fA-F]{6}$/.test(publicUi.customAccentColor)
+              ? publicUi.customAccentColor
+              : prev.customAccentColor;
+          const next: FrontendSettings = {
+            ...prev,
+            accentTheme: publicUi.accentTheme as AccentThemeId,
+            customAccentColor: nextCustom,
+          };
+          saveSettings(next, { sync: false });
+          applyAccentTheme(next.accentTheme, next.customAccentColor);
+          return next;
+        });
+      }
+
       setAuthStatus(nextAuth);
       setAuthChecked(true);
       if (nextAuth.configured && nextAuth.authenticated) {
@@ -395,6 +429,11 @@ export default function App() {
             path="/domainlists"
             element={<DomainListsPage onListsChanged={fetchAll} />}
           />
+          <Route
+            path="/iplists"
+            element={<IpListsPage onListsChanged={fetchAll} />}
+          />
+          <Route path="/jobs" element={<ScheduledJobsPage />} />
           <Route
             path="/clients"
             element={<ClientsPage onClientsChanged={fetchAll} />}

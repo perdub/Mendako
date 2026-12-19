@@ -289,6 +289,8 @@ export function SettingsPage({
   // Logging state
   const [queryLogging, setQueryLogging] = useState(true);
   const [consoleQueryLogging, setConsoleQueryLogging] = useState(false);
+  const [dnsLogBufferSize, setDnsLogBufferSize] = useState('32768');
+  const [systemLogBufferSize, setSystemLogBufferSize] = useState('32768');
   const [loggingSaving, setLoggingSaving] = useState(false);
   const [loggingStatus, setLoggingStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -302,6 +304,13 @@ export function SettingsPage({
   const [geoIpUrl, setGeoIpUrl] = useState(DEFAULT_GEOIP_URL);
   const [geoIpSaving, setGeoIpSaving] = useState(false);
   const [geoIpStatus, setGeoIpStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Pipeline versioning & retention state
+  const [versionRetentionDays, setVersionRetentionDays] = useState('30');
+  const [versionMaxCount, setVersionMaxCount] = useState('50');
+  const [liveVersionDebounceSec, setLiveVersionDebounceSec] = useState('30');
+  const [versioningSaving, setVersioningSaving] = useState(false);
+  const [versioningStatus, setVersioningStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Admin password change state
   const [currentPassword, setCurrentPassword] = useState('');
@@ -341,8 +350,13 @@ export function SettingsPage({
     setDohEnabled(readBool(map, 'doh_enabled', true));
     setQueryLogging(readBool(map, 'dns_query_logging', true));
     setConsoleQueryLogging(readBool(map, 'dns_console_query_logging', false));
+    setDnsLogBufferSize(readStr(map, 'dns_query_log_buffer_size', '32768'));
+    setSystemLogBufferSize(readStr(map, 'system_log_buffer_size', '32768'));
     setMetricsEnabled(readBool(map, 'metrics_enabled', true));
     setGeoIpUrl(readStr(map, 'geoip_mmdb_url', DEFAULT_GEOIP_URL));
+    setVersionRetentionDays(readStr(map, 'pipeline_version_retention_days', '30'));
+    setVersionMaxCount(readStr(map, 'pipeline_version_max_count', '50'));
+    setLiveVersionDebounceSec(readStr(map, 'pipeline_live_version_debounce_seconds', '30'));
   }, [serverSettings]);
 
   const matchingSectionIds = useMemo(() => {
@@ -498,12 +512,18 @@ export function SettingsPage({
     setLoggingSaving(true);
     setLoggingStatus(null);
     try {
+      const dnsBuf = String(Math.min(262144, Math.max(512, Number.parseInt(dnsLogBufferSize, 10) || 32768)));
+      const sysBuf = String(Math.min(262144, Math.max(512, Number.parseInt(systemLogBufferSize, 10) || 32768)));
       await Promise.all([
         api.setServerSetting('dns_query_logging', String(queryLogging)),
         api.setServerSetting('dns_console_query_logging', String(consoleQueryLogging)),
+        api.setServerSetting('dns_query_log_buffer_size', dnsBuf),
+        api.setServerSetting('system_log_buffer_size', sysBuf),
       ]);
+      setDnsLogBufferSize(dnsBuf);
+      setSystemLogBufferSize(sysBuf);
       await api.reloadDns();
-      setLoggingStatus({ ok: true, text: 'DNS logging configuration saved and applied.' });
+      setLoggingStatus({ ok: true, text: 'DNS logging & buffer sizes saved and applied.' });
       await onServerSettingsChanged();
     } catch (err) {
       setLoggingStatus({
@@ -556,6 +576,36 @@ export function SettingsPage({
       });
     } finally {
       setGeoIpSaving(false);
+    }
+  };
+
+  const handleSaveVersioning = async () => {
+    setVersioningSaving(true);
+    setVersioningStatus(null);
+    try {
+      const days = String(Math.max(0, Number.parseInt(versionRetentionDays, 10) || 0));
+      const maxCount = String(Math.max(0, Number.parseInt(versionMaxCount, 10) || 0));
+      const debounce = String(Math.max(0, Number.parseInt(liveVersionDebounceSec, 10) || 0));
+      await Promise.all([
+        api.setServerSetting('pipeline_version_retention_days', days),
+        api.setServerSetting('pipeline_version_max_count', maxCount),
+        api.setServerSetting('pipeline_live_version_debounce_seconds', debounce),
+      ]);
+      setVersionRetentionDays(days);
+      setVersionMaxCount(maxCount);
+      setLiveVersionDebounceSec(debounce);
+      setVersioningStatus({
+        ok: true,
+        text: 'Pipeline versioning & retention settings saved.',
+      });
+      await onServerSettingsChanged();
+    } catch (err) {
+      setVersioningStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to save versioning settings.',
+      });
+    } finally {
+      setVersioningSaving(false);
     }
   };
 
@@ -1191,6 +1241,33 @@ export function SettingsPage({
                   </div>
                 </label>
 
+                <div className="grid gap-4 pt-1 sm:grid-cols-2">
+                  <label className="block space-y-1">
+                    <span className="text-xs font-medium text-zinc-200">DNS Query Log buffer (entries)</span>
+                    <input
+                      type="number"
+                      min={512}
+                      max={262144}
+                      value={dnsLogBufferSize}
+                      onChange={(e) => setDnsLogBufferSize(e.target.value)}
+                      className="w-full rounded border border-[#333] bg-[#141414] px-3 py-1.5 font-mono text-xs text-zinc-100 focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    <span className="block text-[10px] text-zinc-500">512 – 262,144 (default 32,768)</span>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-xs font-medium text-zinc-200">System Log buffer (entries)</span>
+                    <input
+                      type="number"
+                      min={512}
+                      max={262144}
+                      value={systemLogBufferSize}
+                      onChange={(e) => setSystemLogBufferSize(e.target.value)}
+                      className="w-full rounded border border-[#333] bg-[#141414] px-3 py-1.5 font-mono text-xs text-zinc-100 focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    <span className="block text-[10px] text-zinc-500">512 – 262,144 (default 32,768)</span>
+                  </label>
+                </div>
+
                 <div className="flex items-center gap-3 pt-1">
                   <button
                     type="button"
@@ -1259,7 +1336,7 @@ export function SettingsPage({
           )}
 
           {/* GeoIP MMDB Source */}
-          {showSection('metrics') && (
+          {showSection('metrics-telemetry') && (
             <section className="rounded border border-[#2a2a2a] p-6">
               <h2 className="text-base font-medium text-white">GeoIP database source</h2>
               <p className="mt-1 text-xs text-zinc-400">
@@ -1293,6 +1370,70 @@ export function SettingsPage({
                     </span>
                   )}
                 </div>
+              </div>
+            </section>
+          )}
+
+          {/* Pipeline Versioning & Retention */}
+          {showSection('metrics-telemetry') && (
+            <section className="rounded border border-[#2a2a2a] p-6">
+              <h2 className="text-base font-medium text-white">Pipeline versioning &amp; retention</h2>
+              <p className="mt-1 text-xs text-zinc-400">
+                Snapshots are stored gzip-compressed as binary BLOBs. Live property toggles are coalesced into one version after the debounce delay. Active versions are never pruned.
+              </p>
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-3">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-zinc-200">Retention (days)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={versionRetentionDays}
+                    onChange={(e) => setVersionRetentionDays(e.target.value)}
+                    className="w-full rounded border border-[#333] bg-[#141414] px-3 py-1.5 font-mono text-xs text-zinc-100 focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  <span className="block text-[10px] text-zinc-500">0 = keep forever</span>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-zinc-200">Max versions / graph</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={versionMaxCount}
+                    onChange={(e) => setVersionMaxCount(e.target.value)}
+                    className="w-full rounded border border-[#333] bg-[#141414] px-3 py-1.5 font-mono text-xs text-zinc-100 focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  <span className="block text-[10px] text-zinc-500">0 = unlimited</span>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-zinc-200">Live snapshot debounce (s)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={liveVersionDebounceSec}
+                    onChange={(e) => setLiveVersionDebounceSec(e.target.value)}
+                    className="w-full rounded border border-[#333] bg-[#141414] px-3 py-1.5 font-mono text-xs text-zinc-100 focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  <span className="block text-[10px] text-zinc-500">0 = overwrite active only</span>
+                </label>
+              </div>
+
+              <div className="mt-4 flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => void handleSaveVersioning()}
+                  disabled={versioningSaving}
+                  className="rounded bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                >
+                  {versioningSaving ? 'Saving...' : 'Save versioning'}
+                </button>
+                {versioningStatus && (
+                  <span className={`text-xs ${versioningStatus.ok ? 'text-zinc-300' : 'text-red-400'}`}>
+                    {versioningStatus.text}
+                  </span>
+                )}
               </div>
             </section>
           )}

@@ -39,6 +39,10 @@ namespace Mendako
 
         public DbSet<DomainList> DomainLists { get; set; }
 
+        public DbSet<IpList> IpLists { get; set; }
+
+        public DbSet<ScheduledJob> ScheduledJobs { get; set; }
+
         public DbSet<DnsClientProfile> DnsClients { get; set; }
 
         public DbSet<SniRoute> SniRoutes { get; set; }
@@ -115,6 +119,16 @@ namespace Mendako
             modelBuilder.Entity<DomainList>(entity =>
             {
                 entity.HasIndex(list => list.Name).IsUnique();
+            });
+
+            modelBuilder.Entity<IpList>(entity =>
+            {
+                entity.HasIndex(list => list.Name).IsUnique();
+            });
+
+            modelBuilder.Entity<ScheduledJob>(entity =>
+            {
+                entity.HasIndex(job => job.Name).IsUnique();
             });
 
             modelBuilder.Entity<DnsClientProfile>(entity =>

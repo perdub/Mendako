@@ -908,6 +908,112 @@ namespace Mendako.Services
                 store.ScheduleDebouncedReload();
                 return true;
             }
+
+            public async ValueTask<int> ReplaceAllAsync(IEnumerable<string> entries, CancellationToken cancellationToken = default)
+            {
+                ArgumentNullException.ThrowIfNull(entries);
+
+                var cleaned = entries
+                    .Where(e => !string.IsNullOrWhiteSpace(e))
+                    .Select(e => e.Trim())
+                    .ToList();
+
+                var urls = new List<string>();
+                var domains = new List<string>();
+                var excludes = new List<string>();
+                var refNames = new List<string>();
+
+                foreach (var raw in cleaned)
+                {
+                    var line = raw;
+                    var hashIdx = line.IndexOf('#');
+                    if (hashIdx >= 0)
+                    {
+                        line = line[..hashIdx].Trim();
+                    }
+
+                    if (line.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    if (line.StartsWith('!'))
+                    {
+                        var target = line[1..].Trim();
+                        if (target.Length > 0 && !target.StartsWith('@') && !target.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !target.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                        {
+                            excludes.Add(target);
+                        }
+                    }
+                    else if (line.StartsWith('@'))
+                    {
+                        var refName = line[1..].Trim();
+                        if (refName.StartsWith("list:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            refName = refName[5..].Trim();
+                        }
+
+                        if (refName.Length > 0)
+                        {
+                            refNames.Add(refName);
+                        }
+                    }
+                    else if (line.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || line.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        urls.Add(line);
+                    }
+                    else
+                    {
+                        domains.Add(line);
+                    }
+                }
+
+                var fetchExternal = false;
+                await store._reloadLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await using var scope = store._serviceProvider.CreateAsyncScope();
+                    var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                    var entity = await db.DomainLists.FirstOrDefaultAsync(l => l.Id == compiled.Id, cancellationToken).ConfigureAwait(false);
+                    if (entity is null)
+                    {
+                        return 0;
+                    }
+
+                    var allLists = await db.DomainLists
+                        .AsNoTracking()
+                        .Select(l => new { l.Id, l.Name })
+                        .ToListAsync(cancellationToken)
+                        .ConfigureAwait(false);
+                    var nameToId = allLists.ToDictionary(l => l.Name, l => l.Id, StringComparer.OrdinalIgnoreCase);
+
+                    var refIds = refNames
+                        .Select(n => nameToId.TryGetValue(n, out var id) ? id : Guid.Empty)
+                        .Where(id => id != Guid.Empty && id != entity.Id)
+                        .Distinct()
+                        .ToList();
+
+                    var distinctUrls = urls.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    var oldUrls = DeserializeStringList(entity.UrlsJson);
+                    fetchExternal = !oldUrls.SequenceEqual(distinctUrls, StringComparer.OrdinalIgnoreCase);
+
+                    entity.UrlsJson = JsonSerializer.Serialize(distinctUrls, JsonOptions);
+                    entity.DomainsJson = JsonSerializer.Serialize(domains.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), JsonOptions);
+                    entity.ExcludeDomainsJson = JsonSerializer.Serialize(excludes.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), JsonOptions);
+                    entity.ReferencedListIdsJson = JsonSerializer.Serialize(refIds, JsonOptions);
+                    entity.RawContent = string.Join('\n', cleaned);
+                    entity.UpdatedAtUtc = DateTime.UtcNow;
+
+                    await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    store._reloadLock.Release();
+                }
+
+                await store.ReloadFromDbAsync(fetchExternalUrls: fetchExternal, onlyRefreshListId: compiled.Id, cancellationToken).ConfigureAwait(false);
+                return cleaned.Count;
+            }
         }
 
         public sealed record DomainListExportedRules(

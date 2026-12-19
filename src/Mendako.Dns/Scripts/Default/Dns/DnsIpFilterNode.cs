@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Net;
 using ARSoft.Tools.Net.Dns;
 using Mendako.Dns;
+using Mendako.Dns.Filtering;
 using Mendako.Scripts.Attributes;
 using Mendako.Scripts.Interfaces;
 using Mendako.Services;
@@ -18,16 +19,25 @@ namespace Mendako.Scripts.Default.Dns
     [ScriptNode(
         Name = "IP / GeoIP / ASN / Spamhaus Filter",
         Category = "Filters",
-        Description = "Routes DNS queries to Match or NoMatch based on CIDR subnets, Country, City, ASN, Provider/Org, VPN/Proxy/Tor/Hosting flags, and Spamhaus DROP.")]
+        Description = "Routes DNS queries to Match or NoMatch based on IP Lists, CIDR/ranges, Country, City, ASN, Provider/Org, VPN/Proxy/Tor/Hosting flags, and Spamhaus DROP.")]
     public sealed class DnsIpFilterNode(
         GeoIpDatabaseStore? geoIpStore = null,
-        SpamhausDropStore? spamhausStore = null) : DnsScript
+        SpamhausDropStore? spamhausStore = null,
+        IpListStore? ipListStore = null) : DnsScript
     {
-        private IPNetwork[] _cidrs = [];
+        private IpRangeSet _inlineRanges = IpRangeSet.Empty;
         private FrozenSet<uint> _asns = FrozenSet<uint>.Empty;
         private FrozenSet<string> _countries = FrozenSet<string>.Empty;
         private string[] _cities = [];
         private string[] _providers = [];
+
+        [Property(
+            Name = "IP List",
+            Description = "Optional virtual IP list (IPv4/IPv6 single IPs, CIDRs, ranges, @includes, !excludes).",
+            OptionSource = "IpLists",
+            ShowOnNode = true,
+            Live = true)]
+        public string IpListName { get; set; } = string.Empty;
 
         [Property(
             Name = "Target Mode",
@@ -131,19 +141,18 @@ namespace Mendako.Scripts.Default.Dns
 
         public override ValueTask Init()
         {
-            var parsedCidrs = new List<IPNetwork>();
+            var rangeBuilder = new Mendako.Dns.Filtering.IpRangeSetBuilder();
             if (!string.IsNullOrWhiteSpace(Cidrs))
             {
                 foreach (var token in SplitTokens(Cidrs))
                 {
-                    if (IPNetwork.TryParse(token, out var net))
+                    if (token.StartsWith('!'))
                     {
-                        parsedCidrs.Add(net);
+                        rangeBuilder.AddExclude(token[1..]);
                     }
-                    else if (IPAddress.TryParse(token, out var ip))
+                    else
                     {
-                        var prefix = ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128;
-                        parsedCidrs.Add(new IPNetwork(ip, prefix));
+                        rangeBuilder.AddInclude(token);
                     }
                 }
             }
@@ -170,7 +179,7 @@ namespace Mendako.Scripts.Default.Dns
                 }
             }
 
-            _cidrs = [.. parsedCidrs];
+            _inlineRanges = rangeBuilder.Build();
             _asns = parsedAsns.ToFrozenSet();
             _countries = parsedCountries.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
             _cities = SplitLinesOrCommas(Cities);
@@ -204,7 +213,8 @@ namespace Mendako.Scripts.Default.Dns
                 || MatchCdn
                 || MatchAnonymous;
 
-            if (_cidrs.Length == 0 && !UseSpamhausDrop && !hasGeoRules)
+            var hasIpList = !string.IsNullOrWhiteSpace(IpListName);
+            if (_inlineRanges.TotalRangeCount == 0 && !hasIpList && !UseSpamhausDrop && !hasGeoRules)
             {
                 return false;
             }
@@ -254,12 +264,14 @@ namespace Mendako.Scripts.Default.Dns
                 return true;
             }
 
-            for (var i = 0; i < _cidrs.Length; i++)
+            if (!string.IsNullOrWhiteSpace(IpListName) && ipListStore?.IsMatch(IpListName, address) == true)
             {
-                if (_cidrs[i].Contains(address))
-                {
-                    return true;
-                }
+                return true;
+            }
+
+            if (_inlineRanges.TotalRangeCount > 0 && _inlineRanges.Contains(address))
+            {
+                return true;
             }
 
             if (!hasGeoRules || geoIpStore is null)

@@ -53,7 +53,8 @@ type ChapterId =
   | 'geoip'
   | 'operations'
   | 'scenarios'
-  | 'troubleshooting';
+  | 'troubleshooting'
+  | 'script-api';
 
 const CHAPTERS: { id: ChapterId; num: string; title: string; subtitle: string; icon: typeof Workflow }[] = [
   { id: 'overview', num: '1', title: '1. Overview & Pipeline', subtitle: 'How DNS Pipeline drives queries', icon: Workflow },
@@ -69,6 +70,7 @@ const CHAPTERS: { id: ChapterId; num: string; title: string; subtitle: string; i
   { id: 'operations', num: '11', title: '11. Caching, Live UI & Logs', subtitle: 'L1/L2 cache, actions, IP intel', icon: Activity },
   { id: 'scenarios', num: '12', title: '12. End-to-End Scenarios', subtitle: '4 complete pipeline blueprints', icon: BookOpen },
   { id: 'troubleshooting', num: '13', title: '13. Troubleshooting & Security', subtitle: 'TLS, DoH, AXFR, dual-stack', icon: Wrench },
+  { id: 'script-api', num: '14', title: '14. Script API & Attributes', subtitle: 'IpIntel, ListManager, ARSoft docs', icon: Code2 },
 ];
 
 const NODE_CATEGORY_ORDER: NodeDocEntry['category'][] = [
@@ -1438,6 +1440,158 @@ dig @${effectiveEnv.ipv4} ${effectiveEnv.domain} AXFR`}
                       <li><span className="text-zinc-200">Cache placement:</span> never put <code className="text-zinc-200">DNS Cache</code> before <code className="text-zinc-200">Identify Client</code>, <code className="text-zinc-200">Check Client</code>, or <code className="text-zinc-200">Route by Domain List</code>; otherwise blocked domains or unauthorized clients can be served cached answers.</li>
                       <li><span className="text-zinc-200">jsDelivr 150 MB blocklist error:</span> large repos like <code className="text-zinc-200">hagezi/dns-blocklists</code> exceed jsDelivr&apos;s limit. Always use <code className="text-zinc-200">raw.githubusercontent.com</code> URLs (without trailing colons).</li>
                       <li><span className="text-zinc-200">GeoIP shows &quot;Downloading...&quot;:</span> first boot fetches <code className="text-zinc-200">Merged-IP.mmdb</code> (~56 MiB) in the background. DNS keeps running immediately and IP Lookup temporarily falls back to <code className="text-zinc-200">ipapi.is</code> until the file opens.</li>
+                    </ul>
+                  </div>
+                </section>
+              )}
+
+              {activeChapter === 'script-api' && (
+                <section className="space-y-5">
+                  <header className="border-b border-[#2b2b2b] pb-3">
+                    <h1 className="text-lg font-semibold text-white">
+                      14. Script API, Attributes &amp; ARSoft Reference
+                    </h1>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      Complete reference for built-in helpers inherited from <code className="text-zinc-200">Script</code> / <code className="text-zinc-200">DnsScript</code>, UI/runtime attributes, and <code className="text-zinc-200">ARSoft.Tools.Net.Dns</code> types.
+                    </p>
+                  </header>
+
+                  <div className="rounded border border-[#2b2b2b] bg-[#181818] p-4 space-y-2.5 text-xs">
+                    <h3 className="font-semibold text-white">Built-in Script APIs (on <code className="text-zinc-200">Script</code> / <code className="text-zinc-200">DnsScript</code>)</h3>
+                    <div className="overflow-x-auto rounded border border-[#262626] bg-[#141414]">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="border-b border-[#262626] bg-[#1b1b1b] text-zinc-400">
+                          <tr>
+                            <th className="px-2.5 py-1.5 font-medium">Member</th>
+                            <th className="px-2.5 py-1.5 font-medium">Type</th>
+                            <th className="px-2.5 py-1.5 font-medium">Purpose</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#222] text-zinc-300">
+                          <tr>
+                            <td className="px-2.5 py-1.5 font-mono text-emerald-300">GetHttpClient(name?)</td>
+                            <td className="px-2.5 py-1.5 font-mono text-zinc-400">HttpClient</td>
+                            <td className="px-2.5 py-1.5 text-zinc-400">Pooled <code className="text-zinc-200">HttpClient</code> backed by <code className="text-zinc-200">IHttpClientFactory</code> (2 min lifetime rotation, avoids socket exhaustion).</td>
+                          </tr>
+                          <tr>
+                            <td className="px-2.5 py-1.5 font-mono text-sky-300">ListManager</td>
+                            <td className="px-2.5 py-1.5 font-mono text-zinc-400">IListManager?</td>
+                            <td className="px-2.5 py-1.5 text-zinc-400">Access virtual domain lists: <code className="text-zinc-200">GetListNames()</code> and <code className="text-zinc-200">GetList(nameOrId)</code> returning <code className="text-zinc-200">IMendakoList?</code> (<code className="text-zinc-200">GetEntries()</code>, <code className="text-zinc-200">AddAsync(line)</code>, <code className="text-zinc-200">RemoveAsync(line)</code>, <code className="text-zinc-200">ReplaceAllAsync(entries)</code>). Saves to SQLite + atomic trie rebuild.</td>
+                          </tr>
+                          <tr>
+                            <td className="px-2.5 py-1.5 font-mono text-cyan-300">IpLists</td>
+                            <td className="px-2.5 py-1.5 font-mono text-zinc-400">IIpListManager?</td>
+                            <td className="px-2.5 py-1.5 text-zinc-400">Fast IPv4/IPv6 virtual IP list lookups (single IPs, CIDRs, ranges, <code className="text-zinc-200">@List</code> includes, <code className="text-zinc-200">!</code> excludes): <code className="text-zinc-200">IsMatch(nameOrId, ip)</code>, <code className="text-zinc-200">GetListNames()</code>, and <code className="text-zinc-200">GetList(nameOrId)</code> returning <code className="text-zinc-200">IMendakoIpList?</code> (<code className="text-zinc-200">Contains(IPAddress/string)</code>, <code className="text-zinc-200">RangeCount</code>, <code className="text-zinc-200">GetEntries()</code>, <code className="text-zinc-200">AddAsync</code>, <code className="text-zinc-200">RemoveAsync</code>, <code className="text-zinc-200">ReplaceAllAsync</code>).</td>
+                          </tr>
+                          <tr>
+                            <td className="px-2.5 py-1.5 font-mono text-emerald-300">ScheduledScript</td>
+                            <td className="px-2.5 py-1.5 font-mono text-zinc-400">abstract class</td>
+                            <td className="px-2.5 py-1.5 text-zinc-400">Separate base class for cron-scheduled background jobs (configured under <strong className="text-zinc-200">Scheduled Jobs</strong>). Override <code className="text-zinc-200">Task ExecuteAsync(CancellationToken ct)</code> — automatically receives <code className="text-zinc-200">GetHttpClient()</code>, <code className="text-zinc-200">ListManager</code>, <code className="text-zinc-200">IpLists</code>, and <code className="text-zinc-200">IpIntel</code>.</td>
+                          </tr>
+                          <tr>
+                            <td className="px-2.5 py-1.5 font-mono text-amber-300">IpIntel</td>
+                            <td className="px-2.5 py-1.5 font-mono text-zinc-400">IIpIntelService?</td>
+                            <td className="px-2.5 py-1.5 text-zinc-400">Instant local lookups against <code className="text-zinc-200">Merged-IP.mmdb</code> and Spamhaus DROP: <code className="text-zinc-200">Lookup(IPAddress)</code> returning <code className="text-zinc-200">IpIntelInfo?</code> (CountryIso, CountryName, CityName, Asn, AsOrg, AsDomain, IsProxy, IsVpn, IsTor, IsHosting, IsCdn, IsSchool, IsAnonymous, IsSpamhausListed, PrefixLength) and <code className="text-zinc-200">IsSpamhausListed(IPAddress)</code>.</td>
+                          </tr>
+                          <tr>
+                            <td className="px-2.5 py-1.5 font-mono text-violet-300">GetPlugins&lt;T&gt;()</td>
+                            <td className="px-2.5 py-1.5 font-mono text-zinc-400">IReadOnlyList&lt;T&gt;</td>
+                            <td className="px-2.5 py-1.5 text-zinc-400">Query sibling node instances in the same active pipeline graph (e.g., <code className="text-zinc-200">GetPlugins&lt;DnsInterfaceIpSelector&gt;()</code>).</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <CodeBlock
+                    title="Example: Using IpIntel (IIpIntelService) inside a C# script"
+                    language="csharp"
+                    code={`[ScriptNode(
+    Name = "Block Spamhaus / Foreign Clients",
+    Category = "Security",
+    Description = "Uses inherited IpIntel (local MMDB + Spamhaus DROP) with zero external API calls.")]
+public sealed class GeoGuardScript : DnsScript
+{
+    public override ValueTask Process(DnsContext ctx, CancellationToken ct = default)
+    {
+        var ip = ctx.RemoteEndpoint?.Address;
+        if (ip is not null && IpIntel is not null)
+        {
+            var info = IpIntel.Lookup(ip);
+            if (info is { IsSpamhausListed: true } or { IsTor: true })
+            {
+                ctx.Response = ctx.CreateResponse(ReturnCode.Refused);
+                return ValueTask.CompletedTask;
+            }
+        }
+
+        return Next is not null ? Next.Process(ctx, ct) : ValueTask.CompletedTask;
+    }
+}`}
+                  />
+
+                  <div className="rounded border border-[#2b2b2b] bg-[#181818] p-4 space-y-3 text-xs">
+                    <h3 className="font-semibold text-white">Attributes Reference</h3>
+
+                    <div>
+                      <div className="font-mono text-[11px] font-semibold text-emerald-300">[ScriptNode] (class attribute)</div>
+                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-zinc-400">
+                        <li><code className="text-zinc-200">Name</code> — display title in the node palette and canvas card.</li>
+                        <li><code className="text-zinc-200">Category</code> — palette submenu folder (<code className="text-zinc-200">Core</code>, <code className="text-zinc-200">Clients</code>, <code className="text-zinc-200">Security</code>, <code className="text-zinc-200">Filters</code>, <code className="text-zinc-200">Routing</code>, <code className="text-zinc-200">Resolvers</code>, <code className="text-zinc-200">Responses</code>).</li>
+                        <li><code className="text-zinc-200">Description</code> — full-text searchable description shown in the add-node picker.</li>
+                      </ul>
+                    </div>
+
+                    <div>
+                      <div className="font-mono text-[11px] font-semibold text-sky-300">[Property] (property attribute)</div>
+                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-zinc-400">
+                        <li><code className="text-zinc-200">Name</code> — label displayed in the inspector and on the node card.</li>
+                        <li><code className="text-zinc-200">Description</code> — tooltip/helper text under the field.</li>
+                        <li><code className="text-zinc-200">ReadOnly</code> — prevents editing; great for live runtime counters (e.g., <code className="text-zinc-200">L1Entries</code>, <code className="text-zinc-200">SpamhausPrefixes</code>).</li>
+                        <li><code className="text-zinc-200">Hidden</code> — hides the property or inherited link port (e.g., hiding <code className="text-zinc-200">Next</code> on <code className="text-zinc-200">DnsMultiUpstream</code> and <code className="text-zinc-200">DnsAuthoritativeServer</code>).</li>
+                        <li><code className="text-zinc-200">OptionSource</code> — binds a string dropdown dynamically (e.g., <code className="text-zinc-200">&quot;DomainLists&quot;</code>, <code className="text-zinc-200">&quot;Clients&quot;</code>).</li>
+                        <li><code className="text-zinc-200">ShowOnNode</code> — renders the field directly on the canvas card (inline toggle/buttons/dropdown for editable <code className="text-zinc-200">bool</code>/<code className="text-zinc-200">enum</code>, or a stat row when <code className="text-zinc-200">ReadOnly = true</code>).</li>
+                        <li><code className="text-zinc-200">Live</code> — pushes changes immediately to the running node via <code className="text-zinc-200">POST /api/pipeline/live-property</code> without restarting the graph (snapshot is debounced into a new version).</li>
+                      </ul>
+                    </div>
+
+                    <div>
+                      <div className="font-mono text-[11px] font-semibold text-amber-300">[NodeAction] (method attribute)</div>
+                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-zinc-400">
+                        <li><code className="text-zinc-200">Label</code> — button text rendered directly on the canvas card (calls <code className="text-zinc-200">POST /api/pipeline/action</code>).</li>
+                        <li><code className="text-zinc-200">Description</code> — tooltip shown on hover.</li>
+                        <li><code className="text-zinc-200">Confirm</code> — prompts for confirmation before invoking (default <code className="text-zinc-200">false</code>).</li>
+                        <li>Supported signatures: <code className="text-zinc-200">void Foo()</code>, <code className="text-zinc-200">Task Foo()</code>, <code className="text-zinc-200">ValueTask Foo()</code>, with an optional <code className="text-zinc-200">CancellationToken</code> parameter.</li>
+                      </ul>
+                    </div>
+                  </div>
+
+                  <div className="rounded border border-[#2b2b2b] bg-[#181818] p-4 space-y-2 text-xs text-zinc-300">
+                    <h3 className="font-semibold text-white">External Docs (ARSoft.Tools.Net.Dns)</h3>
+                    <p className="text-[11px] text-zinc-400">
+                      <code className="text-zinc-200">ctx.Request</code> and <code className="text-zinc-200">ctx.Response</code> are instances of <code className="text-zinc-200">ARSoft.Tools.Net.Dns.DnsMessage</code>:
+                    </p>
+                    <ul className="list-disc space-y-1 pl-4 text-[11px]">
+                      <li>
+                        <a href="https://docs.ar-soft.de/arsoft.tools.net/index.html" target="_blank" rel="noopener noreferrer" className="text-[var(--accent)] hover:underline">
+                          ARSoft.Tools.Net Official API Documentation
+                        </a>
+                      </li>
+                      <li>
+                        <a href="https://docs.ar-soft.de/arsoft.tools.net/html/T_ARSoft_Tools_Net_Dns_DnsMessage.htm" target="_blank" rel="noopener noreferrer" className="text-[var(--accent)] hover:underline">
+                          DnsMessage Class (Questions, AnswerRecords, AuthorityRecords, AdditionalRecords, ReturnCode)
+                        </a>
+                      </li>
+                      <li>
+                        <a href="https://docs.ar-soft.de/arsoft.tools.net/html/T_ARSoft_Tools_Net_Dns_RecordType.htm" target="_blank" rel="noopener noreferrer" className="text-[var(--accent)] hover:underline">
+                          RecordType Enum (A, Aaaa, CName, Txt, Mx, Ns, Https, Any, ...)
+                        </a>
+                      </li>
+                      <li>
+                        <a href="https://docs.ar-soft.de/arsoft.tools.net/html/T_ARSoft_Tools_Net_Dns_ReturnCode.htm" target="_blank" rel="noopener noreferrer" className="text-[var(--accent)] hover:underline">
+                          ReturnCode Enum (NoError, NxDomain, Refused, ServerFailure, ...)
+                        </a>
+                      </li>
                     </ul>
                   </div>
                 </section>

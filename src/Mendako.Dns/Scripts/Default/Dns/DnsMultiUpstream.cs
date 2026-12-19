@@ -36,6 +36,9 @@ namespace Mendako.Scripts.Default.Dns
         [Property(Name = "Timeout (ms)", Description = "Per-upstream query timeout in milliseconds.")]
         public int TimeoutMs { get; set; } = 3000;
 
+        [Property(Hidden = true)]
+        public new DnsScript? Next { get; set; }
+
         [Property(Name = "Fallback", Description = "Optional branch invoked when all upstream attempts fail.")]
         public DnsScript? Fallback { get; set; }
 

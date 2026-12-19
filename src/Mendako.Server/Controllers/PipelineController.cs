@@ -13,6 +13,7 @@ namespace Mendako.Controllers
         GraphManager<DnsScript> graphManager,
         ScriptManager<DnsScript> scriptManager,
         DomainListStore? domainListStore = null,
+        IpListStore? ipListStore = null,
         DnsClientStore? clientStore = null) : ControllerBase
     {
         private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -20,6 +21,7 @@ namespace Mendako.Controllers
         private IReadOnlyList<string>? ResolvePropertyOptions(string source) => source switch
         {
             "DomainLists" => domainListStore?.GetAllListNames(),
+            "IpLists" => ipListStore?.GetAllListNames(),
             "DnsClients" => clientStore?.GetAllClientNames(),
             _ => null,
         };

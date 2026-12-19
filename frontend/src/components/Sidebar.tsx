@@ -11,7 +11,9 @@ import {
   Download,
   Globe,
   Home,
+  Clock,
   ListFilter,
+  Network,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
@@ -174,6 +176,24 @@ export function Sidebar({
                 >
                   <ListFilter className="h-4 w-4 shrink-0" />
                   {sidebarOpen && <span>Domain Lists</span>}
+                </NavLink>
+
+                <NavLink
+                  to="/iplists"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
+                >
+                  <Network className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>IP Lists</span>}
+                </NavLink>
+
+                <NavLink
+                  to="/jobs"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
+                >
+                  <Clock className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>Scheduled Jobs</span>}
                 </NavLink>
 
                 <NavLink

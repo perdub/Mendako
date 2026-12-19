@@ -86,6 +86,78 @@ export interface DomainListTestResult {
   matched: boolean;
 }
 
+export interface IpListDto {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  refreshIntervalHours: number;
+  autoRefreshEnabled: boolean;
+  urls: string[];
+  entries: string[];
+  excludeEntries: string[];
+  referencedListIds: string[];
+  referencedListNames: string[];
+  rawContent: string;
+  lastEntryCount: number;
+  runtimeRangeCount: number;
+  lastRefreshedAtUtc?: string | null;
+  lastError?: string | null;
+  updatedAtUtc: string;
+}
+
+export interface UpsertIpListRequest {
+  name: string;
+  description?: string | null;
+  enabled: boolean;
+  refreshIntervalHours: number;
+  autoRefreshEnabled: boolean;
+  urls?: string[];
+  entries?: string[];
+  excludeEntries?: string[];
+  referencedListIds?: string[];
+  rawContent?: string | null;
+}
+
+export interface IpListTestResult {
+  ip: string;
+  matched: boolean;
+}
+
+export interface ScheduledJobDto {
+  id: string;
+  name: string;
+  description: string;
+  scriptName: string;
+  cronExpression: string;
+  enabled: boolean;
+  timeoutSeconds: number;
+  lastRunAtUtc?: string | null;
+  nextRunAtUtc?: string | null;
+  lastDurationMs?: number | null;
+  lastStatus?: string | null;
+  lastError?: string | null;
+  runCount: number;
+  isRunning: boolean;
+  updatedAtUtc: string;
+}
+
+export interface UpsertScheduledJobRequest {
+  name: string;
+  description?: string | null;
+  scriptName: string;
+  cronExpression: string;
+  enabled: boolean;
+  timeoutSeconds: number;
+}
+
+export interface ScheduledScriptDescriptorDto {
+  fullName: string;
+  displayName: string;
+  description: string;
+  category: string;
+}
+
 export interface DnsZoneDto {
   id: string;
   name: string;
@@ -664,6 +736,12 @@ export interface IpLookupInfoDto {
 
 export const api = {
   getAuthStatus: () => requestJson<AuthStatus>('/api/auth/status'),
+  getPublicFrontendSettings: () =>
+    requestJson<{
+      frontSettings?: string | null;
+      accentTheme?: string | null;
+      customAccentColor?: string | null;
+    }>('/api/auth/frontend-settings'),
   setupPassword: (password: string) =>
     requestJson<AuthStatus>('/api/auth/setup', {
       method: 'POST',
@@ -969,6 +1047,65 @@ export const api = {
     requestJson<DomainListTestResult>(
       `/api/domain-lists/${encodeURIComponent(listId)}/test?domain=${encodeURIComponent(domain)}`,
     ),
+  getIpLists: () => requestJson<IpListDto[]>('/api/ip-lists'),
+  createIpList: (payload: UpsertIpListRequest) =>
+    requestJson<IpListDto>('/api/ip-lists', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateIpList: (listId: string, payload: UpsertIpListRequest) =>
+    requestJson<IpListDto>(`/api/ip-lists/${encodeURIComponent(listId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteIpList: async (listId: string): Promise<void> => {
+    const response = await fetch(`/api/ip-lists/${encodeURIComponent(listId)}`, {
+      method: 'DELETE',
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on DELETE /api/ip-lists/${listId}`);
+    }
+  },
+  refreshIpList: (listId: string) =>
+    requestJson<IpListDto>(`/api/ip-lists/${encodeURIComponent(listId)}/refresh`, {
+      method: 'POST',
+    }),
+  refreshAllIpLists: () =>
+    requestJson<IpListDto[]>('/api/ip-lists/refresh-all', {
+      method: 'POST',
+    }),
+  testIpList: (listId: string, ip: string) =>
+    requestJson<IpListTestResult>(
+      `/api/ip-lists/${encodeURIComponent(listId)}/test?ip=${encodeURIComponent(ip)}`,
+    ),
+  getJobs: () => requestJson<ScheduledJobDto[]>('/api/jobs'),
+  getJobScripts: () => requestJson<ScheduledScriptDescriptorDto[]>('/api/jobs/scripts'),
+  createJob: (payload: UpsertScheduledJobRequest) =>
+    requestJson<ScheduledJobDto>('/api/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateJob: (jobId: string, payload: UpsertScheduledJobRequest) =>
+    requestJson<ScheduledJobDto>(`/api/jobs/${encodeURIComponent(jobId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteJob: async (jobId: string): Promise<void> => {
+    const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
+      method: 'DELETE',
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on DELETE /api/jobs/${jobId}`);
+    }
+  },
+  runJobNow: (jobId: string) =>
+    requestJson<{ started: boolean }>(`/api/jobs/${encodeURIComponent(jobId)}/run`, {
+      method: 'POST',
+    }),
   getIngressStatus: () => requestJson<IngressStatusDto>('/api/ingress/status'),
   reloadIngress: () =>
     requestJson<IngressStatusDto>('/api/ingress/reload', { method: 'POST' }),

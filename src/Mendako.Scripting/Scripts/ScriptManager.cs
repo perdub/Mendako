@@ -95,6 +95,8 @@ namespace Mendako.Scripts
                 var instance = ((T)ActivatorUtilities.CreateInstance(provider, type))!;
                 instance.AttachHttpClientFactory(provider.GetService<IHttpClientFactory>());
                 instance.AttachListManager(provider.GetService<IListManager>());
+                instance.AttachIpListManager(provider.GetService<IIpListManager>());
+                instance.AttachIpIntelService(provider.GetService<IIpIntelService>());
                 return instance;
             }
 
@@ -107,6 +109,8 @@ namespace Mendako.Scripts
         }
 
         public bool HasScript(string fullName) => _scripts.ContainsKey(fullName);
+
+        public Type? GetScriptType(string fullName) => _scripts.TryGetValue(fullName, out var type) ? type : null;
         public T DeserializeScript(string fullName, string value)
         {
             T instance = GetScriptInstance(fullName);

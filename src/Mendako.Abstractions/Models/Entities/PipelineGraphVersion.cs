@@ -12,6 +12,8 @@ namespace Mendako.Models
 
         public string SnapshotJson { get; set; } = string.Empty;
 
+        public byte[] SnapshotCompressed { get; set; } = [];
+
         public string? Note { get; set; }
 
         public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;

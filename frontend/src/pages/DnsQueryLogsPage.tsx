@@ -95,7 +95,19 @@ export function DnsQueryLogsPage() {
   const [loading, setLoading] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [selectedEntry, setSelectedEntry] = useState<DnsQueryLogEntry | null>(null);
-  const [copiedDomain, setCopiedDomain] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const handleCopyValue = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1400);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
 
   const wsRef = useRef<WebSocket | null>(null);
   const backendSearch = useMemo(() => extractBackendSearchTerm(search), [search]);
@@ -315,16 +327,6 @@ export function DnsQueryLogsPage() {
     clientFilter !== 'all' ||
     statusFilter !== 'all' ||
     protocolFilter !== 'all';
-
-  const handleCopyDomain = async (domain: string) => {
-    try {
-      await navigator.clipboard.writeText(domain);
-      setCopiedDomain(domain);
-      window.setTimeout(() => setCopiedDomain(null), 1500);
-    } catch {
-      // Ignore clipboard error
-    }
-  };
 
   const blockRate = useMemo(() => {
     if (stats.totalQueries === 0) return '0.0%';
@@ -584,18 +586,35 @@ export function DnsQueryLogsPage() {
             )}
           </section>
 
-          {/* Inspector Panel */}
-          <aside className="ui-card space-y-3.5 p-4 lg:col-span-4">
+          {/* Inspector Panel (Stitch flat divide-y layout) */}
+          <aside className="self-start divide-y divide-[#262626] rounded border border-[#2b2b2b] bg-[#181818] lg:col-span-4">
             {!selectedEntry ? (
-              <div className="py-12 text-center text-xs text-zinc-400">
+              <div className="px-4 py-12 text-center text-xs text-zinc-400">
                 Select a query row to inspect client details, matched rule, answers, and IP telemetry.
               </div>
             ) : (
               <>
-                <div className="flex items-start justify-between gap-2 border-b border-[#2b2b2b] pb-2.5">
+                <div className="flex items-start justify-between gap-2 px-4 py-3.5">
                   <div className="min-w-0">
-                    <div className="truncate font-mono text-xs font-semibold text-white" title={selectedEntry.domain}>
-                      {selectedEntry.domain}
+                    <div className="flex items-center gap-1.5">
+                      <div
+                        className="truncate font-mono text-xs font-semibold text-white"
+                        title={selectedEntry.domain}
+                      >
+                        {selectedEntry.domain}
+                      </div>
+                      <button
+                        type="button"
+                        title="Copy domain"
+                        onClick={() => void handleCopyValue('domain', selectedEntry.domain)}
+                        className="shrink-0 rounded p-0.5 text-zinc-400 transition hover:bg-[#2a2d2e] hover:text-white"
+                      >
+                        {copiedKey === 'domain' ? (
+                          <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                        ) : (
+                          <Copy className="h-3 w-3" aria-hidden="true" />
+                        )}
+                      </button>
                     </div>
                     <div className="mt-0.5 text-[11px] text-zinc-400">
                       {selectedEntry.queryType} · {selectedEntry.protocol} · {selectedEntry.elapsedMs.toFixed(2)} ms
@@ -604,104 +623,128 @@ export function DnsQueryLogsPage() {
                   <button
                     type="button"
                     onClick={() => setSearch(`domain:${selectedEntry.domain}`)}
-                    className="btn-secondary shrink-0 px-2 py-0.5 text-[10px]"
+                    className="shrink-0 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-0.5 text-[10px] text-zinc-300 transition hover:border-[var(--accent)] hover:text-white"
                   >
                     Filter domain
                   </button>
                 </div>
 
-                <div>
+                <div className="px-4 py-3">
                   <div className="text-[11px] text-zinc-400">Status / RCODE</div>
                   <div className={`mt-1 font-mono text-xs font-medium ${statusTextClass(selectedEntry.status)}`}>
                     {selectedEntry.status} · {selectedEntry.responseCode}
                   </div>
                 </div>
 
-                <div>
+                <div className="px-4 py-3">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] text-zinc-400">Client</span>
                     <button
                       type="button"
                       onClick={() => setClientFilter(selectedEntry.clientName || selectedEntry.clientIp)}
-                      className="text-[10px] text-zinc-400 hover:text-[var(--accent)]"
+                      className="text-[10px] text-zinc-400 transition hover:text-[var(--accent)]"
                     >
                       Filter client
                     </button>
                   </div>
-                  <div className="mt-1 flex items-center justify-between gap-2 rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-2 font-mono text-[11px]">
+                  <div className="mt-1 flex items-center justify-between gap-2 font-mono text-xs">
                     <span className="truncate font-semibold text-white">
                       {selectedEntry.clientName || selectedEntry.clientIp}
                     </span>
-                    <span className="truncate text-zinc-400">
+                    <span className="truncate text-[11px] text-zinc-400">
                       {selectedEntry.requestHost || '—'}
                     </span>
                   </div>
                 </div>
 
-                <div>
+                <div className="px-4 py-3">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] text-zinc-400">Source IP</span>
                     <button
                       type="button"
                       onClick={() => setSearch(`ip:${selectedEntry.clientIp}`)}
-                      className="text-[10px] text-zinc-400 hover:text-[var(--accent)]"
+                      className="text-[10px] text-zinc-400 transition hover:text-[var(--accent)]"
                     >
                       Filter IP
                     </button>
                   </div>
-                  <div className="mt-1 rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-2 font-mono text-[11px]">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-zinc-200">{selectedEntry.clientIp}</span>
-                      {activeClientIp && (
-                        <a
-                          href={buildIpLookupUrl(activeClientIp)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title={`Inspect ${activeClientIp} on Censys`}
-                          className="btn-secondary shrink-0 px-2 py-0.5 text-[10px]"
-                        >
-                          Censys
-                          <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
-                        </a>
-                      )}
+                  <div className="mt-1 flex items-center justify-between gap-2 font-mono text-xs">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate text-zinc-200">{selectedEntry.clientIp}</span>
+                      <button
+                        type="button"
+                        title="Copy IP"
+                        onClick={() => void handleCopyValue('clientIp', selectedEntry.clientIp)}
+                        className="shrink-0 rounded p-0.5 text-zinc-400 transition hover:bg-[#2a2d2e] hover:text-white"
+                      >
+                        {copiedKey === 'clientIp' ? (
+                          <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                        ) : (
+                          <Copy className="h-3 w-3" aria-hidden="true" />
+                        )}
+                      </button>
                     </div>
-                    {activeClientIp && <IpIntelDetails ip={activeClientIp} />}
+                    {activeClientIp && (
+                      <a
+                        href={buildIpLookupUrl(activeClientIp)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={`Inspect ${activeClientIp} on Censys`}
+                        className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--accent)] transition hover:underline"
+                      >
+                        Censys
+                        <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                      </a>
+                    )}
                   </div>
+                  {activeClientIp && <IpIntelDetails ip={activeClientIp} />}
                 </div>
 
                 {selectedEntry.rule && (
-                  <div>
+                  <div className="px-4 py-3">
                     <div className="text-[11px] text-zinc-400">Matched Rule</div>
-                    <div className="mt-1 rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200">
+                    <div className="mt-1 font-mono text-xs text-zinc-200">
                       {selectedEntry.rule}
                     </div>
                   </div>
                 )}
 
-                <div>
+                <div className="px-4 py-3">
                   <div className="text-[11px] text-zinc-400">
                     Answers ({selectedEntry.answers.length})
                   </div>
                   {selectedEntry.answers.length === 0 ? (
-                    <div className="mt-1 text-[11px] text-zinc-400">No answer records</div>
+                    <div className="mt-1 text-[11px] text-zinc-500">No answer records</div>
                   ) : (
-                    <div className="mt-1 space-y-1.5">
+                    <div className="mt-1.5 space-y-2.5">
                       {selectedEntry.answers.map((ans, idx) => {
                         const ansIp = extractCleanIp(ans);
+                        const copyId = `ans-${idx}`;
                         return (
-                          <div
-                            key={`${idx}-${ans}`}
-                            className="rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200"
-                          >
+                          <div key={`${idx}-${ans}`} className="font-mono text-xs text-zinc-200">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="break-all">{ans}</span>
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span className="truncate" title={ans}>{ans}</span>
+                                <button
+                                  type="button"
+                                  title="Copy address"
+                                  onClick={() => void handleCopyValue(copyId, ansIp ?? ans)}
+                                  className="shrink-0 rounded p-0.5 text-zinc-400 transition hover:bg-[#2a2d2e] hover:text-white"
+                                >
+                                  {copiedKey === copyId ? (
+                                    <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" aria-hidden="true" />
+                                  )}
+                                </button>
+                              </div>
                               {ansIp && (
                                 <a
                                   href={buildIpLookupUrl(ansIp)}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   title={`Inspect ${ansIp} on Censys`}
-                                  className="btn-secondary shrink-0 px-2 py-0.5 text-[10px]"
+                                  className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--accent)] transition hover:underline"
                                 >
                                   Censys
                                   <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
@@ -716,23 +759,25 @@ export function DnsQueryLogsPage() {
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => void handleCopyDomain(selectedEntry.domain)}
-                  className="btn-secondary w-full"
-                >
-                  {copiedDomain === selectedEntry.domain ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                      Copied domain
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                      Copy domain
-                    </>
-                  )}
-                </button>
+                <div className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyValue('domain-btn', selectedEntry.domain)}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-[var(--accent)] hover:text-white"
+                  >
+                    {copiedKey === 'domain-btn' ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                        Copied domain
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        Copy domain
+                      </>
+                    )}
+                  </button>
+                </div>
               </>
             )}
           </aside>

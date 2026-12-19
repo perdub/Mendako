@@ -3,6 +3,7 @@ using Mendako.Scripts.Interfaces;
 using Microsoft.EntityFrameworkCore;
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.IO.Compression;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -18,10 +19,40 @@ namespace Mendako.Scripts
                 ? "dns"
                 : typeof(T).Name;
 
+        public const string SettingVersionRetentionDays = "pipeline_version_retention_days";
+        public const string SettingVersionMaxCount = "pipeline_version_max_count";
+        public const string SettingLiveVersionDebounceSeconds = "pipeline_live_version_debounce_seconds";
+
         private static readonly JsonSerializerOptions SnapshotJsonOptions = new(JsonSerializerDefaults.Web);
 
         private readonly ConcurrentDictionary<string, ScriptGraph<T>> _graphs = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, CancellationTokenSource> _liveVersionTimers = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, string> _liveVersionLastNotes = new(StringComparer.Ordinal);
         private ScriptGraph<T> _currentGraph = new(DefaultGraphName);
+
+        public static async Task<int> BackfillCompressedSnapshotsAsync(
+            AppContext db,
+            CancellationToken cancellationToken = default)
+        {
+            var legacyVersions = await db.PipelineGraphVersions
+                .Where(v => v.SnapshotCompressed.Length == 0 && v.SnapshotJson != "")
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            if (legacyVersions.Count == 0)
+            {
+                return 0;
+            }
+
+            foreach (var version in legacyVersions)
+            {
+                version.SnapshotCompressed = CompressUtf8(version.SnapshotJson);
+                version.SnapshotJson = string.Empty;
+            }
+
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return legacyVersions.Count;
+        }
 
         public ScriptGraph<T> CurrentGraph => Volatile.Read(ref _currentGraph);
 
@@ -187,7 +218,7 @@ namespace Mendako.Scripts
 
                 var items = pipelineGraph.Versions
                     .OrderByDescending(v => v.VersionNumber)
-                    .Select(v => (v, DeserializeVersionSnapshot(pipelineGraph.Id, graphName, v.SnapshotJson, v.GraphHash)))
+                    .Select(v => (v, DeserializeVersionSnapshot(pipelineGraph.Id, graphName, ReadVersionSnapshotJson(v), v.GraphHash)))
                     .ToList();
 
                 return (pipelineGraph.ActiveVersionId, pipelineGraph.DraftJson, items);
@@ -219,7 +250,7 @@ namespace Mendako.Scripts
                 restored = DeserializeVersionSnapshot(
                     pipelineGraph.Id,
                     graphName,
-                    targetVersion.SnapshotJson,
+                    ReadVersionSnapshotJson(targetVersion),
                     targetVersion.GraphHash);
             }
 
@@ -384,13 +415,16 @@ namespace Mendako.Scripts
                         if (activeVer is not null)
                         {
                             activeVer.GraphHash = graph.Hash;
-                            activeVer.SnapshotJson = SerializeSnapshot(graph);
+                            activeVer.SnapshotCompressed = CompressSnapshot(graph);
+                            activeVer.SnapshotJson = string.Empty;
                         }
                     }
                 }
 
                 await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             }
+
+            ScheduleDebouncedLiveVersion(graphName, $"Live: {script.GetType().Name}.{propertyName} = {rawValue}");
 
             logger.LogInformation(
                 "Live-updated {NodeId}.{Property} = '{Value}' in graph '{GraphName}' [{GraphHash}].",
@@ -690,7 +724,8 @@ namespace Mendako.Scripts
                 PipelineGraphId = pipelineGraph.Id,
                 VersionNumber = nextNumber,
                 GraphHash = graph.Hash,
-                SnapshotJson = SerializeSnapshot(graph),
+                SnapshotJson = string.Empty,
+                SnapshotCompressed = CompressSnapshot(graph),
                 Note = string.IsNullOrWhiteSpace(versionNote) ? null : versionNote.Trim(),
                 CreatedAtUtc = now,
             };
@@ -698,6 +733,169 @@ namespace Mendako.Scripts
             pipelineGraph.Versions.Add(version);
             db.PipelineGraphVersions.Add(version);
             pipelineGraph.ActiveVersionId = version.Id;
+
+            PruneOldVersions(db, pipelineGraph, now);
+        }
+
+        private void ScheduleDebouncedLiveVersion(string graphName, string note)
+        {
+            _liveVersionLastNotes[graphName] = note;
+            var nextCts = new CancellationTokenSource();
+            if (_liveVersionTimers.TryGetValue(graphName, out var prevCts))
+            {
+                try { prevCts.Cancel(); } catch (ObjectDisposedException) { }
+                prevCts.Dispose();
+            }
+            _liveVersionTimers[graphName] = nextCts;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var debounceSeconds = await ReadIntSettingAsync(SettingLiveVersionDebounceSeconds, defaultValue: 30, min: 0, max: 3600, nextCts.Token)
+                        .ConfigureAwait(false);
+                    if (debounceSeconds <= 0)
+                    {
+                        return;
+                    }
+
+                    await Task.Delay(TimeSpan.FromSeconds(debounceSeconds), nextCts.Token).ConfigureAwait(false);
+                    var liveGraph = GetGraph(graphName);
+                    if (liveGraph is null)
+                    {
+                        return;
+                    }
+
+                    await using var scope = provider.CreateAsyncScope();
+                    var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                    var pipelineGraph = await db.PipelineGraphs
+                        .Include(g => g.Versions)
+                        .FirstOrDefaultAsync(g => g.Id == liveGraph.Id || g.Name == graphName, nextCts.Token)
+                        .ConfigureAwait(false);
+                    if (pipelineGraph is null)
+                    {
+                        return;
+                    }
+
+                    var finalNote = _liveVersionLastNotes.TryGetValue(graphName, out var latestNote) ? latestNote : note;
+                    ApplyGraphVersionUpdate(db, pipelineGraph, liveGraph, finalNote, switchToExistingVersionId: null, DateTime.UtcNow);
+                    await db.SaveChangesAsync(nextCts.Token).ConfigureAwait(false);
+                    logger.LogDebug("Committed debounced live graph version for '{GraphName}'.", graphName);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Coalesced by a newer live edit
+                }
+                catch (Exception ex)
+                {
+                    logger.LogDebug(ex, "Failed to record debounced live version for graph '{GraphName}'.", graphName);
+                }
+            });
+        }
+
+        private async Task<int> ReadIntSettingAsync(string key, int defaultValue, int min, int max, CancellationToken ct)
+        {
+            await using var scope = provider.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+            var row = await db.Settings.AsNoTracking().FirstOrDefaultAsync(s => s.Key == key, ct).ConfigureAwait(false);
+            if (row is not null && int.TryParse(row.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+            {
+                return Math.Clamp(parsed, min, max);
+            }
+
+            return defaultValue;
+        }
+
+        private static void PruneOldVersions(AppContext db, PipelineGraph pipelineGraph, DateTime nowUtc)
+        {
+            var retentionDays = 30;
+            var maxCount = 50;
+
+            var settings = db.Settings.AsNoTracking()
+                .Where(s => s.Key == SettingVersionRetentionDays || s.Key == SettingVersionMaxCount)
+                .ToList();
+            foreach (var s in settings)
+            {
+                if (string.Equals(s.Key, SettingVersionRetentionDays, StringComparison.Ordinal)
+                    && int.TryParse(s.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var days)
+                    && days >= 0)
+                {
+                    retentionDays = days;
+                }
+                else if (string.Equals(s.Key, SettingVersionMaxCount, StringComparison.Ordinal)
+                    && int.TryParse(s.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var cap)
+                    && cap >= 0)
+                {
+                    maxCount = cap;
+                }
+            }
+
+            var ordered = pipelineGraph.Versions
+                .OrderByDescending(v => v.VersionNumber)
+                .ToList();
+
+            var cutoff = retentionDays > 0 ? nowUtc.AddDays(-retentionDays) : (DateTime?)null;
+            var toRemove = new List<PipelineGraphVersion>();
+
+            for (var i = 0; i < ordered.Count; i++)
+            {
+                var v = ordered[i];
+                if (pipelineGraph.ActiveVersionId.HasValue && v.Id == pipelineGraph.ActiveVersionId.Value)
+                {
+                    continue;
+                }
+
+                var exceedsCount = maxCount > 0 && i >= maxCount;
+                var exceedsAge = cutoff.HasValue && v.CreatedAtUtc < cutoff.Value;
+                if (exceedsCount || exceedsAge)
+                {
+                    toRemove.Add(v);
+                }
+            }
+
+            if (toRemove.Count > 0)
+            {
+                foreach (var old in toRemove)
+                {
+                    pipelineGraph.Versions.Remove(old);
+                    db.PipelineGraphVersions.Remove(old);
+                }
+            }
+        }
+
+        private static byte[] CompressSnapshot(ScriptGraph<T> graph)
+        {
+            return CompressUtf8(SerializeSnapshot(graph));
+        }
+
+        private static string ReadVersionSnapshotJson(PipelineGraphVersion version)
+        {
+            if (version.SnapshotCompressed is { Length: > 0 })
+            {
+                return DecompressUtf8(version.SnapshotCompressed);
+            }
+
+            return version.SnapshotJson;
+        }
+
+        private static byte[] CompressUtf8(string text)
+        {
+            var rawBytes = Encoding.UTF8.GetBytes(text);
+            using var output = new MemoryStream();
+            using (var gzip = new GZipStream(output, CompressionLevel.SmallestSize, leaveOpen: true))
+            {
+                gzip.Write(rawBytes);
+            }
+
+            return output.ToArray();
+        }
+
+        private static string DecompressUtf8(byte[] compressed)
+        {
+            using var input = new MemoryStream(compressed);
+            using var gzip = new GZipStream(input, CompressionMode.Decompress);
+            using var reader = new StreamReader(gzip, Encoding.UTF8);
+            return reader.ReadToEnd();
         }
 
         private static string SerializeSnapshot(ScriptGraph<T> graph)

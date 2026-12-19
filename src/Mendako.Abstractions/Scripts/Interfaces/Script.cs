@@ -19,6 +19,8 @@ namespace Mendako.Scripts.Interfaces
         private IScriptGraphLookup? _graphLookup;
         private IHttpClientFactory? _httpClientFactory;
         private IListManager? _listManager;
+        private IIpListManager? _ipListManager;
+        private IIpIntelService? _ipIntelService;
 
         public string? VisibleName { get; internal set; }
 
@@ -66,6 +68,10 @@ namespace Mendako.Scripts.Interfaces
 
         protected IListManager? ListManager => _listManager;
 
+        protected IIpListManager? IpLists => _ipListManager;
+
+        protected IIpIntelService? IpIntel => _ipIntelService;
+
         internal void AttachGraph(IScriptGraphLookup? graphLookup)
         {
             _graphLookup = graphLookup;
@@ -79,6 +85,16 @@ namespace Mendako.Scripts.Interfaces
         internal void AttachListManager(IListManager? listManager)
         {
             _listManager = listManager;
+        }
+
+        internal void AttachIpListManager(IIpListManager? ipListManager)
+        {
+            _ipListManager = ipListManager;
+        }
+
+        internal void AttachIpIntelService(IIpIntelService? ipIntelService)
+        {
+            _ipIntelService = ipIntelService;
         }
     }
 }

@@ -1,18 +1,8 @@
 namespace Mendako.Models
 {
-    public class DomainList : Item
+    public class DomainList : ManagedListBase
     {
-        public string Name { get; set; } = string.Empty;
-
-        public string Description { get; set; } = string.Empty;
-
-        public bool Enabled { get; set; } = true;
-
         public bool MatchSubdomains { get; set; } = true;
-
-        public int RefreshIntervalHours { get; set; } = 4;
-
-        public bool AutoRefreshEnabled { get; set; } = true;
 
         public string UrlsJson { get; set; } = "[]";
 
@@ -22,12 +12,6 @@ namespace Mendako.Models
 
         public string ReferencedListIdsJson { get; set; } = "[]";
 
-        public string RawContent { get; set; } = string.Empty;
-
         public int LastDomainCount { get; set; }
-
-        public DateTime? LastRefreshedAtUtc { get; set; }
-
-        public string? LastError { get; set; }
     }
 }

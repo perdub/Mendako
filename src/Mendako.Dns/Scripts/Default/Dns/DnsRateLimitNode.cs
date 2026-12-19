@@ -1,5 +1,5 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using ARSoft.Tools.Net.Dns;
@@ -9,236 +9,200 @@ using Mendako.Scripts.Interfaces;
 
 namespace Mendako.Scripts.Default.Dns
 {
-    public enum RateLimitScope
-    {
-        ClientIp = 0,
-        Subnet24Or48 = 1,
-        ClientIpAndDomain = 2,
-    }
-
-    public enum RateLimitAction
-    {
-        Refuse = 0,
-        SlipToTcp = 1,
-        Drop = 2,
-        RouteOnly = 3,
-    }
-
     /// <summary>
-    /// Token-bucket DNS rate limiter supporting per-IP, /24//48 subnet, and per-IP+domain limits.
-    /// Allowed queries continue via <see cref="DnsScript.Next"/>; throttled queries trigger the configured
-    /// <see cref="Action"/> and/or optional <see cref="OnExceeded"/> branch.
+    /// Token-bucket DNS rate limiter grouped by arbitrary IPv4/IPv6 subnet prefix lengths
+    /// (e.g. /32 or /24 for IPv4, /64 or /56 or /128 for IPv6).
+    /// Queries within budget route to <see cref="Allowed"/> (or <see cref="Next"/>);
+    /// throttled queries route to <see cref="Limited"/> (if connected) or get dropped/REFUSED.
     /// </summary>
-    [ScriptNode(Name = "Rate Limiter", Category = "Security", Description = "Per-IP / subnet / domain token-bucket DNS rate limiter. Limits UDP floods with Refuse, Slip-to-TCP, Drop, or On Exceeded.")]
+    [ScriptNode(
+        Name = "Subnet Rate Limit",
+        Category = "Filters",
+        Description = "Token-bucket rate limiter per arbitrary IPv4/IPv6 subnet prefix (e.g. /24, /32, /56, /64). Routes excess queries to Limited.")]
     public sealed class DnsRateLimitNode : DnsScript
     {
-        private readonly ConcurrentDictionary<string, TokenBucket> _buckets = new(StringComparer.Ordinal);
-        private int _cleanupRunning;
-        private long _lastCleanupTickMs;
+        private readonly ConcurrentDictionary<SubnetKey, TokenBucket> _buckets = new();
+        private long _lastSweepTicks = Environment.TickCount64;
 
-        [Property(Name = "Requests Per Window", Description = "Maximum burst and refill budget allowed per window.")]
-        public int RequestsPerWindow { get; set; } = 60;
+        [Property(
+            Name = "Requests / Sec",
+            Description = "Sustained query rate allowed per subnet bucket.",
+            ShowOnNode = true,
+            Live = true)]
+        public int RequestsPerSecond { get; set; } = 50;
 
-        [Property(Name = "Window (Seconds)", Description = "Refill window duration in seconds.")]
-        public int WindowSeconds { get; set; } = 10;
+        [Property(
+            Name = "Burst",
+            Description = "Maximum burst size allowed before throttling begins.",
+            ShowOnNode = true,
+            Live = true)]
+        public int Burst { get; set; } = 100;
 
-        [Property(Name = "Scope", Description = "How queries are grouped for rate limiting.")]
-        public RateLimitScope Scope { get; set; } = RateLimitScope.ClientIp;
+        [Property(
+            Name = "IPv4 Prefix",
+            Description = "IPv4 subnet prefix length to group clients by (1-32; 32 = per IP, 24 = per /24).",
+            ShowOnNode = true,
+            Live = true)]
+        public int IPv4PrefixLength { get; set; } = 32;
 
-        [Property(Name = "On Limit Action", Description = "Response action when rate limit is exceeded (ignored if RouteOnly).")]
-        public RateLimitAction Action { get; set; } = RateLimitAction.Refuse;
+        [Property(
+            Name = "IPv6 Prefix",
+            Description = "IPv6 subnet prefix length to group clients by (1-128; 128 = per IP, 64 = per /64, 56 = per /56).",
+            ShowOnNode = true,
+            Live = true)]
+        public int IPv6PrefixLength { get; set; } = 64;
 
-        [Property(Name = "Ignore Loopback", Description = "Bypass rate limiting for loopback addresses (127.0.0.1 / ::1).")]
-        public bool IgnoreLoopback { get; set; } = true;
+        [Property(
+            Name = "Max Buckets",
+            Description = "Upper bound on tracked subnet buckets to prevent memory exhaustion under spoofed floods.",
+            Live = true)]
+        public int MaxBuckets { get; set; } = 50_000;
 
-        [Property(Name = "Max Tracked Clients", Description = "Upper cap on tracked client buckets to bound memory under IP spoofing floods.")]
-        public int MaxTrackedClients { get; set; } = 10_000;
+        [Property(
+            Name = "Tracked Subnets",
+            Description = "Current number of active subnet buckets in memory.",
+            ReadOnly = true,
+            ShowOnNode = true)]
+        public int ActiveBuckets => _buckets.Count;
 
-        [Property(Name = "On Exceeded", Description = "Optional branch executed when the request exceeds the rate limit.")]
-        public DnsScript? OnExceeded { get; set; }
+        [Property(Name = "Allowed", Description = "Branch executed when the client subnet is within its rate limit.")]
+        public DnsScript? Allowed { get; set; }
 
-        public override ValueTask Init()
+        [Property(Name = "Limited", Description = "Branch executed when the client subnet exceeds its rate limit.")]
+        public DnsScript? Limited { get; set; }
+
+        [NodeAction(Label = "Clear Buckets", Description = "Reset all tracked subnet rate-limit counters immediately.")]
+        public Task ClearBucketsAsync(CancellationToken cancellationToken = default)
         {
             _buckets.Clear();
+            return Task.CompletedTask;
+        }
+
+        public override ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
+        {
+            var clientIp = dnsContext.RemoteEndpoint?.Address;
+            var allowed = clientIp is null || TryConsume(clientIp);
+
+            if (allowed)
+            {
+                if (Allowed is not null)
+                {
+                    return Allowed.Process(dnsContext, cancellationToken);
+                }
+
+                return Next is not null
+                    ? Next.Process(dnsContext, cancellationToken)
+                    : ValueTask.CompletedTask;
+            }
+
+            if (Limited is not null)
+            {
+                return Limited.Process(dnsContext, cancellationToken);
+            }
+
+            dnsContext.Response = dnsContext.CreateResponse(ReturnCode.Refused);
             return ValueTask.CompletedTask;
         }
 
-        public override async ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
+        private bool TryConsume(IPAddress ip)
         {
-            var ip = NormalizeIp(dnsContext.RemoteEndpoint?.Address);
-            if (IgnoreLoopback && ip is not null && IPAddress.IsLoopback(ip))
+            var nowTicks = Environment.TickCount64;
+            SweepIfNeeded(nowTicks);
+
+            var key = ComputeSubnetKey(ip, Math.Clamp(IPv4PrefixLength, 1, 32), Math.Clamp(IPv6PrefixLength, 1, 128));
+            var rps = Math.Max(1, RequestsPerSecond);
+            var burst = Math.Max(rps, Burst);
+
+            if (!_buckets.TryGetValue(key, out var bucket))
             {
-                if (Next is not null)
+                if (_buckets.Count >= Math.Clamp(MaxBuckets, 100, 1_000_000))
                 {
-                    await Next.Process(dnsContext, cancellationToken).ConfigureAwait(false);
+                    return false;
                 }
-                return;
+
+                bucket = _buckets.GetOrAdd(key, _ => new TokenBucket(burst, nowTicks));
             }
 
-            var capacity = Math.Max(1, RequestsPerWindow);
-            var windowSec = Math.Max(1, WindowSeconds);
-            var refillPerMs = (double)capacity / (windowSec * 1000.0);
-            var nowMs = Stopwatch.GetTimestamp() * 1000 / Stopwatch.Frequency;
-
-            var key = BuildBucketKey(ip, dnsContext.NormalizedDomain);
-            var bucket = _buckets.GetOrAdd(key, _ => new TokenBucket(capacity, nowMs));
-
-            MaybeCleanupExpiredBuckets(nowMs, windowSec);
-
-            if (bucket.TryConsume(capacity, refillPerMs, nowMs))
-            {
-                if (Next is not null)
-                {
-                    await Next.Process(dnsContext, cancellationToken).ConfigureAwait(false);
-                }
-                return;
-            }
-
-            ApplyExceededAction(dnsContext);
-
-            if (OnExceeded is not null)
-            {
-                await OnExceeded.Process(dnsContext, cancellationToken).ConfigureAwait(false);
-            }
+            return bucket.TryConsume(rps, burst, nowTicks);
         }
 
-        private void ApplyExceededAction(DnsContext dnsContext)
+        private void SweepIfNeeded(long nowTicks)
         {
-            dnsContext.ResolutionSource = "RateLimited";
-            switch (Action)
-            {
-                case RateLimitAction.Refuse:
-                    dnsContext.Response = dnsContext.CreateResponse(ReturnCode.Refused);
-                    break;
-
-                case RateLimitAction.SlipToTcp:
-                    if (dnsContext.TransportProtocol == TransportProtocol.Udp)
-                    {
-                        dnsContext.TcpUpgrade();
-                    }
-                    else
-                    {
-                        dnsContext.Response = dnsContext.CreateResponse(ReturnCode.Refused);
-                    }
-                    break;
-
-                case RateLimitAction.Drop:
-                    dnsContext.Response = null!;
-                    break;
-
-                case RateLimitAction.RouteOnly:
-                    break;
-            }
-        }
-
-        private string BuildBucketKey(IPAddress? ip, string normalizedDomain)
-        {
-            var addressPart = ip is null
-                ? "unknown"
-                : Scope == RateLimitScope.Subnet24Or48
-                    ? FormatSubnet(ip)
-                    : ip.ToString();
-
-            return Scope == RateLimitScope.ClientIpAndDomain
-                ? $"{addressPart}|{normalizedDomain}"
-                : addressPart;
-        }
-
-        private static IPAddress? NormalizeIp(IPAddress? ip)
-        {
-            if (ip is null)
-            {
-                return null;
-            }
-
-            return ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
-        }
-
-        private static string FormatSubnet(IPAddress ip)
-        {
-            if (ip.AddressFamily == AddressFamily.InterNetwork)
-            {
-                var bytes = ip.GetAddressBytes();
-                return $"{bytes[0]}.{bytes[1]}.{bytes[2]}.0/24";
-            }
-
-            if (ip.AddressFamily == AddressFamily.InterNetworkV6)
-            {
-                var bytes = ip.GetAddressBytes();
-                Array.Clear(bytes, 6, 10);
-                return $"{new IPAddress(bytes)}/48";
-            }
-
-            return ip.ToString();
-        }
-
-        private void MaybeCleanupExpiredBuckets(long nowMs, int windowSec)
-        {
-            var maxTracked = Math.Max(128, MaxTrackedClients);
-            var staleThresholdMs = Math.Max(60_000L, windowSec * 3_000L);
-            var elapsedSinceCleanup = nowMs - Volatile.Read(ref _lastCleanupTickMs);
-
-            if (_buckets.Count <= maxTracked && elapsedSinceCleanup < staleThresholdMs)
+            var last = Volatile.Read(ref _lastSweepTicks);
+            if (unchecked(nowTicks - last) < 60_000)
             {
                 return;
             }
 
-            if (Interlocked.CompareExchange(ref _cleanupRunning, 1, 0) != 0)
+            if (Interlocked.CompareExchange(ref _lastSweepTicks, nowTicks, last) != last)
             {
                 return;
             }
 
-            try
+            foreach (var pair in _buckets)
             {
-                Volatile.Write(ref _lastCleanupTickMs, nowMs);
-                foreach (var kvp in _buckets)
+                if (unchecked(nowTicks - pair.Value.LastSeenTicks) > 120_000)
                 {
-                    if (nowMs - kvp.Value.LastSeenMs > staleThresholdMs)
-                    {
-                        _buckets.TryRemove(kvp.Key, out _);
-                    }
+                    _buckets.TryRemove(pair.Key, out _);
                 }
-
-                if (_buckets.Count > maxTracked)
-                {
-                    var overflow = _buckets.Count - maxTracked;
-                    foreach (var kvp in _buckets)
-                    {
-                        if (overflow <= 0)
-                        {
-                            break;
-                        }
-
-                        if (_buckets.TryRemove(kvp.Key, out _))
-                        {
-                            overflow--;
-                        }
-                    }
-                }
-            }
-            finally
-            {
-                Volatile.Write(ref _cleanupRunning, 0);
             }
         }
 
-        private sealed class TokenBucket(double initialTokens, long nowMs)
+        private static SubnetKey ComputeSubnetKey(IPAddress address, int v4Prefix, int v6Prefix)
+        {
+            if (address.IsIPv4MappedToIPv6)
+            {
+                address = address.MapToIPv4();
+            }
+
+            if (address.AddressFamily == AddressFamily.InterNetwork)
+            {
+                Span<byte> buf = stackalloc byte[4];
+                if (!address.TryWriteBytes(buf, out _))
+                {
+                    return new SubnetKey(false, UInt128.Zero);
+                }
+
+                var raw = BinaryPrimitives.ReadUInt32BigEndian(buf);
+                var mask = v4Prefix >= 32 ? uint.MaxValue : uint.MaxValue << (32 - v4Prefix);
+                return new SubnetKey(false, raw & mask);
+            }
+
+            if (address.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                Span<byte> buf = stackalloc byte[16];
+                if (!address.TryWriteBytes(buf, out _))
+                {
+                    return new SubnetKey(true, UInt128.Zero);
+                }
+
+                var raw = BinaryPrimitives.ReadUInt128BigEndian(buf);
+                var mask = v6Prefix >= 128 ? UInt128.MaxValue : UInt128.MaxValue << (128 - v6Prefix);
+                return new SubnetKey(true, raw & mask);
+            }
+
+            return new SubnetKey(false, UInt128.Zero);
+        }
+
+        private readonly record struct SubnetKey(bool IsV6, UInt128 MaskedAddress);
+
+        private sealed class TokenBucket(double initialTokens, long nowTicks)
         {
             private readonly Lock _lock = new();
             private double _tokens = initialTokens;
-            private long _lastRefillMs = nowMs;
+            private long _lastRefillTicks = nowTicks;
 
-            public long LastSeenMs => Volatile.Read(ref _lastRefillMs);
+            public long LastSeenTicks => Volatile.Read(ref _lastRefillTicks);
 
-            public bool TryConsume(double capacity, double refillPerMs, long currentMs)
+            public bool TryConsume(double ratePerSecond, double capacity, long currentTicks)
             {
                 lock (_lock)
                 {
-                    var elapsed = Math.Max(0, currentMs - _lastRefillMs);
-                    if (elapsed > 0)
+                    var elapsedMs = unchecked(currentTicks - _lastRefillTicks);
+                    if (elapsedMs > 0)
                     {
-                        _tokens = Math.Min(capacity, _tokens + elapsed * refillPerMs);
-                        _lastRefillMs = currentMs;
+                        _tokens = Math.Min(capacity, _tokens + (elapsedMs / 1000.0) * ratePerSecond);
+                        Volatile.Write(ref _lastRefillTicks, currentTicks);
                     }
 
                     if (_tokens >= 1.0)
