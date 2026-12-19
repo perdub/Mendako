@@ -58,7 +58,8 @@ const ROUTE_TITLES: Record<string, string> = {
   '/logs': 'Logs',
   '/settings': 'Settings',
   '/wiki': 'Wiki & Guides',
-  '/singup': 'Setup Wizard',
+  '/singup': 'Sign In',
+  '/init': 'Setup Wizard',
   '/database': 'Database',
 };
 
@@ -264,10 +265,14 @@ export default function App() {
     ? 'Wiki & Guides'
     : (ROUTE_TITLES[location.pathname] ?? 'Mendako');
 
-  const isSingupPath =
+  const isInitPath =
+    location.pathname === '/init' ||
+    location.pathname === '/setup' ||
+    location.pathname === '/signup';
+
+  const isSignInPath =
     location.pathname === '/singup' ||
-    location.pathname === '/signup' ||
-    location.pathname === '/setup';
+    location.pathname === '/login';
 
   if (!authChecked) {
     return (
@@ -277,11 +282,11 @@ export default function App() {
     );
   }
 
-  if (!authStatus.configured && !isSingupPath) {
-    return <Navigate to="/singup" replace />;
+  if (!authStatus.configured && !isInitPath) {
+    return <Navigate to="/init" replace />;
   }
 
-  if (isSingupPath) {
+  if (isInitPath) {
     return (
       <SingupPage
         authStatus={authStatus}
@@ -299,6 +304,9 @@ export default function App() {
   }
 
   if (!authStatus.authenticated) {
+    if (!isSignInPath) {
+      return <Navigate to="/singup" replace />;
+    }
     return (
       <AuthPage
         configured={authStatus.configured}
@@ -307,9 +315,14 @@ export default function App() {
           if (next.configured && next.authenticated) {
             void fetchAll();
           }
+          navigate('/main', { replace: true });
         }}
       />
     );
+  }
+
+  if (isSignInPath) {
+    return <Navigate to="/main" replace />;
   }
 
   return (
@@ -410,8 +423,9 @@ export default function App() {
           />
           <Route path="/wiki" element={<Navigate to="/wiki/1" replace />} />
           <Route path="/wiki/:chapter" element={<WikiPage serviceStatus={status} settings={settings} />} />
-          <Route path="/signup" element={<Navigate to="/singup" replace />} />
-          <Route path="/setup" element={<Navigate to="/singup" replace />} />
+          <Route path="/signup" element={<Navigate to="/init" replace />} />
+          <Route path="/setup" element={<Navigate to="/init" replace />} />
+          <Route path="/login" element={<Navigate to="/singup" replace />} />
           {isDebug && (
             <Route
               path="/database"

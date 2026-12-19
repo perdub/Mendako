@@ -79,9 +79,9 @@ export function AuthPage({ configured, onAuthenticated }: AuthPageProps) {
     <div className="flex min-h-screen flex-col items-center justify-center bg-[#181818] px-6 py-12 text-[#d4d4d4] antialiased">
       <div className="w-full max-w-sm space-y-6">
         {/* Brand & Heading */}
-        <div className="space-y-3">
-          <div className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-xl bg-[var(--accent)]/15 ring-1 ring-[var(--accent)]/30">
-            <img src="/icon.png" alt="Mendako" className="h-7 w-7 object-contain" />
+        <div className="space-y-4 text-center">
+          <div className="flex justify-center">
+            <img src="/icon.png" alt="Mendako" className="h-24 w-24 object-contain" />
           </div>
           <div className="space-y-1">
             <h1 className="text-2xl font-semibold tracking-tight text-white">

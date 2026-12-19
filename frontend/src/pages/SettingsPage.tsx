@@ -1379,10 +1379,10 @@ export function SettingsPage({
 
               <div className="mt-5 flex flex-wrap items-center gap-3">
                 <Link
-                  to="/singup"
+                  to="/init"
                   className="rounded border border-[#363636] px-4 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-[var(--accent)] hover:text-white"
                 >
-                  Open setup wizard (/singup)
+                  Open setup wizard (/init)
                 </Link>
 
                 <button
