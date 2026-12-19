@@ -94,6 +94,43 @@ export function CertificatesPage({ onCertificatesChanged }: CertificatesPageProp
     return items;
   }, [certsOverview, dnsZones, serviceStatus]);
 
+  const selectedIdentifiers = useMemo(
+    () =>
+      issueDomain
+        .split(/[\s,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    [issueDomain],
+  );
+
+  const toggleIdentifier = (value: string) => {
+    const tokensToToggle = value
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (tokensToToggle.length === 0) return;
+
+    const current = [...selectedIdentifiers];
+    const allPresent = tokensToToggle.every((tok) =>
+      current.some((c) => c.toLowerCase() === tok.toLowerCase()),
+    );
+
+    if (allPresent) {
+      const filtered = current.filter(
+        (c) => !tokensToToggle.some((tok) => tok.toLowerCase() === c.toLowerCase()),
+      );
+      setIssueDomain(filtered.join(', '));
+      return;
+    }
+
+    for (const tok of tokensToToggle) {
+      if (!current.some((c) => c.toLowerCase() === tok.toLowerCase())) {
+        current.push(tok);
+      }
+    }
+    setIssueDomain(current.join(', '));
+  };
+
   const handleSelectAdminCert = async (certificateId: string) => {
     if (!certificateId) return;
     setAcmeBusy(true);
@@ -393,7 +430,7 @@ export function CertificatesPage({ onCertificatesChanged }: CertificatesPageProp
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label className="block text-xs font-medium text-zinc-200">
-                Domain or IP (optional)
+                Domains / IPs (SANs, comma-separated)
               </label>
               <input
                 type="text"
@@ -401,10 +438,37 @@ export function CertificatesPage({ onCertificatesChanged }: CertificatesPageProp
                 value={issueDomain}
                 onChange={(e) => setIssueDomain(e.target.value)}
                 placeholder={
-                  certsOverview?.detectedPublicIps[0] ?? 'Auto public IP or domain.com'
+                  certsOverview?.detectedPublicIps.join(', ') || 'Auto public IPv4/IPv6 or domain.com, *.domain.com'
                 }
                 className="mt-1.5 w-full rounded border border-[#363636] bg-[#1e1e1e] px-3 py-1.5 font-mono text-xs text-white placeholder-zinc-500 focus:border-[var(--accent)] focus:outline-none"
               />
+              {selectedIdentifiers.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {selectedIdentifiers.map((san) => (
+                    <span
+                      key={san}
+                      className="inline-flex items-center gap-1 rounded border border-[var(--accent)]/60 bg-[var(--accent)]/15 px-2 py-0.5 font-mono text-[10px] text-white"
+                    >
+                      {san}
+                      <button
+                        type="button"
+                        onClick={() => toggleIdentifier(san)}
+                        className="ml-0.5 text-zinc-300 hover:text-white"
+                        title={`Remove ${san}`}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setIssueDomain('')}
+                    className="text-[10px] text-zinc-500 hover:text-zinc-200"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
               <datalist id="acme-identifier-suggestions">
                 {identifierSuggestions.map((item) => (
                   <option key={item.value} value={item.value} label={item.label} />
@@ -412,21 +476,32 @@ export function CertificatesPage({ onCertificatesChanged }: CertificatesPageProp
               </datalist>
               {identifierSuggestions.length > 0 && (
                 <div className="mt-2 flex flex-wrap gap-1.5">
-                  {identifierSuggestions.slice(0, 12).map((item) => (
-                    <button
-                      key={item.value}
-                      type="button"
-                      onClick={() => setIssueDomain(item.value)}
-                      className={`rounded border px-2 py-0.5 font-mono text-[10px] transition ${
-                        issueDomain.trim().toLowerCase() === item.value.toLowerCase()
-                          ? 'border-[var(--accent)] bg-[var(--accent)]/20 text-white'
-                          : 'border-[#3c3c3c] bg-[#161616] text-zinc-400 hover:border-[var(--accent)] hover:text-white'
-                      }`}
-                      title={item.label}
-                    >
-                      {item.value}
-                    </button>
-                  ))}
+                  {identifierSuggestions.slice(0, 12).map((item) => {
+                    const itemTokens = item.value
+                      .split(/[\s,;]+/)
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    const active =
+                      itemTokens.length > 0
+                      && itemTokens.every((tok) =>
+                        selectedIdentifiers.some((c) => c.toLowerCase() === tok.toLowerCase()),
+                      );
+                    return (
+                      <button
+                        key={item.value}
+                        type="button"
+                        onClick={() => toggleIdentifier(item.value)}
+                        className={`rounded border px-2 py-0.5 font-mono text-[10px] transition ${
+                          active
+                            ? 'border-[var(--accent)] bg-[var(--accent)]/20 text-white'
+                            : 'border-[#3c3c3c] bg-[#161616] text-zinc-400 hover:border-[var(--accent)] hover:text-white'
+                        }`}
+                        title={`Click to ${active ? 'remove' : 'add'}: ${item.label}`}
+                      >
+                        {active ? '✓ ' : '+ '}{item.value}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>
