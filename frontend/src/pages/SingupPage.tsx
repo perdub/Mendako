@@ -370,52 +370,114 @@ export function SingupPage({
     let ipCertIssued = false;
     let domainCertIssued = false;
 
+    const tryIssue = async (
+      domain: string,
+      challengeType: 'http-01' | 'dns-01',
+      setAsAdmin: boolean,
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      try {
+        const overview = await api.issueAcmeCertificate({
+          domain,
+          environment: acmeEnvironment,
+          challengeType,
+          email: acmeEmail.trim() || null,
+          autoRenew: true,
+          setAsAdmin,
+        });
+        setCertOverview(overview);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Unknown error' };
+      }
+    };
+
     try {
       if (cleanDomain && includeWildcard) {
         zoneAutoCreated = await ensureAuthoritativeZoneExists();
       }
 
+      // 1. Public IP certificate: try combined IPv4+IPv6 SAN first, then fallback to each IP individually.
       if (detectedIps.allPublic.length > 0) {
-        try {
-          const ipOverview = await api.issueAcmeCertificate({
-            domain: detectedIps.allPublic.join(', '),
-            environment: acmeEnvironment,
-            challengeType: 'http-01',
-            email: acmeEmail.trim() || null,
-            autoRenew: true,
-            setAsAdmin: true,
-          });
-          setCertOverview(ipOverview);
+        const combinedIpResult = await tryIssue(detectedIps.allPublic.join(', '), 'http-01', true);
+        if (combinedIpResult.ok) {
           ipCertIssued = true;
           messages.push(`IP cert (${detectedIps.allPublic.join(', ')})`);
-        } catch (err) {
-          errors.push(`IP cert failed: ${err instanceof Error ? err.message : 'Unknown error'}`);
+        } else if (detectedIps.allPublic.length > 1) {
+          const orderedIps = [...detectedIps.publicIpv4, ...detectedIps.publicIpv6];
+          const singleIssued: string[] = [];
+          const singleErrors: string[] = [];
+
+          for (const ip of orderedIps) {
+            const res = await tryIssue(ip, 'http-01', !ipCertIssued);
+            if (res.ok) {
+              ipCertIssued = true;
+              singleIssued.push(ip);
+            } else {
+              singleErrors.push(`${ip}: ${res.error}`);
+            }
+          }
+
+          if (singleIssued.length > 0) {
+            messages.push(`IP cert fallback (${singleIssued.join(', ')})`);
+          }
+          if (singleErrors.length > 0) {
+            errors.push(`IP cert partial/failed: ${singleErrors.join('; ')}`);
+          }
+        } else {
+          errors.push(`IP cert failed: ${combinedIpResult.error}`);
         }
       }
 
+      // 2. Domain certificate: try combined domain + *.domain (DNS-01) first,
+      // then fallback to bare domain (HTTP-01) and *.domain (DNS-01) separately.
       if (cleanDomain) {
-        const challengeType = includeWildcard ? 'dns-01' : 'http-01';
-        const targetList = includeWildcard ? `${cleanDomain}, *.${cleanDomain}` : cleanDomain;
-        try {
-          const domOverview = await api.issueAcmeCertificate({
-            domain: targetList,
-            environment: acmeEnvironment,
-            challengeType,
-            email: acmeEmail.trim() || null,
-            autoRenew: true,
-            setAsAdmin: !ipCertIssued,
-          });
-          setCertOverview(domOverview);
-          domainCertIssued = true;
-          messages.push(`Domain cert (${targetList})`);
-        } catch (err) {
-          errors.push(
-            `Domain cert failed: ${err instanceof Error ? err.message : 'Unknown error'}${
-              zoneAutoCreated
-                ? ` Authoritative zone "${cleanDomain}" was created — make sure the NS/A records above are added at your registrar before retrying.`
-                : ''
-            }`,
-          );
+        if (includeWildcard) {
+          const combinedDom = `${cleanDomain}, *.${cleanDomain}`;
+          const combinedDomResult = await tryIssue(combinedDom, 'dns-01', !ipCertIssued);
+          if (combinedDomResult.ok) {
+            domainCertIssued = true;
+            messages.push(`Domain cert (${combinedDom})`);
+          } else {
+            const fallbackIssued: string[] = [];
+            const fallbackErrors: string[] = [];
+
+            const bareRes = await tryIssue(cleanDomain, 'http-01', !ipCertIssued && !domainCertIssued);
+            if (bareRes.ok) {
+              domainCertIssued = true;
+              fallbackIssued.push(`${cleanDomain} [http-01]`);
+            } else {
+              fallbackErrors.push(`${cleanDomain}: ${bareRes.error}`);
+            }
+
+            const wildcardRes = await tryIssue(`*.${cleanDomain}`, 'dns-01', !ipCertIssued && !domainCertIssued);
+            if (wildcardRes.ok) {
+              domainCertIssued = true;
+              fallbackIssued.push(`*.${cleanDomain} [dns-01]`);
+            } else {
+              fallbackErrors.push(`*.${cleanDomain}: ${wildcardRes.error}`);
+            }
+
+            if (fallbackIssued.length > 0) {
+              messages.push(`Domain cert fallback (${fallbackIssued.join(', ')})`);
+            }
+            if (fallbackErrors.length > 0) {
+              errors.push(
+                `Domain cert partial/failed: ${fallbackErrors.join('; ')}${
+                  zoneAutoCreated
+                    ? ` Authoritative zone "${cleanDomain}" was created — make sure the NS/A records above are added at your registrar before retrying.`
+                    : ''
+                }`,
+              );
+            }
+          }
+        } else {
+          const bareRes = await tryIssue(cleanDomain, 'http-01', !ipCertIssued);
+          if (bareRes.ok) {
+            domainCertIssued = true;
+            messages.push(`Domain cert (${cleanDomain})`);
+          } else {
+            errors.push(`Domain cert failed: ${bareRes.error}`);
+          }
         }
       }
 
@@ -434,7 +496,6 @@ export function SingupPage({
           ok: true,
           text: `Issued: ${messages.join(' + ')}. Warning: ${errors.join(' | ')}`,
         });
-        // Continue automatically when the requested domain cert succeeded (or no domain was entered).
         if (!cleanDomain || domainCertIssued) {
           setStep(6);
         }
