@@ -8,6 +8,7 @@ using Mendako.Services;
 using Mendako.Services.Ingress;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
+using Microsoft.AspNetCore.StaticFiles;
 
 namespace Mendako
 {
@@ -141,8 +142,12 @@ namespace Mendako
 
             app.UseDefaultFiles();
 
+            var contentTypeProvider = new FileExtensionContentTypeProvider();
+            contentTypeProvider.Mappings[".webmanifest"] = "application/manifest+json";
+
             var staticFileOptions = new StaticFileOptions
             {
+                ContentTypeProvider = contentTypeProvider,
                 OnPrepareResponse = ctx =>
                 {
                     var path = ctx.Context.Request.Path.Value ?? string.Empty;

@@ -50,14 +50,31 @@ export function Sidebar({
   const [dnsGroupOpen, setDnsGroupOpen] = useState(true);
   const [ingressGroupOpen, setIngressGroupOpen] = useState(true);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandalone, setIsStandalone] = useState(false);
+  const [showInstallHelp, setShowInstallHelp] = useState(false);
+  const [pwaChecks, setPwaChecks] = useState<{
+    secureContext: boolean;
+    swRegistered: boolean;
+    manifestOk: boolean | null;
+  } | null>(null);
 
   useEffect(() => {
+    const checkStandalone = () => {
+      const standalone =
+        window.matchMedia('(display-mode: standalone)').matches
+        || (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
+      setIsStandalone(standalone);
+    };
+    checkStandalone();
+
     const onBeforeInstall = (event: Event) => {
       event.preventDefault();
       setInstallPrompt(event as BeforeInstallPromptEvent);
     };
     const onAppInstalled = () => {
       setInstallPrompt(null);
+      setIsStandalone(true);
+      setShowInstallHelp(false);
     };
     window.addEventListener('beforeinstallprompt', onBeforeInstall);
     window.addEventListener('appinstalled', onAppInstalled);
@@ -68,10 +85,37 @@ export function Sidebar({
   }, []);
 
   const handleInstallPwa = async () => {
-    if (!installPrompt) return;
-    await installPrompt.prompt();
-    await installPrompt.userChoice;
-    setInstallPrompt(null);
+    if (installPrompt) {
+      await installPrompt.prompt();
+      await installPrompt.userChoice;
+      setInstallPrompt(null);
+      return;
+    }
+
+    setShowInstallHelp(true);
+    let swRegistered = false;
+    if ('serviceWorker' in navigator) {
+      try {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        swRegistered = regs.length > 0;
+      } catch {
+        swRegistered = false;
+      }
+    }
+
+    let manifestOk: boolean | null = null;
+    try {
+      const resp = await fetch('/manifest.webmanifest', { cache: 'no-store' });
+      manifestOk = resp.ok;
+    } catch {
+      manifestOk = false;
+    }
+
+    setPwaChecks({
+      secureContext: window.isSecureContext,
+      swRegistered,
+      manifestOk,
+    });
   };
 
   const linkClass = ({ isActive }: { isActive: boolean }) =>
@@ -315,12 +359,14 @@ export function Sidebar({
         </nav>
 
         <div className="space-y-1 border-t border-[#2b2b2b] p-2">
-          {installPrompt && (
+          {!isStandalone && (
             <button
               type="button"
               onClick={() => void handleInstallPwa()}
-              className="flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium text-sky-400 transition hover:bg-[#2a2d2e] hover:text-sky-300"
-              title="Install Mendako App"
+              className={`flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-medium transition hover:bg-[#2a2d2e] ${
+                installPrompt ? 'text-sky-400 hover:text-sky-300' : 'text-zinc-400 hover:text-white'
+              }`}
+              title={installPrompt ? 'Install Mendako App' : 'Install Mendako App (manual guide & diagnostics)'}
             >
               <Download className="h-4 w-4 shrink-0" />
               {sidebarOpen && <span>Install app</span>}
@@ -337,6 +383,66 @@ export function Sidebar({
           </button>
         </div>
       </aside>
+
+      {showInstallHelp && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          onClick={() => setShowInstallHelp(false)}
+        >
+          <div
+            className="w-full max-w-md space-y-3 rounded border border-[#2b2b2b] bg-[#181818] p-5 text-xs text-zinc-300 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-white">Install Mendako App</h3>
+              <button
+                type="button"
+                onClick={() => setShowInstallHelp(false)}
+                className="rounded px-2 py-0.5 text-zinc-400 hover:bg-[#2a2d2e] hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-zinc-400">
+              Your browser did not provide a one-click install prompt automatically.
+              Browsers only allow installing PWAs over a trusted HTTPS connection (or localhost).
+            </p>
+
+            {pwaChecks && (
+              <div className="space-y-1 rounded border border-[#262626] bg-[#121212] p-3 font-mono text-[11px]">
+                <div className="flex justify-between">
+                  <span className="text-zinc-400">HTTPS / Secure context</span>
+                  <span className={pwaChecks.secureContext ? 'text-emerald-400' : 'text-rose-400'}>
+                    {pwaChecks.secureContext ? 'OK' : 'NO'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-zinc-400">Manifest (/manifest.webmanifest)</span>
+                  <span className={pwaChecks.manifestOk ? 'text-emerald-400' : 'text-rose-400'}>
+                    {pwaChecks.manifestOk ? 'OK' : 'FAILED'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-zinc-400">Service Worker</span>
+                  <span className={pwaChecks.swRegistered ? 'text-emerald-400' : 'text-amber-400'}>
+                    {pwaChecks.swRegistered ? 'REGISTERED' : 'NOT REGISTERED'}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1.5 text-zinc-400">
+              <p>
+                <strong className="text-zinc-200">Chrome / Edge:</strong> Menu (⋮) →{' '}
+                <em>Cast, save, and share</em> / <em>Apps</em> → <em>Install Mendako</em>.
+              </p>
+              <p>
+                <strong className="text-zinc-200">iOS Safari:</strong> Share button → <em>Add to Home Screen</em>.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }
