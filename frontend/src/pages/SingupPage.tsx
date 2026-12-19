@@ -421,15 +421,21 @@ export function SingupPage({
             messages.push(`IP cert fallback (${singleIssued.join(', ')})`);
           }
           if (singleErrors.length > 0) {
-            errors.push(`IP cert partial/failed: ${singleErrors.join('; ')}`);
+            console.warn('[Mendako Setup] IP certificate issuance partial/failed:', singleErrors.join('; '));
+            if (!cleanDomain) {
+              errors.push(`IP cert partial/failed: ${singleErrors.join('; ')}`);
+            }
           }
         } else {
-          errors.push(`IP cert failed: ${combinedIpResult.error}`);
+          console.warn('[Mendako Setup] IP certificate issuance failed:', combinedIpResult.error);
+          if (!cleanDomain) {
+            errors.push(`IP cert failed: ${combinedIpResult.error}`);
+          }
         }
       }
 
       // 2. Domain certificate: try combined domain + *.domain (DNS-01) first,
-      // then fallback to bare domain (HTTP-01) and *.domain (DNS-01) separately.
+      // then fallback to bare domain (DNS-01) and *.domain (DNS-01) separately.
       if (cleanDomain) {
         if (includeWildcard) {
           const combinedDom = `${cleanDomain}, *.${cleanDomain}`;
@@ -441,10 +447,10 @@ export function SingupPage({
             const fallbackIssued: string[] = [];
             const fallbackErrors: string[] = [];
 
-            const bareRes = await tryIssue(cleanDomain, 'http-01', !ipCertIssued && !domainCertIssued);
+            const bareRes = await tryIssue(cleanDomain, 'dns-01', !ipCertIssued && !domainCertIssued);
             if (bareRes.ok) {
               domainCertIssued = true;
-              fallbackIssued.push(`${cleanDomain} [http-01]`);
+              fallbackIssued.push(`${cleanDomain} [dns-01]`);
             } else {
               fallbackErrors.push(`${cleanDomain}: ${bareRes.error}`);
             }
