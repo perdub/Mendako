@@ -12,7 +12,8 @@ namespace Mendako.Controllers
         CertificateService certificateService,
         AcmeService acmeService,
         CertificateRepository certificateRepository,
-        SettingsRepository settingsRepository) : ControllerBase
+        SettingsRepository settingsRepository,
+        ILogger<CertificatesController> logger) : ControllerBase
     {
         [HttpGet]
         public async Task<ActionResult<CertificatesOverviewDto>> GetAll(CancellationToken cancellationToken)
@@ -55,9 +56,14 @@ namespace Mendako.Controllers
                 await acmeService.IssueCertificateAsync(certificateService, request, renewCertificateId: null, cancellationToken).ConfigureAwait(false);
                 return Ok(await BuildOverviewAsync(cancellationToken).ConfigureAwait(false));
             }
-            catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
+            catch (Exception ex) when (ex is InvalidOperationException or TimeoutException or ArgumentException)
             {
                 return BadRequest(new { error = ex.Message });
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "ACME certificate issuance failed for '{Domain}' ({ChallengeType}, {Environment}).", request.Domain, request.ChallengeType, request.Environment);
+                return StatusCode(StatusCodes.Status502BadGateway, new { error = ex.Message });
             }
         }
 
@@ -89,9 +95,14 @@ namespace Mendako.Controllers
 
                 return Ok(await BuildOverviewAsync(cancellationToken).ConfigureAwait(false));
             }
-            catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
+            catch (Exception ex) when (ex is InvalidOperationException or TimeoutException or ArgumentException)
             {
                 return BadRequest(new { error = ex.Message });
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "ACME certificate renewal failed for '{Domain}' ({ChallengeType}, {Environment}).", existing.Domain, existing.ChallengeType, existing.Environment);
+                return StatusCode(StatusCodes.Status502BadGateway, new { error = ex.Message });
             }
         }
 
