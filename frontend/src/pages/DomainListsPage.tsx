@@ -37,6 +37,53 @@ interface ContentSummary {
   tags: ContentTag[];
 }
 
+function renderHighlightedLine(line: string, index: number) {
+  const leadingMatch = /^\s*/.exec(line);
+  const leading = leadingMatch ? leadingMatch[0] : '';
+  const body = line.slice(leading.length);
+
+  if (!body) {
+    return <span key={index}>{'\n'}</span>;
+  }
+
+  if (body.startsWith('#') || body.startsWith('//') || body.startsWith(';')) {
+    return (
+      <span key={index} className={/^#\s*\[.+\]/.test(body) || /^#\s*@section/i.test(body) ? 'font-medium text-zinc-400' : 'text-zinc-500'}>
+        {line}
+        {'\n'}
+      </span>
+    );
+  }
+
+  const withoutBang = body.startsWith('!') ? body.slice(1).trimStart() : body;
+  const isUrlCandidate =
+    withoutBang.startsWith('https://') ||
+    withoutBang.startsWith('http://') ||
+    withoutBang.startsWith('file://');
+
+  const commentIdx = isUrlCandidate ? body.indexOf(' #') : body.indexOf('#');
+  const rulePart = commentIdx >= 0 ? body.slice(0, commentIdx) : body;
+  const commentPart = commentIdx >= 0 ? body.slice(commentIdx) : '';
+
+  let ruleClass = 'text-zinc-200';
+  if (body.startsWith('!')) {
+    ruleClass = 'text-rose-300';
+  } else if (body.startsWith('@')) {
+    ruleClass = 'text-amber-300';
+  } else if (isUrlCandidate) {
+    ruleClass = 'text-sky-300';
+  }
+
+  return (
+    <span key={index}>
+      {leading}
+      <span className={ruleClass}>{rulePart}</span>
+      {commentPart && <span className="text-zinc-500">{commentPart}</span>}
+      {'\n'}
+    </span>
+  );
+}
+
 function analyzeUnifiedContent(raw: string): ContentSummary {
   const lines = raw.split(/\r?\n/);
   let urls = 0;
@@ -120,6 +167,15 @@ export function DomainListsPage({ onListsChanged }: DomainListsPageProps) {
   const [mobileListsOpen, setMobileListsOpen] = useState(false);
   const [mobileTagsOpen, setMobileTagsOpen] = useState(false);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
+  const highlightRef = useRef<HTMLPreElement | null>(null);
+
+  const syncHighlightScroll = () => {
+    const el = editorRef.current;
+    const hl = highlightRef.current;
+    if (!el || !hl) return;
+    hl.scrollTop = el.scrollTop;
+    hl.scrollLeft = el.scrollLeft;
+  };
 
   // Domain tester
   const [testDomainInput, setTestDomainInput] = useState('');
@@ -687,7 +743,7 @@ youtube.com # video traffic
                   <button
                     type="button"
                     onClick={() => insertLineSnippet('!allowed.example.com')}
-                    className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-0.5 font-mono text-[11px] text-emerald-300 hover:border-emerald-400"
+                    className="rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-0.5 font-mono text-[11px] text-rose-300 hover:border-rose-400"
                   >
                     + !Exception
                   </button>
@@ -696,7 +752,7 @@ youtube.com # video traffic
                       key={other.id}
                       type="button"
                       onClick={() => insertLineSnippet(`@${other.name}`)}
-                      className="inline-flex items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-0.5 font-mono text-[11px] text-amber-200 hover:border-amber-400"
+                      className="inline-flex items-center gap-1 rounded border border-[#3c3c3c] bg-[#1e1e1e] px-2 py-0.5 font-mono text-[11px] text-amber-300 hover:border-amber-400"
                       title={`Insert @${other.name}`}
                     >
                       @{other.name}
@@ -706,21 +762,31 @@ youtube.com # video traffic
               </div>
 
               <div className="text-[11px] text-zinc-500">
-                Syntax: <span className="font-mono text-zinc-300"># [Tag]</span> section comment ·{' '}
+                Syntax: <span className="font-mono text-zinc-400"># [Tag]</span> section comment ·{' '}
                 <span className="font-mono text-sky-300">https://...</span> external list ·{' '}
-                <span className="font-mono text-amber-200">@ListName</span> include list ·{' '}
-                <span className="font-mono text-emerald-300">!domain</span> exception ·{' '}
+                <span className="font-mono text-amber-300">@ListName</span> include list ·{' '}
+                <span className="font-mono text-rose-300">!domain / !@list / !https://</span> exception ·{' '}
                 <span className="font-mono text-zinc-200">domain / *.sub / ||rule^</span> direct rule
               </div>
 
-              <textarea
-                ref={editorRef}
-                value={rawContent}
-                onChange={(e) => setRawContent(e.target.value)}
-                spellCheck={false}
-                placeholder={`# [Blocklists]\nhttps://example.com/list.txt\n\n# [Custom Domains]\n*.ads.example.com\n\n# [Exceptions]\n!allowed.ads.example.com`}
-                className="mt-2 min-h-[300px] flex-1 resize-y rounded border border-[#3c3c3c] bg-[#141414] p-3 font-mono text-xs leading-[18px] text-zinc-200 placeholder-zinc-600 focus:border-[var(--accent)] focus:outline-none"
-              />
+              <div className="relative mt-2 min-h-[300px] flex-1 overflow-hidden rounded border border-[#3c3c3c] bg-[#141414] focus-within:border-[var(--accent)]">
+                <pre
+                  ref={highlightRef}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 m-0 overflow-hidden whitespace-pre-wrap break-words p-3 font-mono text-xs leading-[18px]"
+                >
+                  {rawContent ? rawContent.split(/\r?\n/).map(renderHighlightedLine) : null}
+                </pre>
+                <textarea
+                  ref={editorRef}
+                  value={rawContent}
+                  onChange={(e) => setRawContent(e.target.value)}
+                  onScroll={syncHighlightScroll}
+                  spellCheck={false}
+                  placeholder={`# [Blocklists]\nhttps://example.com/list.txt\n\n# [Custom Domains]\n*.ads.example.com\n\n# [Exceptions]\n!allowed.ads.example.com`}
+                  className="relative z-10 h-full min-h-[300px] w-full resize-none overflow-auto whitespace-pre-wrap break-words bg-transparent p-3 font-mono text-xs leading-[18px] text-transparent caret-white placeholder-zinc-600 selection:bg-sky-500/30 focus:outline-none"
+                />
+              </div>
             </section>
 
             {/* Domain matcher test bar */}

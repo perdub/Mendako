@@ -1,7 +1,68 @@
 const IPV4_EXACT_RE = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
-// Matches IPv4 or IPv6 tokens (including bracketed [ipv6]:port); avoids matching HH:MM:SS timestamps by requiring :: or 5+ colons for IPv6.
-const INLINE_IP_RE = /(\[[0-9a-fA-F:%]+\](?::\d{1,5})?|(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?:%[0-9a-zA-Z_-]+)?|\b(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b)/g;
+// Matches IPv4 or IPv6 tokens (including bracketed [ipv6]:port and IPv4-mapped ::ffff:a.b.c.d); avoids matching HH:MM:SS timestamps by requiring :: or 5+ colons for IPv6.
+const INLINE_IP_RE = /(\[[0-9a-fA-F:.%]+\](?::\d{1,5})?|(?:::(?:[fF]{4}:)?)?\b(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b|(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?:%[0-9a-zA-Z_-]+)?)/g;
+
+const IPV4_MAPPED_DOTTED_RE = /^(?:::(?:ffff:)?|0{1,4}(?::0{1,4}){4}:ffff:)(\d{1,3}(?:\.\d{1,3}){3})$/i;
+const IPV4_MAPPED_HEX_RE = /^(?:::ffff:|0{1,4}(?::0{1,4}){4}:ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i;
+
+export function normalizeIpv4Mapped(value: string): string {
+  const dotted = IPV4_MAPPED_DOTTED_RE.exec(value);
+  if (dotted && isValidIpv4(dotted[1])) {
+    return dotted[1];
+  }
+
+  const hex = IPV4_MAPPED_HEX_RE.exec(value);
+  if (hex) {
+    const hi = Number.parseInt(hex[1], 16);
+    const lo = Number.parseInt(hex[2], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+
+  return value;
+}
+
+export function isPrivateOrLoopbackIp(ip: string): boolean {
+  const normalized = normalizeIpv4Mapped(ip.trim().toLowerCase());
+  if (isValidIpv4(normalized)) {
+    const [a, b] = normalized.split('.').map(Number);
+    return (
+      a === 10 ||
+      a === 127 ||
+      a === 0 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  return (
+    normalized === '::1' ||
+    normalized === '::' ||
+    normalized.startsWith('fc') ||
+    normalized.startsWith('fd') ||
+    normalized.startsWith('fe80:')
+  );
+}
+
+export function formatEndpointDisplay(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return raw;
+
+  if (trimmed.startsWith('[')) {
+    const closeIdx = trimmed.indexOf(']');
+    if (closeIdx > 1) {
+      const inside = trimmed.slice(1, closeIdx);
+      const rest = trimmed.slice(closeIdx + 1);
+      const normalized = normalizeIpv4Mapped(inside);
+      if (normalized !== inside && isValidIpv4(normalized)) {
+        return `${normalized}${rest}`;
+      }
+    }
+  }
+
+  return normalizeIpv4Mapped(trimmed);
+}
 
 export function isValidIpv4(value: string): boolean {
   return IPV4_EXACT_RE.test(value);
@@ -60,6 +121,9 @@ export function extractCleanIp(raw: string): string | null {
   if (zoneIdx >= 0) {
     candidate = candidate.slice(0, zoneIdx);
   }
+
+  // Unwrap IPv4-mapped IPv6 (e.g. ::ffff:35.210.240.68 -> 35.210.240.68)
+  candidate = normalizeIpv4Mapped(candidate);
 
   if (isValidIpv4(candidate) || isValidIpv6(candidate)) {
     return candidate;

@@ -57,8 +57,8 @@ export function DnsZonesPage() {
   // Record add/edit state
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
   const [recName, setRecName] = useState('@');
-  const [recType, setRecType] = useState<DnsRecordKind>('A');
-  const [recValue, setRecValue] = useState('127.0.0.1');
+  const [recType, setRecType] = useState<DnsRecordKind>('InterfaceA');
+  const [recValue, setRecValue] = useState('auto');
   const [recTtl, setRecTtl] = useState(60);
   const [recPriority, setRecPriority] = useState(10);
   const [recWeight, setRecWeight] = useState(0);
@@ -105,8 +105,8 @@ export function DnsZonesPage() {
   const resetRecordForm = () => {
     setEditingRecordId(null);
     setRecName('@');
-    setRecType('A');
-    setRecValue('');
+    setRecType('InterfaceA');
+    setRecValue('auto');
     setRecTtl(60);
     setRecPriority(10);
     setRecWeight(0);

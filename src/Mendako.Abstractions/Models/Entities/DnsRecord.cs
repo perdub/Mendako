@@ -26,7 +26,7 @@ namespace Mendako.Models
 
         public string Name { get; set; } = "@";
 
-        public DnsRecordKind Type { get; set; } = DnsRecordKind.A;
+        public DnsRecordKind Type { get; set; } = DnsRecordKind.InterfaceA;
 
         public string Value { get; set; } = string.Empty;
 

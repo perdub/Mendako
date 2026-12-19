@@ -227,6 +227,15 @@ export function Sidebar({
                 </NavLink>
 
                 <NavLink
+                  to="/sniconnections"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
+                >
+                  <Activity className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>SNI Connections</span>}
+                </NavLink>
+
+                <NavLink
                   to="/tunnels"
                   onClick={onCloseMobileMenu}
                   className={linkClass}

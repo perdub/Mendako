@@ -49,7 +49,7 @@ export function IpIntelDetails({ ip }: IpIntelDetailsProps) {
   if (loading) {
     return (
       <div className="mt-1.5 text-[10px] text-zinc-500">
-        Loading ipapi.is details for {ip}...
+        Loading IP details for {ip}...
       </div>
     );
   }
@@ -57,7 +57,7 @@ export function IpIntelDetails({ ip }: IpIntelDetailsProps) {
   if (error || !data) {
     return error ? (
       <div className="mt-1.5 text-[10px] text-amber-400/90">
-        ipapi.is: {error}
+        IP lookup: {error}
       </div>
     ) : null;
   }
@@ -93,7 +93,12 @@ export function IpIntelDetails({ ip }: IpIntelDetailsProps) {
   if (data.isVpn) flags.push({ label: 'VPN', warn: true });
   if (data.isProxy) flags.push({ label: 'Proxy', warn: true });
   if (data.isTor) flags.push({ label: 'Tor', warn: true });
-  if (data.isAbuser) flags.push({ label: 'Abuser', warn: true });
+  if (data.isAbuser) {
+    flags.push({
+      label: data.source.includes('spamhaus') ? 'Spamhaus DROP' : 'Abuser',
+      warn: true,
+    });
+  }
   if (data.isCrawler) flags.push({ label: 'Crawler' });
   if (data.isMobile) flags.push({ label: 'Mobile' });
   if (data.isSatellite) flags.push({ label: 'Satellite' });
@@ -145,6 +150,11 @@ export function IpIntelDetails({ ip }: IpIntelDetailsProps) {
               {f.label}
             </span>
           ))}
+        </div>
+      )}
+      {data.source && (
+        <div className="pt-0.5 text-[9px] text-zinc-500">
+          Source: <span className="font-mono text-zinc-400">{data.source}</span>
         </div>
       )}
     </div>

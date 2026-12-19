@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
+  Activity,
   ArrowLeftRight,
+  BookOpen,
   Boxes,
   Check,
   Code2,
   Copy,
+  Database,
   Globe,
   ListFilter,
   Network,
@@ -14,6 +17,7 @@ import {
   ShieldCheck,
   Users,
   Workflow,
+  Wrench,
 } from 'lucide-react';
 import {
   api,
@@ -45,18 +49,26 @@ type ChapterId =
   | 'sni'
   | 'tunnels'
   | 'certificates'
-  | 'scripts';
+  | 'scripts'
+  | 'geoip'
+  | 'operations'
+  | 'scenarios'
+  | 'troubleshooting';
 
 const CHAPTERS: { id: ChapterId; num: string; title: string; subtitle: string; icon: typeof Workflow }[] = [
   { id: 'overview', num: '1', title: '1. Overview & Pipeline', subtitle: 'How DNS Pipeline drives queries', icon: Workflow },
-  { id: 'nodes', num: '2', title: `2. DNS Nodes (${NODE_CATALOG.length})`, subtitle: 'Properties and outgoing ports', icon: Boxes },
-  { id: 'zones', num: '3', title: '3. Authoritative Zones', subtitle: 'Zones, delegation, hello world', icon: Globe },
-  { id: 'lists', num: '4', title: '4. Domain Lists', subtitle: 'Virtual lists, @list, Split & Merge', icon: ListFilter },
+  { id: 'nodes', num: '2', title: `2. DNS Nodes (${NODE_CATALOG.length})`, subtitle: 'Properties, actions & ports', icon: Boxes },
+  { id: 'zones', num: '3', title: '3. Authoritative Zones', subtitle: 'InterfaceA, delegation, TXT', icon: Globe },
+  { id: 'lists', num: '4', title: '4. Domain Lists', subtitle: 'Virtual lists, !@list, Split & Merge', icon: ListFilter },
   { id: 'clients', num: '5', title: '5. Clients & Access', subtitle: 'DoH tokens, DoT/DoQ aliases, ACLs', icon: Users },
   { id: 'sni', num: '6', title: '6. SNI Proxy & HTTPS RR', subtitle: 'mendako_ingress, Type 65, IPv4/v6 auth', icon: Shield },
   { id: 'tunnels', num: '7', title: '7. L4 TCP/UDP Tunnels', subtitle: 'Port forwarding & NIC binding', icon: ArrowLeftRight },
   { id: 'certificates', num: '8', title: '8. Certificates & ACME', subtitle: 'HTTP-01, DNS-01, SAN & wildcards', icon: ShieldCheck },
-  { id: 'scripts', num: '9', title: '9. Custom C# Scripts', subtitle: 'Roslyn IDE, Hello World, HTTP', icon: Code2 },
+  { id: 'scripts', num: '9', title: '9. Custom C# Scripts', subtitle: 'Roslyn IDE, ListManager, HTTP', icon: Code2 },
+  { id: 'geoip', num: '10', title: '10. GeoIP, ASN & Spamhaus', subtitle: 'Slim MMDB, ETag & DROP feeds', icon: Database },
+  { id: 'operations', num: '11', title: '11. Caching, Live UI & Logs', subtitle: 'L1/L2 cache, actions, IP intel', icon: Activity },
+  { id: 'scenarios', num: '12', title: '12. End-to-End Scenarios', subtitle: '4 complete pipeline blueprints', icon: BookOpen },
+  { id: 'troubleshooting', num: '13', title: '13. Troubleshooting & Security', subtitle: 'TLS, DoH, AXFR, dual-stack', icon: Wrench },
 ];
 
 const NODE_CATEGORY_ORDER: NodeDocEntry['category'][] = [
@@ -548,12 +560,39 @@ curl -sS -H 'accept: application/dns-json' "https://${effectiveEnv.domain}/dns-q
 
                             <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
                               <span className="text-zinc-500">Outgoing ports:</span>
-                              {n.outputs.map((o) => (
-                                <span key={o} className="rounded bg-[#252525] px-2 py-0.5 font-mono text-emerald-300">
-                                  {o}
+                              {n.outputs.length > 0 ? (
+                                n.outputs.map((o) => (
+                                  <span key={o} className="rounded bg-[#252525] px-2 py-0.5 font-mono text-emerald-300">
+                                    {o}
+                                  </span>
+                                ))
+                              ) : (
+                                <span className="rounded bg-[#252525] px-2 py-0.5 font-mono text-zinc-400">
+                                  Terminal (none)
                                 </span>
-                              ))}
+                              )}
                             </div>
+
+                            {Boolean(n.liveControls?.length || n.actions?.length) && (
+                              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]">
+                                {n.liveControls?.map((c) => (
+                                  <span
+                                    key={c}
+                                    className="rounded border border-sky-800/60 bg-sky-950/30 px-2 py-0.5 font-mono text-sky-300"
+                                  >
+                                    {c}
+                                  </span>
+                                ))}
+                                {n.actions?.map((a) => (
+                                  <span
+                                    key={a}
+                                    className="rounded border border-amber-800/60 bg-amber-950/30 px-2 py-0.5 font-mono text-amber-300"
+                                  >
+                                    Action: {a}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
 
                             {n.properties.length > 0 && (
                               <div className="mt-3 overflow-x-auto rounded border border-[#262626] bg-[#141414]">
@@ -610,7 +649,7 @@ curl -sS -H 'accept: application/dns-json' "https://${effectiveEnv.domain}/dns-q
                     <h3 className="font-semibold text-white">Hello World: First Authoritative Record</h3>
                     <ol className="list-decimal space-y-1.5 pl-4 text-zinc-400">
                       <li>Open <span className="text-white">DNS Zones</span> and create zone <code className="text-zinc-200">{effectiveEnv.domain}</code> with Primary NS <code className="text-zinc-200">{delegationNameserver}</code> and RNAME <code className="text-zinc-200">hostmaster.{effectiveEnv.domain}</code>.</li>
-                      <li>Add a TXT record with Name <code className="text-zinc-200">@</code>, TTL <code className="text-zinc-200">60</code>, and value <code className="text-emerald-300">"hello world"</code>.</li>
+                      <li>Add a TXT record with Name <code className="text-zinc-200">@</code>, TTL <code className="text-zinc-200">60</code>, and value <code className="text-emerald-300">"hello world"</code>. New records default to <code className="text-zinc-200">InterfaceA</code> (<code className="text-zinc-200">auto</code>) so your host&apos;s live IPv4 is served automatically without hardcoding addresses.</li>
                       <li>In <span className="text-white">DNS Pipeline</span>, place <span className="text-white">Authoritative DNS (Zones)</span> after <code className="text-zinc-200">Anti-Amplification</code> and wire its <code className="text-zinc-200">Fallback</code> output to <code className="text-zinc-200">DNS Cache</code>.</li>
                       <li>Query your server directly with <code className="text-zinc-200">+norecurse</code> to confirm the <code className="text-zinc-200">aa</code> (authoritative answer) flag appears.</li>
                     </ol>
@@ -1181,6 +1220,226 @@ public sealed class HttpThreatCheckScript(ILogger<HttpThreatCheckScript> logger)
     }
 }`}
                   />
+                </section>
+              )}
+
+              {activeChapter === 'geoip' && (
+                <section className="space-y-5">
+                  <header className="border-b border-[#2b2b2b] pb-3">
+                    <h1 className="text-lg font-semibold text-white">
+                      10. GeoIP, ASN &amp; Spamhaus DROP
+                    </h1>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      Local memory-mapped IP intelligence powered by the slim <code className="text-zinc-200">perdub/Merged-IP-Data</code> MMDB release plus independent Spamhaus DROP feeds.
+                    </p>
+                  </header>
+
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2 text-xs leading-relaxed text-zinc-300">
+                    <div className="rounded border border-[#2b2b2b] bg-[#181818] p-4 space-y-2">
+                      <h3 className="font-semibold text-white">Slim MMDB (GeoIpDatabaseStore)</h3>
+                      <p className="text-zinc-400">
+                        Downloads <code className="text-zinc-200">Merged-IP.mmdb</code> (~56 MiB) in the background on first start without blocking DNS startup. The database strips non-English names, timezones, coordinates, postal codes, subdivisions, and continent records, keeping only:
+                      </p>
+                      <ul className="list-disc space-y-1 pl-4 text-[11px] text-zinc-400">
+                        <li><code className="text-zinc-200">country</code> — ISO code &amp; English name</li>
+                        <li><code className="text-zinc-200">city</code> — English name</li>
+                        <li><code className="text-zinc-200">asn</code> — AS number, organization/provider, AS domain</li>
+                        <li><code className="text-zinc-200">proxy</code> — <code className="text-zinc-200">is_proxy</code>, <code className="text-zinc-200">is_vpn</code>, <code className="text-zinc-200">is_tor</code>, <code className="text-zinc-200">is_hosting</code>, <code className="text-zinc-200">is_cdn</code>, <code className="text-zinc-200">is_school</code>, <code className="text-zinc-200">is_anonymous</code></li>
+                      </ul>
+                    </div>
+
+                    <div className="rounded border border-[#2b2b2b] bg-[#181818] p-4 space-y-2">
+                      <h3 className="font-semibold text-white">Conditional Daily Updates (ETag &amp; SHA-256)</h3>
+                      <p className="text-zinc-400">
+                        Configure the download URL in <span className="text-white">Settings → GeoIP database source</span> (<code className="text-zinc-200">geoip_mmdb_url</code>). Every 24 hours Mendako avoids re-downloading unchanged databases by checking:
+                      </p>
+                      <ol className="list-decimal space-y-1 pl-4 text-[11px] text-zinc-400">
+                        <li><code className="text-zinc-200">{'{url}'}.sha256</code> sidecar published alongside the release.</li>
+                        <li>HTTP <code className="text-zinc-200">If-None-Match</code> (<code className="text-zinc-200">ETag</code>) and <code className="text-zinc-200">If-Modified-Since</code> (<code className="text-zinc-200">304 Not Modified</code>).</li>
+                        <li>If updated, writes to a versioned file so active Windows memory-mapped readers never block, then swaps atomically via <code className="text-zinc-200">Interlocked.Exchange</code>.</li>
+                      </ol>
+                    </div>
+                  </div>
+
+                  <div className="rounded border border-[#2b2b2b] bg-[#181818] p-4 space-y-2 text-xs leading-relaxed text-zinc-300">
+                    <h3 className="font-semibold text-white">Separate Spamhaus DROP Store (IPv4 + IPv6)</h3>
+                    <p className="text-zinc-400">
+                      <code className="text-zinc-200">SpamhausDropStore</code> runs independently from the GeoIP MMDB so tiny (~1,500 CIDR) hijack/abuse lists refresh every 12 hours from <code className="text-zinc-200">drop_v4.json</code> and <code className="text-zinc-200">drop_v6.json</code> into sorted binary-searched IPv4/IPv6 arrays. Toggle <code className="text-emerald-300">Use Spamhaus DROP</code> directly on any <span className="text-white">IP / GeoIP / ASN / Spamhaus Filter</span> node or click <code className="text-amber-300">Update Spamhaus</code> on the card.
+                    </p>
+                    <p className="text-zinc-400">
+                      The log inspection endpoint (<code className="text-zinc-200">GET /api/ip-lookup</code>) reads from the same local MMDB and Spamhaus store first (<code className="text-zinc-200">source: local-mmdb</code> / <code className="text-zinc-200">local-mmdb+spamhaus</code>), falling back to <code className="text-zinc-200">ipapi.is</code> only while the local MMDB is still downloading.
+                    </p>
+                  </div>
+
+                  <CodeBlock
+                    title="Default Slim MMDB URL (Settings -> GeoIP database source)"
+                    language="text"
+                    code={`https://github.com/perdub/Merged-IP-Data/releases/latest/download/Merged-IP.mmdb`}
+                  />
+
+                  <CodeBlock
+                    title="Filter Examples on IP / GeoIP / ASN / Spamhaus Filter"
+                    language="text"
+                    code={`# Block known hijacked/botnet client IPs before resolution:
+Target Mode: ClientIp
+Use Spamhaus DROP: true
+Match -> Block / Static Response (Refused)
+
+# Route Cloudflare or German hosting answers through a separate branch:
+Target Mode: AnswerIps
+Countries (ISO): DE, NL
+Providers / Org: Cloudflare, Hetzner
+ASNs: AS13335, AS24940
+Match -> HTTPS / SNI Proxy Target`}
+                  />
+                </section>
+              )}
+
+              {activeChapter === 'operations' && (
+                <section className="space-y-5">
+                  <header className="border-b border-[#2b2b2b] pb-3">
+                    <h1 className="text-lg font-semibold text-white">
+                      11. Caching, Live Controls &amp; Logs
+                    </h1>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      How the two-tier DNS cache works, how live node buttons operate without restarting the pipeline, and how DNS/SNI logs &amp; settings sync behave.
+                    </p>
+                  </header>
+
+                  <div className="space-y-3 rounded border border-[#2b2b2b] bg-[#181818] p-4 text-xs leading-relaxed text-zinc-300">
+                    <h3 className="font-semibold text-white">Two-Tier DNS Cache Architecture</h3>
+                    <ol className="list-decimal space-y-1.5 pl-4 text-zinc-400">
+                      <li><span className="text-zinc-200">L1 struct dictionary:</span> stores pre-serialized wire responses keyed by normalized QNAME + QTYPE + flags so hot cache hits allocate nearly nothing.</li>
+                      <li><span className="text-zinc-200">FusionCache L2:</span> provides stampede protection (single-flight upstream fetch), <span className="text-zinc-200">Optimistic Fail-Safe</span> (serve stale answers instantly when upstream is slow or down), and <span className="text-zinc-200">Eager Refresh</span> (default 85% of TTL).</li>
+                      <li><span className="text-zinc-200">Proactive hot-domain refresh:</span> tracks the top <code className="text-zinc-200">Hot Refresh Max Keys</code> domains exceeding <code className="text-zinc-200">Hot Threshold (Hits)</code> and refreshes them in the background before expiry.</li>
+                      <li><span className="text-zinc-200">Live inspection:</span> the canvas card shows read-only <code className="text-sky-300">L1 Entries</code> and <code className="text-sky-300">Hot Keys</code> alongside a <code className="text-amber-300">Clear Cache</code> button calling <code className="text-zinc-200">POST /api/pipeline/action</code>.</li>
+                    </ol>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2 text-xs leading-relaxed text-zinc-300">
+                    <div className="rounded border border-[#2b2b2b] bg-[#181818] p-4 space-y-2">
+                      <h3 className="font-semibold text-white">Logs &amp; IP Intel</h3>
+                      <ul className="list-disc space-y-1 pl-4 text-[11px] text-zinc-400">
+                        <li><span className="text-zinc-200">DNS Query Log:</span> newest entries at the top, searchable by client/domain/type, with 1-click Censys links and inline local MMDB/Spamhaus details.</li>
+                        <li><span className="text-zinc-200">SNI Connections Log:</span> IPv4-mapped IPv6 addresses like <code className="text-zinc-200">[::ffff:35.210.240.68]:1344</code> normalize cleanly to <code className="text-zinc-200">35.210.240.68:1344</code>. Click any row to inspect the client IP (internal loopback targets like <code className="text-zinc-200">127.0.0.1</code> are hidden when a client IP is present).</li>
+                        <li><span className="text-zinc-200">System Logs:</span> streamed over WebSocket (<code className="text-zinc-200">/api/logs/ws</code>) with inline IP links normalized to IPv4.</li>
+                      </ul>
+                    </div>
+
+                    <div className="rounded border border-[#2b2b2b] bg-[#181818] p-4 space-y-2">
+                      <h3 className="font-semibold text-white">Frontend Settings Sync (front_settings)</h3>
+                      <p className="text-[11px] text-zinc-400">
+                        Visual theme, edge style/color, pipeline viewport, node orientations, and log preferences are cached in <code className="text-zinc-200">localStorage</code> for instant zero-flicker startup and synced to SQLite under a single JSON key <code className="text-zinc-200">front_settings</code> with a 450 ms debounce so your UI layout follows you across browsers.
+                      </p>
+                      <p className="text-[11px] text-zinc-400">
+                        Note: <code className="text-zinc-200">Live</code> inline toggles on nodes only push live (<code className="text-zinc-200">POST /api/pipeline/live-property</code>) when there are no unsaved structural graph edits.
+                      </p>
+                    </div>
+                  </div>
+                </section>
+              )}
+
+              {activeChapter === 'scenarios' && (
+                <section className="space-y-5">
+                  <header className="border-b border-[#2b2b2b] pb-3">
+                    <h1 className="text-lg font-semibold text-white">
+                      12. End-to-End Scenarios
+                    </h1>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      Four complete pipeline blueprints you can copy directly into Mendako.
+                    </p>
+                  </header>
+
+                  <div className="space-y-3">
+                    <div className="rounded border border-[#2b2b2b] bg-[#181818] p-4 space-y-2 text-xs">
+                      <h3 className="font-semibold text-white">Scenario A — Private Family DoH/DoT/DoQ Resolver with Ad-Blocking</h3>
+                      <p className="font-mono text-[11px] text-emerald-300">
+                        DNS Entry → Identify Client → Check Client (AnyActiveClient)
+                      </p>
+                      <ul className="list-disc space-y-1 pl-4 text-[11px] text-zinc-400">
+                        <li><code className="text-zinc-200">Fallback</code> → Block / Static Response (<code className="text-zinc-200">Mode = Refused</code>) so strangers cannot abuse your server.</li>
+                        <li><code className="text-zinc-200">On Match</code> → Route by Domain List (<code className="text-zinc-200">allowlist</code>) → On Match goes straight to <code className="text-zinc-200">DNS Cache</code>.</li>
+                        <li><code className="text-zinc-200">Fallback</code> → Route by Domain List (<code className="text-zinc-200">ads-blocklist</code>, which can also contain <code className="text-zinc-200">!@list:allowlist</code> or <code className="text-zinc-200">!https://...</code>) → On Match returns <code className="text-zinc-200">NxDomain</code> or <code className="text-zinc-200">NullIp</code>.</li>
+                        <li><code className="text-zinc-200">Fallback</code> → <code className="text-zinc-200">DNS Cache (FusionCache)</code> → <code className="text-zinc-200">Multi Upstream Resolver</code> (<code className="text-zinc-200">tls://1.1.1.1:853#one.one.one.one</code>).</li>
+                      </ul>
+                    </div>
+
+                    <div className="rounded border border-[#2b2b2b] bg-[#181818] p-4 space-y-2 text-xs">
+                      <h3 className="font-semibold text-white">Scenario B — Hardened Public Authoritative DNS Server</h3>
+                      <p className="font-mono text-[11px] text-emerald-300">
+                        DNS Entry → Rate Limiter (SlipToTcp) → Anti-Amplification (100 B) → Authoritative DNS (Zones)
+                      </p>
+                      <ul className="list-disc space-y-1 pl-4 text-[11px] text-zinc-400">
+                        <li>Use <code className="text-zinc-200">InterfaceA</code> / <code className="text-zinc-200">InterfaceAAAA</code> (<code className="text-zinc-200">auto</code>) so records follow VPS IP changes automatically.</li>
+                        <li>UTF-8 multi-chunk <code className="text-zinc-200">TXT</code> records (over 255 bytes) split into valid RFC chunks automatically.</li>
+                        <li>Wire <code className="text-zinc-200">Fallback</code> to <code className="text-zinc-200">Block / Static Response (Refused)</code> if this node should be strictly authoritative-only.</li>
+                        <li>Zone transfers (<code className="text-zinc-200">AXFR</code> / <code className="text-zinc-200">IXFR</code>) are never served.</li>
+                      </ul>
+                    </div>
+
+                    <div className="rounded border border-[#2b2b2b] bg-[#181818] p-4 space-y-2 text-xs">
+                      <h3 className="font-semibold text-white">Scenario C — Spamhaus Protection + Geo-Aware Answer Routing</h3>
+                      <p className="font-mono text-[11px] text-emerald-300">
+                        DNS Entry → IP/GeoIP/ASN/Spamhaus Filter (ClientIp, Spamhaus DROP = true) → Authoritative → Cache → Upstream
+                      </p>
+                      <ul className="list-disc space-y-1 pl-4 text-[11px] text-zinc-400">
+                        <li>On the ingress check, route <code className="text-zinc-200">Match</code> (Spamhaus DROP hit) → <code className="text-zinc-200">Block / Static Response (Refused)</code>.</li>
+                        <li>After <code className="text-zinc-200">DNS Cache</code> (so <code className="text-zinc-200">AnswerRecords</code> exist), place a second <code className="text-zinc-200">IP/GeoIP/ASN</code> node with <code className="text-zinc-200">Target Mode = AnswerIps</code> to match hosting providers, ASNs, or countries and branch to <code className="text-zinc-200">HTTPS / SNI Proxy Target</code>.</li>
+                      </ul>
+                    </div>
+
+                    <div className="rounded border border-[#2b2b2b] bg-[#181818] p-4 space-y-2 text-xs">
+                      <h3 className="font-semibold text-white">Scenario D — SNI Proxy + Per-Client Dynamic List Tagging (.force / .enablesni)</h3>
+                      <p className="font-mono text-[11px] text-emerald-300">
+                        DNS Entry → Identify Client → DynamicListTagScript (IListManager) → Route by Domain List (sni-enabled) → HTTPS / SNI Proxy Target
+                      </p>
+                      <ul className="list-disc space-y-1 pl-4 text-[11px] text-zinc-400">
+                        <li>Querying <code className="text-zinc-200">example.com.enablesni</code> from a client invokes <code className="text-zinc-200">ListManager.GetList("sni-enabled").AddAsync("example.com")</code> (see Chapter 9).</li>
+                        <li>Wait ~1.2 s for the debounced atomic <code className="text-zinc-200">FlatDomainTrie</code> swap; subsequent lookups automatically route through <code className="text-zinc-200">mendako_ingress</code>.</li>
+                        <li>Pair with a <code className="text-zinc-200">Manual Switch</code> node to bypass SNI proxying temporarily without editing wires.</li>
+                      </ul>
+                    </div>
+                  </div>
+                </section>
+              )}
+
+              {activeChapter === 'troubleshooting' && (
+                <section className="space-y-5">
+                  <header className="border-b border-[#2b2b2b] pb-3">
+                    <h1 className="text-lg font-semibold text-white">
+                      13. Troubleshooting &amp; Security Checklist
+                    </h1>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      Quick diagnostic commands and common pitfalls when deploying Mendako publicly.
+                    </p>
+                  </header>
+
+                  <CodeBlock
+                    title="Verify DoH JSON & Wire Queries"
+                    language="bash"
+                    code={`# Test DoH JSON API (application/dns-json):
+curl -sS -H 'accept: application/dns-json' "https://${effectiveEnv.domain}/dns-query?name=cloudflare.com&type=A"
+
+# Test per-client DoH token path:
+curl -sS -H 'accept: application/dns-json' "https://${effectiveEnv.domain}/${effectiveEnv.clientToken}/dns-query?name=cloudflare.com&type=A"
+
+# Test authoritative record (+norecurse checks 'aa' flag):
+dig @${effectiveEnv.ipv4} ${effectiveEnv.domain} TXT +norecurse
+
+# Verify AXFR returns empty NODATA (zone transfer disabled):
+dig @${effectiveEnv.ipv4} ${effectiveEnv.domain} AXFR`}
+                  />
+
+                  <div className="space-y-2.5 rounded border border-[#2b2b2b] bg-[#181818] p-4 text-xs leading-relaxed text-zinc-300">
+                    <h3 className="font-semibold text-white">Common Pitfalls</h3>
+                    <ul className="list-disc space-y-1.5 pl-4 text-[11px] text-zinc-400">
+                      <li><span className="text-zinc-200">ERR_CERT_COMMON_NAME_INVALID on raw IP:</span> browsers reject a domain cert (e.g. <code className="text-zinc-200">{effectiveEnv.domain}</code>) when accessed via <code className="text-zinc-200">https://{effectiveEnv.ipv4}</code>. Issue a separate IP cert via ACME (or access the admin UI via your domain name).</li>
+                      <li><span className="text-zinc-200">Dual-stack listening:</span> keep DNS/HTTP listeners bound to <code className="text-zinc-200">[::]</code> so both IPv4 and IPv6 clients reach the server. Verify IPv6 firewall rules if curl fails on <code className="text-zinc-200">[{effectiveEnv.ipv6}]:443</code> with connection refused.</li>
+                      <li><span className="text-zinc-200">Cache placement:</span> never put <code className="text-zinc-200">DNS Cache</code> before <code className="text-zinc-200">Identify Client</code>, <code className="text-zinc-200">Check Client</code>, or <code className="text-zinc-200">Route by Domain List</code>; otherwise blocked domains or unauthorized clients can be served cached answers.</li>
+                      <li><span className="text-zinc-200">jsDelivr 150 MB blocklist error:</span> large repos like <code className="text-zinc-200">hagezi/dns-blocklists</code> exceed jsDelivr&apos;s limit. Always use <code className="text-zinc-200">raw.githubusercontent.com</code> URLs (without trailing colons).</li>
+                      <li><span className="text-zinc-200">GeoIP shows &quot;Downloading...&quot;:</span> first boot fetches <code className="text-zinc-200">Merged-IP.mmdb</code> (~56 MiB) in the background. DNS keeps running immediately and IP Lookup temporarily falls back to <code className="text-zinc-200">ipapi.is</code> until the file opens.</li>
+                    </ul>
+                  </div>
                 </section>
               )}
             </div>

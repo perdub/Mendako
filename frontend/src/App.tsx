@@ -25,6 +25,7 @@ import { MainPage } from './pages/MainPage';
 import { DnsZonesPage } from './pages/DnsZonesPage';
 import { DomainListsPage } from './pages/DomainListsPage';
 import { ClientsPage } from './pages/ClientsPage';
+import { SniConnectionsPage } from './pages/SniConnectionsPage';
 import { SniProxyPage } from './pages/SniProxyPage';
 import { TunnelsPage } from './pages/TunnelsPage';
 import { ScriptsPage } from './pages/ScriptsPage';
@@ -50,6 +51,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/clients': 'Clients',
   '/querylog': 'DNS Query Log',
   '/sniproxy': 'SNI Proxy',
+  '/sniconnections': 'SNI Connections',
   '/tunnels': 'Tunnels',
   '/scripts': 'Scripts',
   '/certificates': 'Certificates',
@@ -386,6 +388,7 @@ export default function App() {
           />
           <Route path="/querylog" element={<DnsQueryLogsPage />} />
           <Route path="/sniproxy" element={<SniProxyPage serviceStatus={status} />} />
+          <Route path="/sniconnections" element={<SniConnectionsPage />} />
           <Route path="/tunnels" element={<TunnelsPage serviceStatus={status} />} />
           <Route
             path="/certificates"
