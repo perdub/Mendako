@@ -81,6 +81,7 @@ export function CertificatesPage({ onCertificatesChanged }: CertificatesPageProp
     }
 
     for (const zone of dnsZones) {
+      add(`${zone.name}, *.${zone.name}`, `${zone.name} + *.${zone.name} (zone + wildcard)`);
       add(zone.name, `${zone.name} (zone)`);
       add(`*.${zone.name}`, `*.${zone.name} (wildcard)`);
       for (const rec of zone.records) {

@@ -198,7 +198,8 @@ namespace Mendako.Services
                                     AutoRenew: true,
                                     SetAsAdmin: setAsAdmin),
                                 renewCertificateId: null,
-                                cancellationToken).ConfigureAwait(false);
+                                cancellationToken: cancellationToken,
+                                expandDefaultSans: false).ConfigureAwait(false);
                         }
                         catch (Exception singleEx) when (singleEx is not OperationCanceledException)
                         {
@@ -213,7 +214,8 @@ namespace Mendako.Services
             CertificateService certificateService,
             IssueCertificateRequest request,
             Guid? renewCertificateId = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            bool expandDefaultSans = true)
         {
             await _issueLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
@@ -237,6 +239,11 @@ namespace Mendako.Services
                     && !string.Equals(challengeType, "dns-01", StringComparison.OrdinalIgnoreCase))
                 {
                     throw new InvalidOperationException($"Challenge '{challengeType}' is not supported.");
+                }
+
+                if (expandDefaultSans && !renewCertificateId.HasValue)
+                {
+                    targets = ExpandDefaultSans(targets, challengeType, config);
                 }
 
                 var environment = string.Equals(request.Environment, "staging", StringComparison.OrdinalIgnoreCase)
@@ -521,6 +528,52 @@ namespace Mendako.Services
             await acme.NewAccount(contacts, termsOfServiceAgreed: true).ConfigureAwait(false);
             await settings.Write(accountKeySetting, acme.AccountKey.ToPem()).ConfigureAwait(false);
             return acme;
+        }
+
+        private IReadOnlyList<string> ExpandDefaultSans(
+            IReadOnlyList<string> targets,
+            string challengeType,
+            AcmeSettingsDto config)
+        {
+            var expanded = new List<string>(targets);
+            var seen = new HashSet<string>(targets, StringComparer.OrdinalIgnoreCase);
+
+            var allIps = targets.Count > 0 && targets.All(t => IPAddress.TryParse(t, out _));
+            if (allIps && string.Equals(challengeType, "http-01", StringComparison.OrdinalIgnoreCase))
+            {
+                // Include all detected public IPv4 + IPv6 addresses as SANs by default.
+                var detectedPublic = ResolveAutoOrConfiguredTargets(
+                    config with { TargetMode = "auto", ManualIdentifiers = [] });
+                foreach (var ip in detectedPublic)
+                {
+                    if (IPAddress.TryParse(ip, out _) && seen.Add(ip))
+                    {
+                        expanded.Add(ip);
+                    }
+                }
+
+                return expanded;
+            }
+
+            if (string.Equals(challengeType, "dns-01", StringComparison.OrdinalIgnoreCase))
+            {
+                // Include *.domain wildcard SAN alongside each bare domain by default.
+                foreach (var target in targets)
+                {
+                    if (IPAddress.TryParse(target, out _) || target.StartsWith("*.", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    var wildcard = $"*.{target}";
+                    if (seen.Add(wildcard))
+                    {
+                        expanded.Add(wildcard);
+                    }
+                }
+            }
+
+            return expanded;
         }
 
         private static async Task<IOrderContext> CreateOrderAsync(AcmeContext acme, IReadOnlyList<string> targets)
