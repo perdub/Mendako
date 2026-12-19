@@ -319,11 +319,60 @@ export function SingupPage({
     }
   };
 
+  const ensureAuthoritativeZoneExists = async (): Promise<boolean> => {
+    if (!cleanDomain) return false;
+    try {
+      const existing = await api.getDnsZones();
+      if (existing.some((z) => z.name.toLowerCase().replace(/\.$/, '') === cleanDomain.toLowerCase())) {
+        setZoneCreated(true);
+        return true;
+      }
+
+      const created = await api.createDnsZone({
+        name: cleanDomain,
+        primaryNs: delegationNsHost,
+        adminEmail: `hostmaster.${cleanDomain}`,
+        serial: 1,
+        refresh: 3600,
+        retry: 900,
+        expire: 1209600,
+        minimumTtl: 60,
+        enabled: true,
+      });
+
+      await Promise.all(
+        zonePreviewRecords.map((rec) =>
+          api.addDnsRecord(created.id, {
+            name: rec.name,
+            type: rec.type,
+            value: rec.value,
+            ttl: rec.ttl,
+            priority: 0,
+            weight: 0,
+            port: 0,
+            enabled: true,
+          }),
+        ),
+      );
+
+      setZoneCreated(true);
+      await onRefreshAll();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const handleIssueCertificates = async () => {
     setIssuingCerts(true);
     setCertStatus(null);
     const messages: string[] = [];
+    let zoneAutoCreated = false;
     try {
+      if (cleanDomain && includeWildcard) {
+        zoneAutoCreated = await ensureAuthoritativeZoneExists();
+      }
+
       if (detectedIps.allPublic.length > 0) {
         const ipOverview = await api.issueAcmeCertificate({
           domain: detectedIps.allPublic.join(', '),
@@ -364,8 +413,8 @@ export function SingupPage({
         ok: false,
         text:
           err instanceof Error
-            ? err.message
-            : 'ACME certificate issuance failed. For DNS-01 wildcards, configure and delegate the zone in Step 6 first.',
+            ? `${err.message}${zoneAutoCreated ? ` Authoritative zone "${cleanDomain}" was created — make sure the NS/A records above are added at your registrar before retrying.` : ''}`
+            : 'ACME certificate issuance failed. For DNS-01 wildcards, add the NS/A records above at your registrar first.',
       });
     } finally {
       setIssuingCerts(false);
@@ -945,6 +994,35 @@ export function SingupPage({
                   <code className="font-mono text-white">*.{cleanDomain || 'dns.example.com'}</code> (DNS-01)
                 </span>
               </label>
+
+              {includeWildcard && cleanDomain && (
+                <div className="space-y-2 rounded-lg border border-[#2b2b2b] bg-[#141414] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-zinc-300">
+                      Authoritative zone <code className="font-mono text-emerald-300">{cleanDomain}</code> will be created automatically
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (navigator.clipboard) {
+                          navigator.clipboard.writeText(registrarGlueSnippet).catch(() => {});
+                        }
+                        setCopiedGlue(true);
+                        window.setTimeout(() => setCopiedGlue(false), 1500);
+                      }}
+                      className="shrink-0 text-xs font-medium text-[var(--accent)] hover:underline"
+                    >
+                      {copiedGlue ? 'Copied' : 'Copy records'}
+                    </button>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-zinc-400">
+                    Add these records in your domain registrar&apos;s DNS panel (DNS-only) so Let&apos;s Encrypt can verify the DNS-01 challenge against Mendako:
+                  </p>
+                  <pre className="overflow-x-auto rounded border border-[#262626] bg-[#0f0f0f] p-2.5 font-mono text-[11px] text-zinc-200">
+                    {registrarGlueSnippet}
+                  </pre>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
