@@ -140,13 +140,42 @@ namespace Mendako
             app.UseMiddleware<ApiAuthMiddleware>();
 
             app.UseDefaultFiles();
-            app.UseStaticFiles();
+
+            var staticFileOptions = new StaticFileOptions
+            {
+                OnPrepareResponse = ctx =>
+                {
+                    var path = ctx.Context.Request.Path.Value ?? string.Empty;
+                    var fileName = ctx.File.Name;
+
+                    if (string.Equals(fileName, "index.html", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(fileName, "sw.js", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(fileName, "manifest.webmanifest", StringComparison.OrdinalIgnoreCase)
+                        || fileName.StartsWith("workbox-", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Forces ETag (If-None-Match) revalidation: 304 when unchanged, instant update after deploy.
+                        ctx.Context.Response.Headers.CacheControl = "no-cache";
+                    }
+                    else if (path.StartsWith("/assets/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ctx.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+                    }
+                },
+            };
+
+            app.UseStaticFiles(staticFileOptions);
 
             app.MapControllers();
             app.MapScriptLanguageWebSocket();
             app.MapLogsWebSocket();
             app.MapDoH();
-            app.MapFallbackToFile("index.html");
+            app.MapFallbackToFile("index.html", new StaticFileOptions
+            {
+                OnPrepareResponse = ctx =>
+                {
+                    ctx.Context.Response.Headers.CacheControl = "no-cache";
+                },
+            });
 
             return app;
         }

@@ -354,210 +354,226 @@ export function SniConnectionsPage() {
         </span>
       </div>
 
-      {/* Main table + right inspector */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="min-w-0 flex-1 overflow-auto">
-          {error && (
-            <div className="m-4 rounded border border-red-700/60 bg-red-950/40 px-3 py-2 text-xs text-red-200">
-              {error}
-            </div>
-          )}
+      {/* Main table + right inspector (matching Query Log layout) */}
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+        {error && (
+          <div className="mb-4 rounded border border-red-700/60 bg-red-950/40 px-3 py-2 text-xs text-red-200">
+            {error}
+          </div>
+        )}
 
-          <table className="w-full text-left font-mono text-xs">
-            <thead className="sticky top-0 z-10 border-b border-[#2b2b2b] bg-[#181818] text-[11px] text-zinc-400">
-              <tr>
-                <th className="whitespace-nowrap px-4 py-2.5 font-medium">Time</th>
-                <th className="px-4 py-2.5 font-medium">SNI Host</th>
-                <th className="px-4 py-2.5 font-medium">Status / Target</th>
-                <th className="px-4 py-2.5 font-medium">Client</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#252526]">
-              {loading && !status ? (
-                <tr>
-                  <td colSpan={4} className="px-4 py-8 text-center text-zinc-400">
-                    Loading recent SNI connections...
-                  </td>
-                </tr>
-              ) : filteredEvents.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="px-4 py-8 text-center text-zinc-400">
-                    {allEvents.length > 0
-                      ? 'No SNI connections match the current filters.'
-                      : 'No SNI connection events recorded yet.'}
-                  </td>
-                </tr>
-              ) : (
-                filteredEvents.map(({ ev, key }) => {
-                  const isSelected = selectedKey === key;
-                  const displayClient = formatEndpointDisplay(ev.client);
-                  const displayTarget = formatEndpointDisplay(ev.target);
-                  return (
-                    <tr
-                      key={key}
-                      onClick={() => setSelectedKey((prev) => (prev === key ? null : key))}
-                      className={`cursor-pointer transition hover:bg-[#232325] ${
-                        isSelected ? 'bg-[#25282c]' : ''
-                      }`}
-                    >
-                      <td className="whitespace-nowrap px-4 py-2.5 text-[11px] text-zinc-400">
-                        {new Date(ev.timestampUtc).toLocaleTimeString()}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="rounded bg-[#262626] px-1.5 py-0.5 text-[10px] uppercase text-[var(--accent)]">
-                            {ev.protocol}
-                          </span>
-                          {ev.hasEch && (
-                            <span className="rounded border border-sky-700/60 bg-sky-950/40 px-1 py-0.5 text-[10px] text-sky-300">
-                              ECH
-                            </span>
-                          )}
-                          <span className="font-medium text-white">
-                            {ev.serverName || '<empty>'}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${statusBadgeClass(ev.status)}`}>
-                            {ev.status}
-                          </span>
-                          <span className="text-zinc-300">{displayTarget}</span>
-                        </div>
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-2.5 text-zinc-300">
-                        {displayClient}
+        <div className="grid gap-4 lg:grid-cols-12">
+          <section className="ui-card overflow-hidden lg:col-span-8">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left font-mono text-xs">
+                <thead className="border-b border-[#2b2b2b] bg-[#181818] text-[11px] text-zinc-400">
+                  <tr>
+                    <th className="whitespace-nowrap px-4 py-2.5 font-medium">Time</th>
+                    <th className="px-4 py-2.5 font-medium">SNI Host</th>
+                    <th className="px-4 py-2.5 font-medium">Status / Target</th>
+                    <th className="px-4 py-2.5 font-medium">Client</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#252526]">
+                  {loading && !status ? (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-8 text-center text-zinc-400">
+                        Loading recent SNI connections...
                       </td>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Right inspector panel */}
-        {selectedEntry && (
-          <aside className="hidden w-80 shrink-0 flex-col overflow-y-auto border-l border-[#2b2b2b] bg-[#181818] p-4 lg:flex">
-            <div className="flex items-start justify-between gap-2 border-b border-[#2b2b2b] pb-3">
-              <div className="min-w-0">
-                <div className="truncate font-mono text-sm font-semibold text-white">
-                  {selectedEntry.ev.serverName || '<empty>'}
-                </div>
-                <div className="mt-0.5 font-mono text-[11px] text-zinc-400">
-                  {selectedEntry.ev.protocol.toUpperCase()}
-                  {selectedEntry.ev.hasEch ? ' · ECH' : ''}
-                  {' · '}
-                  {new Date(selectedEntry.ev.timestampUtc).toLocaleTimeString()}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedKey(null)}
-                aria-label="Close inspector"
-                className="rounded p-1 text-zinc-400 hover:bg-[#252526] hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
+                  ) : filteredEvents.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-8 text-center text-zinc-400">
+                        {allEvents.length > 0
+                          ? 'No SNI connections match the current filters.'
+                          : 'No SNI connection events recorded yet.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredEvents.map(({ ev, key }) => {
+                      const isSelected = selectedKey === key;
+                      const displayClient = formatEndpointDisplay(ev.client);
+                      const displayTarget = formatEndpointDisplay(ev.target);
+                      return (
+                        <tr
+                          key={key}
+                          onClick={() => setSelectedKey(key)}
+                          className={`cursor-pointer transition hover:bg-[#232325] ${
+                            isSelected ? 'bg-[#25282c]' : ''
+                          }`}
+                        >
+                          <td className="whitespace-nowrap px-4 py-2.5 text-[11px] text-zinc-400">
+                            {new Date(ev.timestampUtc).toLocaleTimeString()}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="rounded bg-[#262626] px-1.5 py-0.5 text-[10px] uppercase text-[var(--accent)]">
+                                {ev.protocol}
+                              </span>
+                              {ev.hasEch && (
+                                <span className="rounded border border-sky-700/60 bg-sky-950/40 px-1 py-0.5 text-[10px] text-sky-300">
+                                  ECH
+                                </span>
+                              )}
+                              <span className="font-medium text-white">
+                                {ev.serverName || '<empty>'}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${statusBadgeClass(ev.status)}`}>
+                                {ev.status}
+                              </span>
+                              <span className="text-zinc-300">{displayTarget}</span>
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-2.5 text-zinc-300">
+                            {displayClient}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
             </div>
+          </section>
 
-            <div className="mt-3 flex flex-wrap gap-2">
-              {selectedEntry.ev.serverName && (
-                <button
-                  type="button"
-                  onClick={() => setSearch(`sni:${selectedEntry.ev.serverName}`)}
-                  className="btn-secondary text-[11px]"
-                >
-                  Filter SNI
-                </button>
-              )}
-              {selectedClientIp && (
-                <button
-                  type="button"
-                  onClick={() => setSearch(`ip:${selectedClientIp}`)}
-                  className="btn-secondary text-[11px]"
-                >
-                  Filter IP
-                </button>
-              )}
-              {selectedEntry.ev.serverName && (
-                <button
-                  type="button"
-                  onClick={() => void handleCopyHost(selectedEntry.ev.serverName!)}
-                  className="btn-secondary text-[11px]"
-                >
-                  {copiedHost ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                  {copiedHost ? 'Copied' : 'Copy SNI host'}
-                </button>
-              )}
-            </div>
-
-            <div className="mt-4 space-y-3 text-xs">
-              <div className="rounded border border-[#2b2b2b] bg-[#141414] p-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-zinc-500">Status / Rule</div>
-                <div className="mt-1 flex flex-wrap items-center gap-2 font-mono">
-                  <span className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${statusBadgeClass(selectedEntry.ev.status)}`}>
-                    {selectedEntry.ev.status}
-                  </span>
-                  <span className="text-zinc-200">{selectedEntry.ev.rule || '-'}</span>
-                </div>
+          {/* Inspector Panel (identical design to Query Log) */}
+          <aside className="ui-card space-y-3.5 p-4 lg:col-span-4">
+            {!selectedEntry ? (
+              <div className="py-12 text-center text-xs text-zinc-400">
+                Select a connection row to inspect client details, matched rule, target endpoint, and IP telemetry.
               </div>
-
-              {selectedClientIp && (
-                <div className="rounded border border-[#2b2b2b] bg-[#141414] p-2.5">
-                  <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-zinc-500">
-                    <span>Client IP</span>
-                    <a
-                      href={buildIpLookupUrl(selectedClientIp)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 normal-case tracking-normal text-[var(--accent)] hover:underline"
+            ) : (
+              <>
+                <div className="flex items-start justify-between gap-2 border-b border-[#2b2b2b] pb-2.5">
+                  <div className="min-w-0">
+                    <div
+                      className="truncate font-mono text-xs font-semibold text-white"
+                      title={selectedEntry.ev.serverName || '<empty>'}
                     >
-                      Censys
-                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                    </a>
+                      {selectedEntry.ev.serverName || '<empty>'}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-zinc-400">
+                      {selectedEntry.ev.protocol.toUpperCase()}
+                      {selectedEntry.ev.hasEch ? ' · ECH' : ''}
+                      {' · '}
+                      {new Date(selectedEntry.ev.timestampUtc).toLocaleTimeString()}
+                    </div>
                   </div>
-                  <div className="mt-1 font-mono text-xs text-white">
-                    {formatEndpointDisplay(selectedEntry.ev.client)}
-                  </div>
-                  <IpIntelDetails ip={selectedClientIp} />
-                </div>
-              )}
-
-              {showSelectedTargetIntel && selectedTargetIp && (
-                <div className="rounded border border-[#2b2b2b] bg-[#141414] p-2.5">
-                  <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-zinc-500">
-                    <span>Target Endpoint</span>
-                    <a
-                      href={buildIpLookupUrl(selectedTargetIp)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 normal-case tracking-normal text-[var(--accent)] hover:underline"
+                  {selectedEntry.ev.serverName && (
+                    <button
+                      type="button"
+                      onClick={() => setSearch(`sni:${selectedEntry.ev.serverName}`)}
+                      className="btn-secondary shrink-0 px-2 py-0.5 text-[10px]"
                     >
-                      Censys
-                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                    </a>
-                  </div>
-                  <div className="mt-1 font-mono text-xs text-white">
-                    {formatEndpointDisplay(selectedEntry.ev.target)}
-                  </div>
-                  <IpIntelDetails ip={selectedTargetIp} />
+                      Filter SNI
+                    </button>
+                  )}
                 </div>
-              )}
 
-              <div className="rounded border border-[#2b2b2b] bg-[#141414] p-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-zinc-500">Matched Route</div>
-                <div className="mt-1 font-mono text-xs text-zinc-200">
-                  {selectedEntry.ev.rule || '-'}
+                <div>
+                  <div className="text-[11px] text-zinc-400">Status / Rule</div>
+                  <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-xs font-medium">
+                    <span className={`rounded border px-1.5 py-0.5 text-[10px] ${statusBadgeClass(selectedEntry.ev.status)}`}>
+                      {selectedEntry.ev.status}
+                    </span>
+                    <span className="text-zinc-200">{selectedEntry.ev.rule || '—'}</span>
+                  </div>
                 </div>
-                <div className="mt-0.5 font-mono text-[11px] text-zinc-400">
-                  Target: {formatEndpointDisplay(selectedEntry.ev.target)}
+
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-zinc-400">Client IP</span>
+                    {selectedClientIp && (
+                      <button
+                        type="button"
+                        onClick={() => setSearch(`ip:${selectedClientIp}`)}
+                        className="text-[10px] text-zinc-400 hover:text-[var(--accent)]"
+                      >
+                        Filter IP
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-1 rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-2 font-mono text-[11px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-zinc-200">{formatEndpointDisplay(selectedEntry.ev.client)}</span>
+                      {selectedClientIp && (
+                        <a
+                          href={buildIpLookupUrl(selectedClientIp)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`Inspect ${selectedClientIp} on Censys`}
+                          className="btn-secondary shrink-0 px-2 py-0.5 text-[10px]"
+                        >
+                          Censys
+                          <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                        </a>
+                      )}
+                    </div>
+                    {selectedClientIp && <IpIntelDetails ip={selectedClientIp} />}
+                  </div>
                 </div>
-              </div>
-            </div>
+
+                {showSelectedTargetIntel && selectedTargetIp && (
+                  <div>
+                    <div className="text-[11px] text-zinc-400">Target Endpoint</div>
+                    <div className="mt-1 rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-2 font-mono text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="break-all text-zinc-200">
+                          {formatEndpointDisplay(selectedEntry.ev.target)}
+                        </span>
+                        <a
+                          href={buildIpLookupUrl(selectedTargetIp)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`Inspect ${selectedTargetIp} on Censys`}
+                          className="btn-secondary shrink-0 px-2 py-0.5 text-[10px]"
+                        >
+                          Censys
+                          <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                        </a>
+                      </div>
+                      <IpIntelDetails ip={selectedTargetIp} />
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <div className="text-[11px] text-zinc-400">Matched Route</div>
+                  <div className="mt-1 rounded border border-[#2b2b2b] bg-[#141414] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200">
+                    <div>{selectedEntry.ev.rule || '—'}</div>
+                    <div className="mt-0.5 text-zinc-400">
+                      Target: {formatEndpointDisplay(selectedEntry.ev.target)}
+                    </div>
+                  </div>
+                </div>
+
+                {selectedEntry.ev.serverName && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyHost(selectedEntry.ev.serverName!)}
+                    className="btn-secondary w-full"
+                  >
+                    {copiedHost ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                        Copied SNI host
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                        Copy SNI host
+                      </>
+                    )}
+                  </button>
+                )}
+              </>
+            )}
           </aside>
-        )}
+        </div>
       </div>
     </div>
   );

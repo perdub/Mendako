@@ -367,8 +367,6 @@ namespace Mendako.Dns
             private readonly int _timeoutMs;
             private readonly PendingSlot?[] _slots = new PendingSlot?[65536];
             private readonly CancellationTokenSource _disposeCts = new();
-            private readonly Task _receiveLoopTask;
-            private readonly Task _timeoutSweepTask;
             private int _pendingCount;
             private int _nextTxId;
 
@@ -379,8 +377,8 @@ namespace Mendako.Dns
                 _socket.ReceiveBufferSize = 2 * 1024 * 1024;
                 _socket.SendBufferSize = 2 * 1024 * 1024;
                 _socket.Connect(remoteEndPoint);
-                _receiveLoopTask = Task.Run(ReceiveLoopAsync);
-                _timeoutSweepTask = Task.Run(TimeoutSweepLoopAsync);
+                _ = Task.Run(ReceiveLoopAsync);
+                _ = Task.Run(TimeoutSweepLoopAsync);
             }
 
             public async Task<DnsMessage?> TrySendAsync(DnsMessage request, CancellationToken cancellationToken)

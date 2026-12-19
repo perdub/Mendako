@@ -19,29 +19,6 @@ namespace Mendako.Controllers
         DomainListStore? domainListStore = null,
         DnsClientStore? clientStore = null) : ControllerBase
     {
-        private const string DefaultTemplate = """
-            public class CustomDnsScript : DnsScript
-            {
-                [Property(Name = "Blocked Suffix", Description = "Domain suffix to block with NXDOMAIN")]
-                public string BlockedSuffix { get; set; } = ".ads.example";
-
-                public override async ValueTask Process(DnsContext dnsContext, CancellationToken cancellationToken = default)
-                {
-                    if (dnsContext.NormalizedDomain.EndsWith(BlockedSuffix.TrimEnd('.'), StringComparison.OrdinalIgnoreCase))
-                    {
-                        dnsContext.Verdict = new FilterVerdict { IsBlocked = true };
-                        dnsContext.Response = dnsContext.CreateResponse(ReturnCode.NxDomain);
-                        return;
-                    }
-
-                    if (Next is not null)
-                    {
-                        await Next.Process(dnsContext, cancellationToken).ConfigureAwait(false);
-                    }
-                }
-            }
-            """;
-
         [HttpGet]
         public ActionResult<IReadOnlyList<string>> Get()
         {
