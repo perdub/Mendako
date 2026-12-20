@@ -140,6 +140,35 @@ namespace Mendako
 
             app.UseMiddleware<ApiAuthMiddleware>();
 
+            app.Use(async (context, next) =>
+            {
+                if (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
+                {
+                    var normalizedPath = (context.Request.Path.Value ?? string.Empty).TrimEnd('/');
+                    if (string.Equals(normalizedPath, "/init", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(normalizedPath, "/setup", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(normalizedPath, "/signup", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var authService = context.RequestServices.GetRequiredService<AuthService>();
+                        if (!authService.IsConfigured)
+                        {
+                            await authService.InitializeAsync(context.RequestAborted).ConfigureAwait(false);
+                        }
+
+                        if (authService.IsConfigured)
+                        {
+                            var authenticated = authService.ValidateSessionToken(
+                                context.Request.Cookies[AuthService.SessionCookieName]);
+                            context.Response.Headers.CacheControl = "no-store";
+                            context.Response.Redirect(authenticated ? "/main" : "/singup", permanent: false);
+                            return;
+                        }
+                    }
+                }
+
+                await next(context).ConfigureAwait(false);
+            });
+
             app.UseDefaultFiles();
 
             var contentTypeProvider = new FileExtensionContentTypeProvider();
