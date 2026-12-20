@@ -42,21 +42,13 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        // Never precache or intercept index.html: Kestrel serves it with ETag (Cache-Control: no-cache)
+        // so navigation and server-side redirects (/init -> /singup or /main) are never stale.
+        globPatterns: ['**/*.{js,css,ico,png,svg,woff2}'],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,
-        navigateFallbackDenylist: [
-          /^\/api\//,
-          /^\/dns-query/,
-          /^\/ws/,
-          /^\/\.well-known\//,
-          /^\/init(?:\/|$)/,
-          /^\/setup(?:\/|$)/,
-          /^\/signup(?:\/|$)/,
-          /^\/singup(?:\/|$)/,
-          /^\/login(?:\/|$)/,
-        ],
+        navigateFallback: null,
         runtimeCaching: [
           {
             urlPattern: /^\/(?:api\/|dns-query|ws\/|\.well-known\/)/,
