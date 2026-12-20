@@ -9,7 +9,14 @@ import { applyAccentTheme, loadSettings } from './settings/storage';
 const initialSettings = loadSettings();
 applyAccentTheme(initialSettings.accentTheme, initialSettings.customAccentColor);
 
-registerSW({ immediate: true });
+registerSW({
+  immediate: true,
+  onRegisteredSW(_swUrl, registration) {
+    if (registration) {
+      void registration.update();
+    }
+  },
+});
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

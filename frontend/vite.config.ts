@@ -51,6 +51,11 @@ export default defineConfig({
           /^\/dns-query/,
           /^\/ws/,
           /^\/\.well-known\//,
+          /^\/init(?:\/|$)/,
+          /^\/setup(?:\/|$)/,
+          /^\/signup(?:\/|$)/,
+          /^\/singup(?:\/|$)/,
+          /^\/login(?:\/|$)/,
         ],
         runtimeCaching: [
           {
