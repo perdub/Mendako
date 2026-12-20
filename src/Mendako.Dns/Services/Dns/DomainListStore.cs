@@ -1,5 +1,4 @@
 using System.Collections.Frozen;
-using System.Runtime;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -528,11 +527,6 @@ namespace Mendako.Services
                         orderedNames));
 
                 _logger.LogDebug("DomainListStore rebuilt {Count} virtual domain list(s).", entities.Count);
-                if (entities.Count > 0)
-                {
-                    GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-                    GC.Collect(2, GCCollectionMode.Optimized, blocking: false, compacting: true);
-                }
                 ListsChanged?.Invoke();
             }
             finally
