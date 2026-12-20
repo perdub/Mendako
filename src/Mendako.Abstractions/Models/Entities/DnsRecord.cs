@@ -16,6 +16,7 @@ namespace Mendako.Models
         Caa = 8,
         InterfaceA = 9,
         InterfaceAAAA = 10,
+        Svcb = 11,
     }
 
     public class DnsRecord : Item

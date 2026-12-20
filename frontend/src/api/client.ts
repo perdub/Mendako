@@ -32,7 +32,8 @@ export type DnsRecordKind =
   | 'Srv'
   | 'Caa'
   | 'InterfaceA'
-  | 'InterfaceAAAA';
+  | 'InterfaceAAAA'
+  | 'Svcb';
 
 export interface DnsRecordDto {
   id: string;

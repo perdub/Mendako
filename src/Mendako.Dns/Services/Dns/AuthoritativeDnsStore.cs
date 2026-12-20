@@ -270,7 +270,108 @@ namespace Mendako.Services
                         answers.Add(new AaaaRecord(qName, ttl, ip));
                     }
                     break;
+
+                case DnsRecordKind.Svcb:
+                    answers.Add(BuildSvcBRecord(qName, ttl, rec));
+                    break;
             }
+        }
+
+        private static SvcBRecord BuildSvcBRecord(DomainName qName, int ttl, DnsRecord rec)
+        {
+            // Value format: "<target> [alpn=dot,h2] [port=853] [ipv4hint=1.2.3.4] [ipv6hint=::1] [no-default-alpn]"
+            var tokens = (rec.Value ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var targetStr = tokens.Length > 0 && !tokens[0].Contains('=', StringComparison.Ordinal) ? tokens[0] : ".";
+            var target = string.Equals(targetStr, ".", StringComparison.Ordinal) ? DomainName.Root : DomainName.Parse(targetStr);
+            var paramStart = tokens.Length > 0 && !tokens[0].Contains('=', StringComparison.Ordinal) ? 1 : 0;
+
+            var parameters = new Dictionary<ServiceBindingParameterKey, ServiceBindingParameterBase>();
+            if (rec.Port > 0)
+            {
+                parameters[ServiceBindingParameterKey.Port] = new PortServiceBindingParameter(rec.Port);
+            }
+
+            if (rec.Priority > 0)
+            {
+                for (var i = paramStart; i < tokens.Length; i++)
+                {
+                    var tok = tokens[i];
+                    if (string.Equals(tok, "no-default-alpn", StringComparison.OrdinalIgnoreCase))
+                    {
+                        parameters[ServiceBindingParameterKey.NoDefaultALPN] = new NoDefaultALPNServiceBindingParameter();
+                        continue;
+                    }
+
+                    var eqIdx = tok.IndexOf('=');
+                    if (eqIdx <= 0 || eqIdx >= tok.Length - 1)
+                    {
+                        continue;
+                    }
+
+                    var key = tok[..eqIdx].Trim();
+                    var val = tok[(eqIdx + 1)..].Trim().Trim('"');
+
+                    if (string.Equals(key, "alpn", StringComparison.OrdinalIgnoreCase))
+                    {
+                        using var ms = new MemoryStream();
+                        foreach (var proto in val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            var bytes = System.Text.Encoding.ASCII.GetBytes(proto);
+                            if (bytes.Length is > 0 and <= byte.MaxValue)
+                            {
+                                ms.WriteByte((byte)bytes.Length);
+                                ms.Write(bytes, 0, bytes.Length);
+                            }
+                        }
+
+                        if (ms.Length > 0)
+                        {
+                            parameters[ServiceBindingParameterKey.ALPN] =
+                                new UnknownServiceBindingParameter(ServiceBindingParameterKey.ALPN, ms.ToArray());
+                        }
+                    }
+                    else if (string.Equals(key, "port", StringComparison.OrdinalIgnoreCase) && ushort.TryParse(val, out var port))
+                    {
+                        parameters[ServiceBindingParameterKey.Port] = new PortServiceBindingParameter(port);
+                    }
+                    else if (string.Equals(key, "ipv4hint", StringComparison.OrdinalIgnoreCase))
+                    {
+                        using var ms = new MemoryStream();
+                        foreach (var rawIp in val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            if (IPAddress.TryParse(rawIp, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork)
+                            {
+                                ms.Write(ip.GetAddressBytes());
+                            }
+                        }
+
+                        if (ms.Length > 0)
+                        {
+                            parameters[ServiceBindingParameterKey.IPv4Hint] =
+                                new UnknownServiceBindingParameter(ServiceBindingParameterKey.IPv4Hint, ms.ToArray());
+                        }
+                    }
+                    else if (string.Equals(key, "ipv6hint", StringComparison.OrdinalIgnoreCase))
+                    {
+                        using var ms = new MemoryStream();
+                        foreach (var rawIp in val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            if (IPAddress.TryParse(rawIp, out var ip) && ip.AddressFamily == AddressFamily.InterNetworkV6)
+                            {
+                                ms.Write(ip.GetAddressBytes());
+                            }
+                        }
+
+                        if (ms.Length > 0)
+                        {
+                            parameters[ServiceBindingParameterKey.IPv6Hint] =
+                                new UnknownServiceBindingParameter(ServiceBindingParameterKey.IPv6Hint, ms.ToArray());
+                        }
+                    }
+                }
+            }
+
+            return new SvcBRecord(qName, ttl, rec.Priority, target, parameters);
         }
 
         private IReadOnlyList<IPAddress> ResolveInterfaceIps(string selector, AddressFamily family)
@@ -436,6 +537,7 @@ namespace Mendako.Services
             {
                 DnsRecordKind.A or DnsRecordKind.InterfaceA => qType == RecordType.A,
                 DnsRecordKind.Aaaa or DnsRecordKind.InterfaceAAAA => qType == RecordType.Aaaa,
+                DnsRecordKind.Svcb => qType == RecordType.SvcB,
                 DnsRecordKind.CName => qType == RecordType.CName,
                 DnsRecordKind.Txt => qType == RecordType.Txt,
                 DnsRecordKind.Mx => qType == RecordType.Mx,

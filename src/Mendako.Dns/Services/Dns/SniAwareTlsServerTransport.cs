@@ -7,19 +7,19 @@ namespace Mendako.Services
 {
     internal sealed class SniAwareTlsServerTransport : TcpServerTransportBase<SniAwareTlsServerTransport>
     {
-        private readonly SslServerAuthenticationOptions _sslOptions;
+        private readonly Func<string?, IPAddress?, SslStreamCertificateContext?> _selectCertificateContext;
         private readonly Action<TransportProtocol, IPEndPoint, string?> _onSniObserved;
         private readonly Action<TransportProtocol, IPEndPoint> _onConnectionClosed;
 
         public SniAwareTlsServerTransport(
             IPEndPoint bindEndPoint,
-            SslServerAuthenticationOptions sslOptions,
+            Func<string?, IPAddress?, SslStreamCertificateContext?> selectCertificateContext,
             Action<TransportProtocol, IPEndPoint, string?> onSniObserved,
             Action<TransportProtocol, IPEndPoint> onConnectionClosed,
             int keepAliveMillis = 120_000)
             : base(bindEndPoint, timeout: 5_000, keepAlive: keepAliveMillis)
         {
-            _sslOptions = sslOptions;
+            _selectCertificateContext = selectCertificateContext;
             _onSniObserved = onSniObserved;
             _onConnectionClosed = onConnectionClosed;
         }
@@ -44,7 +44,22 @@ namespace Mendako.Services
                 {
                     using var authCts = CancellationTokenSource.CreateLinkedTokenSource(token);
                     authCts.CancelAfter(Math.Clamp(TransportInternal.KeepAlive, 5_000, 120_000));
-                    await sslStream.AuthenticateAsServerAsync(TransportInternal._sslOptions, authCts.Token).ConfigureAwait(false);
+                    var localIp = (Client.Client.LocalEndPoint as IPEndPoint)?.Address;
+
+                    // Send full certificate chain (leaf + intermediates) via ServerCertificateContext
+                    // so strict TLS clients such as Android Private DNS validate DoT on port 853.
+                    await sslStream.AuthenticateAsServerAsync(
+                        (_, clientHelloInfo, _, _) =>
+                        {
+                            var sslContext = TransportInternal._selectCertificateContext(clientHelloInfo.ServerName, localIp);
+                            return ValueTask.FromResult(new SslServerAuthenticationOptions
+                            {
+                                ServerCertificateContext = sslContext,
+                            });
+                        },
+                        state: null,
+                        authCts.Token).ConfigureAwait(false);
+
                     TransportInternal._onSniObserved(TransportProtocol.Tls, RemoteEndPoint, sslStream.TargetHostName);
                     return sslStream;
                 }

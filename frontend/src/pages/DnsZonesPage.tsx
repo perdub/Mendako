@@ -19,6 +19,7 @@ const RECORD_KINDS: DnsRecordKind[] = [
   'Caa',
   'InterfaceA',
   'InterfaceAAAA',
+  'Svcb',
 ];
 
 const DEFAULT_RECORD_VALUE: Record<DnsRecordKind, string> = {
@@ -33,6 +34,7 @@ const DEFAULT_RECORD_VALUE: Record<DnsRecordKind, string> = {
   Caa: 'issue "letsencrypt.org"',
   InterfaceA: 'auto',
   InterfaceAAAA: 'auto',
+  Svcb: '. alpn=dot port=853',
 };
 
 export function DnsZonesPage() {
@@ -554,7 +556,7 @@ export function DnsZonesPage() {
                   </button>
                 </div>
 
-                {(recType === 'Mx' || recType === 'Srv' || recType === 'Caa') && (
+                {(recType === 'Mx' || recType === 'Srv' || recType === 'Caa' || recType === 'Svcb') && (
                   <div className="md:col-span-12 grid gap-3 sm:grid-cols-3 border-t border-[#2b2b2b] pt-3">
                     <div>
                       <label className="block text-[11px] text-zinc-400">

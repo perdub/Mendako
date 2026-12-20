@@ -153,7 +153,7 @@ namespace Mendako.Services
                     var dotEndPoint = new IPEndPoint(config.ListenIp, config.DotPort);
                     transports.Add(new SniAwareTlsServerTransport(
                         dotEndPoint,
-                        CreateDnsSslOptions(certificateService, TransportProtocol.Tls),
+                        certificateService.SelectCertificateContext,
                         RecordConnectionSni,
                         RemoveConnectionSni));
                     activeListeners.Add($"DoT {dotEndPoint} (TLS)");
