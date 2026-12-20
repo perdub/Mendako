@@ -23,11 +23,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -f /tmp/packages-microsoft-prod.deb \
     && apt-get update \
     && apt-get install -y --no-install-recommends libmsquic gosu iproute2 ndppd \
-    && NR_ARCH="$(dpkg --print-architecture)" \
-    && wget -q "https://download.newrelic.com/dot_net_agent/latest_release/newrelic-dotnet-agent_${NR_ARCH}.tar.gz" -O /tmp/newrelic-dotnet-agent.tar.gz \
-    && tar -xzf /tmp/newrelic-dotnet-agent.tar.gz -C /usr/local \
-    && rm -f /tmp/newrelic-dotnet-agent.tar.gz \
-    && test -f /usr/local/newrelic-dotnet-agent/libNewRelicProfiler.so \
     && setcap 'cap_net_bind_service=+ep' "$(readlink -f "$(command -v dotnet)")" \
     && if [ -f /etc/ca-certificates.conf ]; then \
          sed -i 's|^mozilla/ISRG_Root_X2\.crt$|!mozilla/ISRG_Root_X2.crt|' /etc/ca-certificates.conf; \
@@ -44,13 +39,6 @@ ENV Ingress__KestrelHttpsPort=5443
 ENV Ingress__KestrelUdsPath=/tmp/mendako-kestrel.sock
 ENV ASPNETCORE_Kestrel__Certificates__Default__Path=/https/aspnetapp.pfx
 ENV ASPNETCORE_Kestrel__Certificates__Default__Password=mendako
-ENV CORECLR_ENABLE_PROFILING=1
-ENV CORECLR_PROFILER={36032161-FFC0-4B61-B559-F6C5D41BAE5A}
-ENV CORECLR_NEWRELIC_HOME=/usr/local/newrelic-dotnet-agent
-ENV CORECLR_PROFILER_PATH=/usr/local/newrelic-dotnet-agent/libNewRelicProfiler.so
-ENV NEW_RELIC_LICENSE_KEY=eu01x0cef00c52cff07b0cb9adef0970c061NRAL
-ENV NEW_RELIC_APP_NAME=mendako
-ENV NEWRELIC_LOG_DIRECTORY=/tmp/newrelic-logs
 
 EXPOSE 53/udp
 EXPOSE 53/tcp

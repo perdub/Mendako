@@ -92,5 +92,4 @@ volumes:
 - **brawl stars / game ports**: sni proxy only handles tls on 443. for raw tcp/udp ports like `9339`, add a tunnel in **ingress → tunnels** (`Both`, `[::]:9339` → `game.brawlstarsgame.com:9339`).
 - **sni proxy defaults**: keep `Empty SNI Action` and `Default Policy` on `kestrel` so your admin ui and doh keep working, then add rules for the domain lists you actually want proxied.
 - **android dot**: full chain (including `ISRG Root X2` signed by `ISRG Root X1`) is served automatically on port 853.
-- **new relic apm (optional)**: the `newrelic-dotnet-agent` package is preinstalled in the image and stays disabled until you pass `NEW_RELIC_LICENSE_KEY` (put it in a local `.env` file alongside `docker-compose.yml`, see `.env.example`, never commit secrets to git). `docker-entrypoint.sh` enables `CORECLR_ENABLE_PROFILING=1` automatically when the key is set.
 - **building from source**: just `docker build -t mendako .` (builds the react frontend, rust `libmendako_ingress.so`, and .net 11 backend in one multi-stage dockerfile).

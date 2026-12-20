@@ -10,9 +10,6 @@ services:
       - "443:443/udp"
       - "853:853/tcp"
       - "853:853/udp"
-    environment:
-      - NEW_RELIC_LICENSE_KEY=eu01x0cef00c52cff07b0cb9adef0970c061NRAL
-      - NEW_RELIC_APP_NAME=mendako
     volumes:
       - mendako_keys:/home/mendako/.aspnet/DataProtection-Keys
       - mendako_data:/data
