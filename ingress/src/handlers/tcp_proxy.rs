@@ -285,7 +285,7 @@ async fn handle_tcp_connection(
             .await;
 
             if let Err(err) = &res {
-                debug!(%peer_addr, sni = ?server_name, %target, error = %err, "TCP upstream forward failed");
+                warn!(%peer_addr, sni = ?server_name, %target, error = %err, "TCP upstream forward failed");
             }
             telemetry.record_event(TrafficEvent {
                 protocol: protocol_label(protocol),
@@ -353,7 +353,7 @@ async fn handle_tcp_connection(
             .await;
 
             if let Err(err) = &res {
-                debug!(%peer_addr, %host, port, error = %err, "TCP dynamic origin forward failed");
+                warn!(%peer_addr, %host, port, error = %err, "TCP dynamic origin forward failed");
             }
             telemetry.record_event(TrafficEvent {
                 protocol: protocol_label(protocol),
