@@ -254,7 +254,18 @@ namespace Mendako.Services
                 await RecordAttemptAsync(null).ConfigureAwait(false);
 
                 var acme = await CreateAcmeContextAsync(environment, email).ConfigureAwait(false);
-                var order = await CreateOrderAsync(acme, targets).ConfigureAwait(false);
+                IOrderContext order;
+                try
+                {
+                    order = await CreateOrderAsync(acme, targets).ConfigureAwait(false);
+                }
+                catch (AcmeRequestException ex) when (IsAccountMissingError(ex))
+                {
+                    logger.LogWarning(ex, "Saved ACME account for '{Environment}' was rejected as missing; recreating account and retrying order.", environment);
+                    acme = await CreateAcmeContextAsync(environment, email, forceNewAccount: true).ConfigureAwait(false);
+                    order = await CreateOrderAsync(acme, targets).ConfigureAwait(false);
+                }
+
                 if (string.Equals(challengeType, "dns-01", StringComparison.OrdinalIgnoreCase))
                 {
                     await FulfillDnsAuthorizationsAsync(order, acme, cancellationToken).ConfigureAwait(false);
@@ -265,7 +276,7 @@ namespace Mendako.Services
                 }
 
                 var certKey = KeyFactory.NewKey(KeyAlgorithm.ES256);
-                var certChain = await order.Generate(new CsrInfo(), certKey).ConfigureAwait(false);
+                var certChain = await FinalizeAndDownloadAsync(order, certKey, cancellationToken).ConfigureAwait(false);
                 var pfxPassword = certificateService.GetPfxPassword();
                 var pfxBytes = certChain.ToPfx(certKey).Build("mendako", pfxPassword);
                 var pfxBase64 = Convert.ToBase64String(pfxBytes);
@@ -495,7 +506,7 @@ namespace Mendako.Services
             return entity;
         }
 
-        private async Task<AcmeContext> CreateAcmeContextAsync(string environment, string? email)
+        private async Task<AcmeContext> CreateAcmeContextAsync(string environment, string? email, bool forceNewAccount = false)
         {
             var isStaging = string.Equals(environment, "staging", StringComparison.OrdinalIgnoreCase);
             var directoryUri = isStaging ? WellKnownServers.LetsEncryptStagingV2 : WellKnownServers.LetsEncryptV2;
@@ -503,20 +514,23 @@ namespace Mendako.Services
 
             await using var scope = serviceProvider.CreateAsyncScope();
             var settings = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
-            var existingPem = await settings.Read(accountKeySetting).ConfigureAwait(false);
 
-            if (!string.IsNullOrWhiteSpace(existingPem))
+            if (!forceNewAccount)
             {
-                try
+                var existingPem = await settings.Read(accountKeySetting).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(existingPem))
                 {
-                    var existingKey = KeyFactory.FromPem(existingPem);
-                    var existingAcme = new AcmeContext(directoryUri, existingKey);
-                    await existingAcme.Account().ConfigureAwait(false);
-                    return existingAcme;
-                }
-                catch (AcmeRequestException ex)
-                {
-                    logger.LogWarning(ex, "Saved ACME account could not be loaded; creating a new account.");
+                    try
+                    {
+                        var existingKey = KeyFactory.FromPem(existingPem);
+                        var existingAcme = new AcmeContext(directoryUri, existingKey);
+                        await existingAcme.Account().ConfigureAwait(false);
+                        return existingAcme;
+                    }
+                    catch (AcmeRequestException ex)
+                    {
+                        logger.LogWarning(ex, "Saved ACME account could not be loaded; creating a new account.");
+                    }
                 }
             }
 
@@ -574,6 +588,81 @@ namespace Mendako.Services
             }
 
             return expanded;
+        }
+
+        private static bool IsAccountMissingError(AcmeRequestException ex)
+        {
+            var detail = ex.Error?.Detail ?? ex.Message;
+            return detail.Contains("accountDoesNotExist", StringComparison.OrdinalIgnoreCase)
+                || (detail.Contains("Account", StringComparison.OrdinalIgnoreCase)
+                    && detail.Contains("not found", StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static async Task<CertificateChain> FinalizeAndDownloadAsync(
+            IOrderContext order,
+            IKey certKey,
+            CancellationToken cancellationToken)
+        {
+            // Ensure all authorizations are settled as Valid before calling Finalize.
+            var orderState = await WaitForOrderReadyToFinalizeAsync(order, cancellationToken).ConfigureAwait(false);
+            if (orderState.Status == OrderStatus.Ready)
+            {
+                await RetryAcmeConsistencyAsync(
+                    () => order.Finalize(new CsrInfo(), certKey),
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            // Wait until the order is Valid AND exposes a certificate download URI (prevents Certes null-URI crash).
+            for (var attempt = 0; attempt < 30; attempt++)
+            {
+                orderState = await RetryAcmeConsistencyAsync(() => order.Resource(), cancellationToken).ConfigureAwait(false);
+                if (orderState.Status == OrderStatus.Invalid)
+                {
+                    throw new InvalidOperationException(orderState.Error?.ToString() ?? "ACME order finalization failed.");
+                }
+
+                if (orderState.Status == OrderStatus.Valid && orderState.Certificate is not null)
+                {
+                    break;
+                }
+
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
+            }
+
+            if (orderState.Certificate is null)
+            {
+                throw new TimeoutException("Timed out waiting for ACME certificate download URL.");
+            }
+
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    return await order.Download().ConfigureAwait(false);
+                }
+                catch (Exception ex) when (attempt < 4 && (ex is InvalidOperationException || (ex is AcmeRequestException ae && IsTransientLookupError(ae))))
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(600 * (attempt + 1)), cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
+        private static async Task<Certes.Acme.Resource.Order> WaitForOrderReadyToFinalizeAsync(
+            IOrderContext order,
+            CancellationToken cancellationToken)
+        {
+            for (var attempt = 0; attempt < 20; attempt++)
+            {
+                var state = await RetryAcmeConsistencyAsync(() => order.Resource(), cancellationToken).ConfigureAwait(false);
+                if (state.Status is OrderStatus.Ready or OrderStatus.Processing or OrderStatus.Valid or OrderStatus.Invalid)
+                {
+                    return state;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken).ConfigureAwait(false);
+            }
+
+            return await RetryAcmeConsistencyAsync(() => order.Resource(), cancellationToken).ConfigureAwait(false);
         }
 
         private static async Task<IOrderContext> CreateOrderAsync(AcmeContext acme, IReadOnlyList<string> targets)

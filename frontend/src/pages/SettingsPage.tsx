@@ -324,6 +324,35 @@ export function SettingsPage({
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
+  const [reloadCountdown, setReloadCountdown] = useState<number | null>(null);
+
+  // ACME account email state
+  const [acmeEmail, setAcmeEmail] = useState('');
+  const [acmeEmailSaving, setAcmeEmailSaving] = useState(false);
+  const [acmeEmailStatus, setAcmeEmailStatus] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const overview = await api.getCertificates();
+        if (overview.acme?.email) setAcmeEmail(overview.acme.email);
+      } catch {
+        // ignore if certificates endpoint unavailable
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (reloadCountdown === null) return;
+    if (reloadCountdown <= 0) {
+      window.location.href = '/';
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setReloadCountdown((prev) => (prev === null ? null : prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [reloadCountdown]);
 
   useEffect(() => {
     setVisualDraft(visualSettings);
@@ -641,11 +670,34 @@ export function SettingsPage({
     }
   };
 
+  const handleSaveAcmeEmail = async () => {
+    setAcmeEmailSaving(true);
+    setAcmeEmailStatus(null);
+    try {
+      const overview = await api.getCertificates();
+      const acme = overview.acme;
+      await api.saveAcmeConfig({
+        enabled: acme.enabled,
+        environment: acme.environment,
+        challengeType: acme.challengeType,
+        email: acmeEmail.trim() || null,
+        targetMode: acme.targetMode,
+        manualIdentifiers: acme.manualIdentifiers,
+      });
+      setAcmeEmailStatus({ ok: true, text: 'ACME email saved.' });
+    } catch (err) {
+      setAcmeEmailStatus({ ok: false, text: err instanceof Error ? err.message : 'Failed to save ACME email.' });
+    } finally {
+      setAcmeEmailSaving(false);
+    }
+  };
+
   const handleRestartOnly = async () => {
     setRestartingHost(true);
     setResetError(null);
     try {
       await onRestartHost();
+      setReloadCountdown(5);
     } catch (err) {
       setResetError(err instanceof Error ? err.message : 'Failed to restart host.');
       setRestartingHost(false);
@@ -657,6 +709,7 @@ export function SettingsPage({
     setResetError(null);
     try {
       await onResetDatabase();
+      setReloadCountdown(5);
     } catch (err) {
       setResetError(err instanceof Error ? err.message : 'Failed to reset database.');
       setResetting(false);
@@ -1500,6 +1553,40 @@ export function SettingsPage({
                     </span>
                   )}
                 </div>
+
+                <div className="mt-5 border-t border-[#2a2a2a] pt-5">
+                  <label className="block text-xs font-medium text-zinc-200">
+                    ACME Account Email (optional)
+                  </label>
+                  <p className="mt-0.5 text-[11px] text-zinc-400">
+                    Used for Let&apos;s Encrypt renewal notices and shared across the setup wizard and Certificates page.
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2.5">
+                    <input
+                      type="email"
+                      value={acmeEmail}
+                      onChange={(e) => {
+                        setAcmeEmail(e.target.value);
+                        setAcmeEmailStatus(null);
+                      }}
+                      placeholder="admin@example.com"
+                      className="min-w-[240px] flex-1 rounded border border-[#363636] bg-[#1e1e1e] px-3 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveAcmeEmail()}
+                      disabled={acmeEmailSaving}
+                      className="rounded border border-[#363636] px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-[var(--accent)] hover:text-white disabled:opacity-50"
+                    >
+                      {acmeEmailSaving ? 'Saving...' : 'Save email'}
+                    </button>
+                    {acmeEmailStatus && (
+                      <span className={`text-xs ${acmeEmailStatus.ok ? 'text-emerald-400' : 'text-red-400'}`}>
+                        {acmeEmailStatus.text}
+                      </span>
+                    )}
+                  </div>
+                </div>
               </div>
             </section>
           )}
@@ -1565,6 +1652,11 @@ export function SettingsPage({
                   </>
                 )}
 
+                {reloadCountdown !== null && (
+                  <span className="text-xs font-medium text-amber-300">
+                    Reloading in {reloadCountdown}s...
+                  </span>
+                )}
                 {resetError && <span className="text-xs text-red-400">{resetError}</span>}
               </div>
             </section>

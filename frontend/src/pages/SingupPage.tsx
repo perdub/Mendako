@@ -392,6 +392,21 @@ export function SingupPage({
     };
 
     try {
+      if (acmeEmail.trim() && certOverview?.acme && acmeEmail.trim() !== (certOverview.acme.email ?? '')) {
+        try {
+          await api.saveAcmeConfig({
+            enabled: certOverview.acme.enabled,
+            environment: acmeEnvironment,
+            challengeType: includeWildcard ? 'dns-01' : certOverview.acme.challengeType,
+            email: acmeEmail.trim(),
+            targetMode: certOverview.acme.targetMode,
+            manualIdentifiers: certOverview.acme.manualIdentifiers,
+          });
+        } catch {
+          // non-fatal
+        }
+      }
+
       if (cleanDomain && includeWildcard) {
         zoneAutoCreated = await ensureAuthoritativeZoneExists();
       }
