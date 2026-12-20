@@ -199,27 +199,44 @@ fn spawn_tcp_tunnel(
                                     .unwrap_or(0);
                                 let empty_blocked: HashSet<IpAddr> = HashSet::new();
                                 let current_resolver = resolver.load_full();
-                                if let Ok(addrs) = current_resolver
+                                match current_resolver
                                     .resolve_target(&cfg.target, default_port, false, &empty_blocked)
                                     .await
                                 {
-                                    let connect_timeout = Duration::from_secs(cfg.connect_timeout_secs.max(1));
-                                    let idle_timeout = Duration::from_secs(cfg.idle_timeout_secs.max(10));
-                                    for addr in addrs {
-                                        if let Ok(mut upstream) = connect_tcp_with_options(
-                                            addr,
-                                            cfg.outbound_bind.as_deref(),
-                                            connect_timeout,
-                                            cfg.tcp_nodelay,
-                                            cfg.tcp_keepalive,
-                                        ).await {
-                                            let pp = encode_proxy_protocol_header(cfg.proxy_protocol, peer_addr, local_addr);
-                                            if !pp.is_empty() && upstream.write_all(&pp).await.is_err() {
-                                                break;
+                                    Ok(addrs) => {
+                                        let connect_timeout = Duration::from_secs(cfg.connect_timeout_secs.max(1));
+                                        let idle_timeout = Duration::from_secs(cfg.idle_timeout_secs.max(10));
+                                        let mut connected_any = false;
+                                        for addr in addrs {
+                                            match connect_tcp_with_options(
+                                                addr,
+                                                cfg.outbound_bind.as_deref(),
+                                                connect_timeout,
+                                                cfg.tcp_nodelay,
+                                                cfg.tcp_keepalive,
+                                            ).await {
+                                                Ok(mut upstream) => {
+                                                    connected_any = true;
+                                                    let pp = encode_proxy_protocol_header(cfg.proxy_protocol, peer_addr, local_addr);
+                                                    if !pp.is_empty() && upstream.write_all(&pp).await.is_err() {
+                                                        break;
+                                                    }
+                                                    if let Err(err) = pump_streams(&mut client, &mut upstream, idle_timeout, &telemetry, &conn_cancel).await {
+                                                        warn!(tunnel = %cfg.name, %peer_addr, %addr, error = %err, "TCP tunnel stream ended with error");
+                                                    }
+                                                    break;
+                                                }
+                                                Err(err) => {
+                                                    warn!(tunnel = %cfg.name, %peer_addr, %addr, error = %err, "TCP tunnel upstream connect failed");
+                                                }
                                             }
-                                            let _ = pump_streams(&mut client, &mut upstream, idle_timeout, &telemetry, &conn_cancel).await;
-                                            break;
                                         }
+                                        if !connected_any {
+                                            warn!(tunnel = %cfg.name, %peer_addr, target = %cfg.target, "TCP tunnel failed connecting to all resolved upstream addresses");
+                                        }
+                                    }
+                                    Err(err) => {
+                                        warn!(tunnel = %cfg.name, %peer_addr, target = %cfg.target, error = %err, "TCP tunnel upstream DNS resolve failed");
                                     }
                                 }
 
@@ -297,18 +314,26 @@ fn spawn_udp_tunnel(
                             tracker.spawn(async move {
                                 let empty_blocked: HashSet<IpAddr> = HashSet::new();
                                 let current_resolver = resolver.load_full();
-                                let Ok(addrs) = current_resolver
+                                let addrs = match current_resolver
                                     .resolve_target(&cfg.target, default_port, false, &empty_blocked)
                                     .await
-                                else {
-                                    return;
+                                {
+                                    Ok(addrs) => addrs,
+                                    Err(err) => {
+                                        warn!(tunnel = %cfg.name, %client_addr, target = %cfg.target, error = %err, "UDP tunnel upstream DNS resolve failed");
+                                        return;
+                                    }
                                 };
                                 let Some(upstream_addr) = addrs.into_iter().next() else {
+                                    warn!(tunnel = %cfg.name, %client_addr, target = %cfg.target, "UDP tunnel upstream DNS returned no addresses");
                                     return;
                                 };
-                                let Ok(sock) = bind_ephemeral_udp_for_target(upstream_addr, cfg.outbound_bind.as_deref()).await else {
-                                    debug!(tunnel = %cfg.name, %upstream_addr, "Failed binding outbound UDP tunnel socket");
-                                    return;
+                                let sock = match bind_ephemeral_udp_for_target(upstream_addr, cfg.outbound_bind.as_deref()).await {
+                                    Ok(sock) => sock,
+                                    Err(err) => {
+                                        warn!(tunnel = %cfg.name, %client_addr, %upstream_addr, error = %err, "Failed binding outbound UDP tunnel socket");
+                                        return;
+                                    }
                                 };
 
                                 let upstream = Arc::new(sock);
