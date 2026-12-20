@@ -41,6 +41,8 @@ pub fn bind_udp_socket(listen_addr: &str) -> io::Result<std::net::UdpSocket> {
     let domain = if sa.is_ipv6() { Domain::IPV6 } else { Domain::IPV4 };
     let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
     sock.set_reuse_address(true)?;
+    #[cfg(unix)]
+    let _ = sock.set_reuse_port(true);
     if sa.is_ipv6() && sa.ip().is_unspecified() {
         let _ = sock.set_only_v6(false);
     }
