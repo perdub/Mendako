@@ -309,6 +309,12 @@ namespace Mendako.Services
                     var collection = await LoadOrMigrateCollectionAsync(record, certRepo, pfxPassword, cancellationToken)
                         .ConfigureAwait(false);
                     var entry = CreateLoadedEntry(record, collection);
+                    logger.LogInformation(
+                        "Loaded certificate '{Domain}' with {InputCount} input intermediate(s) and {CtxCount} TLS chain intermediate(s): [{Chain}].",
+                        record.Domain,
+                        entry.Intermediates.Count,
+                        entry.SslContext.IntermediateCertificates.Count,
+                        string.Join(" -> ", entry.SslContext.IntermediateCertificates.Select(c => c.GetNameInfo(X509NameType.SimpleName, forIssuer: false))));
                     entries.Add(entry);
                 }
                 catch (Exception ex)
@@ -377,7 +383,8 @@ namespace Mendako.Services
 
             var sslContext = SslStreamCertificateContext.Create(
                 leaf,
-                additionalCertificates: intermediates.Count > 0 ? intermediates : null);
+                additionalCertificates: intermediates.Count > 0 ? intermediates : null,
+                offline: true);
             var patterns = BuildPatterns(record.Domain, leaf);
             return new LoadedCertEntry(record, leaf, intermediates, sslContext, patterns);
         }
