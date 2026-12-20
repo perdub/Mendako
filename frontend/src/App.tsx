@@ -76,6 +76,7 @@ export default function App() {
   const [settings, setSettings] = useState<FrontendSettings>(() => loadSettings());
   const [authChecked, setAuthChecked] = useState(false);
   const [authLoadError, setAuthLoadError] = useState<string | null>(null);
+  const [wizardActive, setWizardActive] = useState(false);
   const [authStatus, setAuthStatus] = useState<AuthStatus>({
     configured: false,
     authenticated: false,
@@ -346,12 +347,19 @@ export default function App() {
   }
 
   if (isInitPath) {
+    if (authStatus.configured && !wizardActive) {
+      return <Navigate to={authStatus.authenticated ? '/main' : '/singup'} replace />;
+    }
+
     return (
       <SingupPage
         authStatus={authStatus}
         serviceStatus={status}
         serverSettings={serverSettings}
         onAuthenticated={(next) => {
+          if (!authStatus.configured && next.configured) {
+            setWizardActive(true);
+          }
           setAuthStatus(next);
           if (next.configured && next.authenticated) {
             void fetchAll();
