@@ -22,7 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && dpkg -i /tmp/packages-microsoft-prod.deb \
     && rm -f /tmp/packages-microsoft-prod.deb \
     && apt-get update \
-    && apt-get install -y --no-install-recommends libmsquic gosu \
+    && apt-get install -y --no-install-recommends libmsquic gosu iproute2 ndppd \
     && setcap 'cap_net_bind_service=+ep' "$(readlink -f "$(command -v dotnet)")" \
     && if [ -f /etc/ca-certificates.conf ]; then \
          sed -i 's|^mozilla/ISRG_Root_X2\.crt$|!mozilla/ISRG_Root_X2.crt|' /etc/ca-certificates.conf; \

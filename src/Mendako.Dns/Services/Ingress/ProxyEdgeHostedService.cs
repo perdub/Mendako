@@ -34,6 +34,8 @@ namespace Mendako.Services.Ingress
         private volatile bool _nativeAvailable;
         private volatile string? _lastError;
         private int _configuredAltPort;
+        private string? _lastAnyIpPrefix;
+        private System.Diagnostics.Process? _ndppdProcess;
 
         public string KestrelHttpEndpoint =>
             $"127.0.0.1:{configuration.GetValue<int?>("Ingress:KestrelHttpPort") ?? 5080}";
@@ -102,6 +104,8 @@ namespace Mendako.Services.Ingress
                 var altPort = ParseEndpointPort(settings.AltQuicListen) ?? ParseEndpointPort(settings.AltTlsListen) ?? 0;
                 Volatile.Write(ref _configuredAltPort, altPort);
 
+                await EnsureIpv6AnyIpRouteAsync(settings.Ipv6HmacPrefix, cancellationToken).ConfigureAwait(false);
+
                 var configJson = await repo.BuildNativeConfigJsonAsync(
                     KestrelHttpEndpoint,
                     KestrelHttpsEndpoint,
@@ -160,6 +164,217 @@ namespace Mendako.Services.Ingress
             finally
             {
                 _lifecycleLock.Release();
+            }
+        }
+
+        private async Task EnsureIpv6AnyIpRouteAsync(string? rawPrefix, CancellationToken cancellationToken)
+        {
+            if (!OperatingSystem.IsLinux() || string.IsNullOrWhiteSpace(rawPrefix))
+            {
+                return;
+            }
+
+            var trimmed = rawPrefix.Trim();
+            if (!System.Net.IPNetwork.TryParse(trimmed, out var network)
+                || network.BaseAddress.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6
+                || network.PrefixLength >= 128)
+            {
+                return;
+            }
+
+            var normalized = $"{network.BaseAddress}/{network.PrefixLength}";
+            if (string.Equals(_lastAnyIpPrefix, normalized, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            try
+            {
+                using var process = new System.Diagnostics.Process
+                {
+                    StartInfo = new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = "ip",
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    },
+                };
+                process.StartInfo.ArgumentList.Add("-6");
+                process.StartInfo.ArgumentList.Add("route");
+                process.StartInfo.ArgumentList.Add("replace");
+                process.StartInfo.ArgumentList.Add("local");
+                process.StartInfo.ArgumentList.Add(normalized);
+                process.StartInfo.ArgumentList.Add("dev");
+                process.StartInfo.ArgumentList.Add("lo");
+
+                if (!process.Start())
+                {
+                    logger.LogWarning("Could not start 'ip' to configure IPv6 AnyIP route '{Prefix}'.", normalized);
+                    return;
+                }
+
+                var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+                await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+                var stderr = (await stderrTask.ConfigureAwait(false)).Trim();
+
+                if (process.ExitCode == 0)
+                {
+                    _lastAnyIpPrefix = normalized;
+                    logger.LogInformation("Configured IPv6 AnyIP local route '{Prefix}' on dev lo.", normalized);
+                    await EnsureNdppdAsync(normalized, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    logger.LogWarning(
+                        "Failed to configure IPv6 AnyIP local route '{Prefix}' on dev lo (exit {ExitCode}): {Error}. Ensure the container runs with cap_add: [NET_ADMIN].",
+                        normalized,
+                        process.ExitCode,
+                        string.IsNullOrEmpty(stderr) ? "unknown error" : stderr);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Could not execute 'ip' to configure IPv6 AnyIP local route '{Prefix}'.", normalized);
+            }
+        }
+
+        private async Task EnsureNdppdAsync(string normalizedPrefix, CancellationToken cancellationToken)
+        {
+            var iface = await DetectDefaultIpv6InterfaceAsync(cancellationToken).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(iface))
+            {
+                logger.LogWarning("Could not detect default IPv6 interface for ndppd (prefix '{Prefix}').", normalizedPrefix);
+                return;
+            }
+
+            try
+            {
+                StopNdppdUnsafe();
+
+                var configPath = Path.Combine(Path.GetTempPath(), "mendako-ndppd.conf");
+                var configText =
+                    $$"""
+                    route-ttl 30000
+                    proxy {{iface}} {
+                        router yes
+                        timeout 500
+                        ttl 30000
+                        rule {{normalizedPrefix}} {
+                            static
+                        }
+                    }
+                    """;
+                await File.WriteAllTextAsync(configPath, configText, cancellationToken).ConfigureAwait(false);
+
+                var proc = new System.Diagnostics.Process
+                {
+                    StartInfo = new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = "ndppd",
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    },
+                };
+                proc.StartInfo.ArgumentList.Add("-c");
+                proc.StartInfo.ArgumentList.Add(configPath);
+
+                if (proc.Start())
+                {
+                    _ndppdProcess = proc;
+                    logger.LogInformation("Started ndppd for IPv6 prefix '{Prefix}' on interface '{Interface}'.", normalizedPrefix, iface);
+                }
+                else
+                {
+                    proc.Dispose();
+                    logger.LogWarning("Failed to start ndppd for IPv6 prefix '{Prefix}'.", normalizedPrefix);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(
+                    ex,
+                    "Could not start ndppd for IPv6 prefix '{Prefix}' on '{Interface}'. Ensure container has cap_add: [NET_ADMIN, NET_RAW].",
+                    normalizedPrefix,
+                    iface);
+            }
+        }
+
+        private static async Task<string?> DetectDefaultIpv6InterfaceAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                using var process = new System.Diagnostics.Process
+                {
+                    StartInfo = new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = "ip",
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    },
+                };
+                process.StartInfo.ArgumentList.Add("-6");
+                process.StartInfo.ArgumentList.Add("route");
+                process.StartInfo.ArgumentList.Add("show");
+                process.StartInfo.ArgumentList.Add("default");
+
+                if (!process.Start())
+                {
+                    return null;
+                }
+
+                var output = await process.StandardOutput.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+                await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+                if (process.ExitCode != 0)
+                {
+                    return null;
+                }
+
+                var tokens = output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                for (var i = 0; i < tokens.Length - 1; i++)
+                {
+                    if (string.Equals(tokens[i], "dev", StringComparison.Ordinal))
+                    {
+                        return tokens[i + 1];
+                    }
+                }
+            }
+            catch
+            {
+                // Best-effort auto-detection
+            }
+
+            return null;
+        }
+
+        private void StopNdppdUnsafe()
+        {
+            var proc = _ndppdProcess;
+            _ndppdProcess = null;
+            if (proc is null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup
+            }
+            finally
+            {
+                proc.Dispose();
             }
         }
 
@@ -344,6 +559,8 @@ namespace Mendako.Services.Ingress
 
         private void StopEngineUnsafe()
         {
+            StopNdppdUnsafe();
+
             if (_engineHandle != 0)
             {
                 ProxyEdgeNative.Stop(_engineHandle);
