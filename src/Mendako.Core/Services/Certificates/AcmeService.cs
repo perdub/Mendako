@@ -638,7 +638,9 @@ namespace Mendako.Services
             {
                 try
                 {
-                    return await order.Download().ConfigureAwait(false);
+                    // Prefer the alternate chain cross-signed by ISRG Root X1 for compatibility
+                    // with older Android devices that do not trust ISRG Root X2 directly.
+                    return await order.Download("ISRG Root X1").ConfigureAwait(false);
                 }
                 catch (Exception ex) when (attempt < 4 && (ex is InvalidOperationException || (ex is AcmeRequestException ae && IsTransientLookupError(ae))))
                 {
