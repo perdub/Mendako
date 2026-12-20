@@ -589,23 +589,23 @@ namespace Mendako.Services
 
         private async Task FulfillHttpAuthorizationsAsync(IOrderContext order, CancellationToken cancellationToken)
         {
-            var authzs = await order.Authorizations().ConfigureAwait(false);
+            var authzs = await RetryAcmeConsistencyAsync(() => order.Authorizations(), cancellationToken).ConfigureAwait(false);
             foreach (var authz in authzs)
             {
-                var authzResource = await authz.Resource().ConfigureAwait(false);
+                var authzResource = await RetryAcmeConsistencyAsync(() => authz.Resource(), cancellationToken).ConfigureAwait(false);
                 if (authzResource.Status == AuthorizationStatus.Valid)
                 {
                     continue;
                 }
 
-                var challenge = await authz.Http().ConfigureAwait(false)
+                var challenge = await RetryAcmeConsistencyAsync(() => authz.Http(), cancellationToken).ConfigureAwait(false)
                     ?? throw new InvalidOperationException("ACME server did not offer an HTTP-01 challenge.");
 
                 SetHttpChallenge(challenge.Token, challenge.KeyAuthz);
                 try
                 {
                     await challenge.Validate().ConfigureAwait(false);
-                    await WaitForChallengeAsync(challenge, cancellationToken).ConfigureAwait(false);
+                    await WaitForChallengeAsync(challenge, "HTTP-01", cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -619,20 +619,20 @@ namespace Mendako.Services
             AcmeContext acme,
             CancellationToken cancellationToken)
         {
-            var authzs = await order.Authorizations().ConfigureAwait(false);
+            var authzs = await RetryAcmeConsistencyAsync(() => order.Authorizations(), cancellationToken).ConfigureAwait(false);
             var createdRecordIds = new List<Guid>();
 
             try
             {
                 foreach (var authz in authzs)
                 {
-                    var authzResource = await authz.Resource().ConfigureAwait(false);
+                    var authzResource = await RetryAcmeConsistencyAsync(() => authz.Resource(), cancellationToken).ConfigureAwait(false);
                     if (authzResource.Status == AuthorizationStatus.Valid)
                     {
                         continue;
                     }
 
-                    var challenge = await authz.Dns().ConfigureAwait(false)
+                    var challenge = await RetryAcmeConsistencyAsync(() => authz.Dns(), cancellationToken).ConfigureAwait(false)
                         ?? throw new InvalidOperationException("ACME server did not offer a DNS-01 challenge.");
 
                     var identifier = authzResource.Identifier.Value;
@@ -649,7 +649,7 @@ namespace Mendako.Services
                     await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken).ConfigureAwait(false);
 
                     await challenge.Validate().ConfigureAwait(false);
-                    await WaitForChallengeAsync(challenge, cancellationToken).ConfigureAwait(false);
+                    await WaitForChallengeAsync(challenge, "DNS-01", cancellationToken).ConfigureAwait(false);
                 }
             }
             finally
@@ -666,11 +666,34 @@ namespace Mendako.Services
             }
         }
 
-        private static async Task WaitForChallengeAsync(IChallengeContext challenge, CancellationToken cancellationToken)
+        private static async Task<T> RetryAcmeConsistencyAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken)
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    return await action().ConfigureAwait(false);
+                }
+                catch (AcmeRequestException ex) when (attempt < 4 && IsTransientLookupError(ex))
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(500 * (attempt + 1)), cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
+        private static bool IsTransientLookupError(AcmeRequestException ex)
+        {
+            var detail = ex.Error?.Detail ?? ex.Message;
+            return detail.Contains("No order for ID", StringComparison.OrdinalIgnoreCase)
+                || detail.Contains("No such authorization", StringComparison.OrdinalIgnoreCase)
+                || detail.Contains("No such challenge", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static async Task WaitForChallengeAsync(IChallengeContext challenge, string challengeLabel, CancellationToken cancellationToken)
         {
             for (var attempt = 0; attempt < 30; attempt++)
             {
-                var state = await challenge.Resource().ConfigureAwait(false);
+                var state = await RetryAcmeConsistencyAsync(() => challenge.Resource(), cancellationToken).ConfigureAwait(false);
                 if (state.Status == ChallengeStatus.Valid)
                 {
                     return;
@@ -678,13 +701,13 @@ namespace Mendako.Services
 
                 if (state.Status == ChallengeStatus.Invalid)
                 {
-                    throw new InvalidOperationException(state.Error?.Detail ?? "ACME HTTP-01 challenge validation failed.");
+                    throw new InvalidOperationException(state.Error?.Detail ?? $"ACME {challengeLabel} challenge validation failed.");
                 }
 
                 await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
             }
 
-            throw new TimeoutException("Timed out waiting for ACME HTTP-01 challenge validation.");
+            throw new TimeoutException($"Timed out waiting for ACME {challengeLabel} challenge validation.");
         }
 
         private async Task RecordAttemptAsync(string? error)
