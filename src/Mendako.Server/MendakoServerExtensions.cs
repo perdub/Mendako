@@ -216,21 +216,8 @@ namespace Mendako
                 ContentTypeProvider = contentTypeProvider,
                 OnPrepareResponse = ctx =>
                 {
-                    var path = ctx.Context.Request.Path.Value ?? string.Empty;
-                    var fileName = ctx.File.Name;
-
-                    if (string.Equals(fileName, "index.html", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(fileName, "sw.js", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(fileName, "manifest.webmanifest", StringComparison.OrdinalIgnoreCase)
-                        || fileName.StartsWith("workbox-", StringComparison.OrdinalIgnoreCase))
-                    {
-                        // Forces ETag (If-None-Match) revalidation: 304 when unchanged, instant update after deploy.
-                        ctx.Context.Response.Headers.CacheControl = "no-cache";
-                    }
-                    else if (path.StartsWith("/assets/", StringComparison.OrdinalIgnoreCase))
-                    {
-                        ctx.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
-                    }
+                    // Forces ETag (If-None-Match) revalidation for all static files: 304 when unchanged, instant update after deploy.
+                    ctx.Context.Response.Headers.CacheControl = "no-cache";
                 },
             };
 
