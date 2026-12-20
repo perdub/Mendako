@@ -16,13 +16,17 @@ RUN groupadd --system --gid 10001 mendako \
 RUN apt-get update && apt-get install -y --no-install-recommends \
         wget \
         ca-certificates \
+        gnupg \
         libcap2-bin \
     && . /etc/os-release \
     && wget -q "https://packages.microsoft.com/config/${ID}/${VERSION_ID}/packages-microsoft-prod.deb" -O /tmp/packages-microsoft-prod.deb \
     && dpkg -i /tmp/packages-microsoft-prod.deb \
     && rm -f /tmp/packages-microsoft-prod.deb \
+    && mkdir -p /usr/share/keyrings \
+    && wget -qO- https://download.newrelic.com/548C16BF.gpg | gpg --dearmor -o /usr/share/keyrings/newrelic.gpg \
+    && echo 'deb [signed-by=/usr/share/keyrings/newrelic.gpg] http://apt.newrelic.com/debian/ newrelic non-free' > /etc/apt/sources.list.d/newrelic.list \
     && apt-get update \
-    && apt-get install -y --no-install-recommends libmsquic gosu iproute2 ndppd \
+    && apt-get install -y --no-install-recommends libmsquic gosu iproute2 ndppd newrelic-dotnet-agent \
     && setcap 'cap_net_bind_service=+ep' "$(readlink -f "$(command -v dotnet)")" \
     && if [ -f /etc/ca-certificates.conf ]; then \
          sed -i 's|^mozilla/ISRG_Root_X2\.crt$|!mozilla/ISRG_Root_X2.crt|' /etc/ca-certificates.conf; \
@@ -39,6 +43,11 @@ ENV Ingress__KestrelHttpsPort=5443
 ENV Ingress__KestrelUdsPath=/tmp/mendako-kestrel.sock
 ENV ASPNETCORE_Kestrel__Certificates__Default__Path=/https/aspnetapp.pfx
 ENV ASPNETCORE_Kestrel__Certificates__Default__Password=mendako
+ENV CORECLR_PROFILER={36032161-FFC0-4B61-B559-F6C5D41BAE5A}
+ENV CORECLR_NEWRELIC_HOME=/usr/local/newrelic-dotnet-agent
+ENV CORECLR_PROFILER_PATH=/usr/local/newrelic-dotnet-agent/libNewRelicProfiler.so
+ENV NEW_RELIC_APP_NAME=mendako
+ENV NEWRELIC_LOG_DIRECTORY=/tmp/newrelic-logs
 
 EXPOSE 53/udp
 EXPOSE 53/tcp

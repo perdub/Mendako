@@ -373,3 +373,8 @@ dist/
 
 # Persistent app data (mounted into container /data)
 /data/
+
+# Local environment secrets (never commit real keys)
+.env
+.env.*
+!.env.example

@@ -311,12 +311,30 @@ namespace tests.Benchmarks
                 swWarm.Stop();
                 var warmAllocMB = (GC.GetTotalAllocatedBytes(precise: true) - allocWarmBefore) / (1024.0 * 1024.0);
 
+                // Create and edit a small 5-domain list while all 80k external rules remain unchanged
+                var smallList = await repo.CreateAsync(new UpsertDomainListRequest(
+                    Name: "SmallFiveRule",
+                    Domains: ["a.example.org", "b.example.org", "c.example.org", "d.example.org", "e.example.org"],
+                    MatchSubdomains: true));
+
+                var allocIncBefore = GC.GetTotalAllocatedBytes(precise: true);
+                var swInc = Stopwatch.StartNew();
+                await repo.UpdateAsync(smallList.Id, new UpsertDomainListRequest(
+                    Name: "SmallFiveRule",
+                    Domains: ["a.example.org", "b.example.org", "c.example.org", "d.example.org", "f.example.org"],
+                    MatchSubdomains: true));
+                swInc.Stop();
+                var incAllocKB = (GC.GetTotalAllocatedBytes(precise: true) - allocIncBefore) / 1024.0;
+
                 Assert.True(maxConcurrent >= 6, $"Expected parallel HTTP fetch across lists, got maxConcurrent={maxConcurrent}");
                 Assert.True(store.IsMatch("BenchList7", "sub.ad9999.feed7.bench.test"));
+                Assert.True(store.IsMatch("SmallFiveRule", "sub.f.example.org"));
+                Assert.False(store.IsMatch("SmallFiveRule", "e.example.org"));
 
                 output.WriteLine($"DomainListStore Multi-List Reload ({listCount} lists x {rulesPerList:N0} rules = {listCount * rulesPerList:N0} total, {simulatedLatencyMs}ms/URL HTTP delay):");
                 output.WriteLine($"  Cold Parallel Fetch+Build : {swCold.Elapsed.TotalMilliseconds,6:F1}ms | MaxConcurrent={maxConcurrent}/{listCount} | Alloc={coldAllocMB,5:F2}MB");
                 output.WriteLine($"  Warm Disk Cache Rebuild   : {swWarm.Elapsed.TotalMilliseconds,6:F1}ms | Alloc={warmAllocMB,5:F2}MB");
+                output.WriteLine($"  Incremental 5-domain Edit : {swInc.Elapsed.TotalMilliseconds,6:F1}ms | Alloc={incAllocKB,6:F1}KB");
             }
             finally
             {

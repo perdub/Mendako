@@ -498,23 +498,72 @@ namespace Mendako.Services
                 var compiledById = new Dictionary<Guid, CompiledDomainList>(entities.Count);
                 var compiledByName = new Dictionary<string, CompiledDomainList>(entities.Count, StringComparer.OrdinalIgnoreCase);
 
-                using var trieBuilder = new FlatDomainTrie.Builder();
+                var prevCatalog = Volatile.Read(ref _catalog);
+                var dirtyIds = new HashSet<Guid>();
+                foreach (var entity in entities)
+                {
+                    var def = preparedEntries[entity.Id];
+                    var isDirty = !prevCatalog.ById.TryGetValue(entity.Id, out var prev)
+                        || prev.UpdatedAtUtc != entity.UpdatedAtUtc
+                        || prev.Enabled != entity.Enabled
+                        || prev.MatchSubdomains != entity.MatchSubdomains
+                        || !string.Equals(prev.Name, entity.Name, StringComparison.Ordinal)
+                        || (fetchExternalUrls && (onlyRefreshListIds is null || onlyRefreshListIds.Contains(entity.Id)))
+                        || def.Urls.Any(u => fetchResults.ContainsKey(u))
+                        || def.ExcludeUrls.Any(u => fetchResults.ContainsKey(u));
+
+                    if (isDirty)
+                    {
+                        dirtyIds.Add(entity.Id);
+                    }
+                }
+
+                // Propagate dirtiness up to any composite list referencing a dirty list.
+                var propagated = true;
+                while (propagated)
+                {
+                    propagated = false;
+                    foreach (var entity in entities)
+                    {
+                        if (dirtyIds.Contains(entity.Id))
+                        {
+                            continue;
+                        }
+
+                        var def = preparedEntries[entity.Id];
+                        if (def.ReferencedListIds.Any(dirtyIds.Contains)
+                            || def.ExcludedReferencedListIds.Any(dirtyIds.Contains))
+                        {
+                            dirtyIds.Add(entity.Id);
+                            propagated = true;
+                        }
+                    }
+                }
+
+                using var trieBuilder = dirtyIds.Count > 0 ? new FlatDomainTrie.Builder() : null;
                 var visiting = new HashSet<Guid>();
+                var rebuiltCount = 0;
 
                 foreach (var entity in entities)
                 {
                     var def = preparedEntries[entity.Id];
                     FlatDomainTrie trie;
-                    if (!entity.Enabled)
+                    if (!dirtyIds.Contains(entity.Id) && prevCatalog.ById.TryGetValue(entity.Id, out var reused))
+                    {
+                        trie = reused.Trie;
+                    }
+                    else if (!entity.Enabled)
                     {
                         trie = FlatDomainTrie.Empty;
+                        rebuiltCount++;
                     }
                     else
                     {
-                        trieBuilder.Reset();
+                        trieBuilder!.Reset();
                         visiting.Clear();
                         StreamEntityIntoBuilder(entity.Id, preparedEntries, trieBuilder, visiting, forceException: false);
                         trie = trieBuilder.Build();
+                        rebuiltCount++;
                     }
 
                     if (entity.LastDomainCount != trie.DomainCount
@@ -532,6 +581,9 @@ namespace Mendako.Services
                         entity.Name,
                         trie,
                         trie.DomainCount,
+                        entity.UpdatedAtUtc,
+                        entity.Enabled,
+                        entity.MatchSubdomains,
                         def.LastRefreshedAtUtc,
                         def.LastError);
 
@@ -552,7 +604,7 @@ namespace Mendako.Services
                         compiledByName.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
                         orderedNames));
 
-                _logger.LogDebug("DomainListStore rebuilt {Count} virtual domain list(s).", entities.Count);
+                _logger.LogDebug("DomainListStore rebuilt {Rebuilt}/{Total} virtual domain list(s).", rebuiltCount, entities.Count);
                 ListsChanged?.Invoke();
             }
             finally
@@ -1142,6 +1194,9 @@ namespace Mendako.Services
             string Name,
             FlatDomainTrie Trie,
             int DomainCount,
+            DateTime UpdatedAtUtc,
+            bool Enabled,
+            bool MatchSubdomains,
             DateTime? LastRefreshedAtUtc,
             string? LastError);
 
