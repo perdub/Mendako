@@ -202,14 +202,15 @@ namespace Mendako.Services
             string name,
             IEnumerable<DomainPattern> patterns)
         {
-            var exact = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var suffixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var excExact = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var excSuffixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var exact = new HashSet<string>(StringComparer.Ordinal);
+            var suffixes = new HashSet<string>(StringComparer.Ordinal);
+            var excExact = new HashSet<string>(StringComparer.Ordinal);
+            var excSuffixes = new HashSet<string>(StringComparer.Ordinal);
 
             foreach (var p in patterns)
             {
-                var d = p.Domain?.Trim().Trim('.').ToLowerInvariant();
+                // Patterns emitted by DomainListParser are already trimmed, dot-stripped, and lowercase.
+                var d = p.Domain;
                 if (string.IsNullOrEmpty(d))
                 {
                     continue;

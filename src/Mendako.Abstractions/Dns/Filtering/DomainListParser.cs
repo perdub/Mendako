@@ -159,7 +159,25 @@ namespace Mendako.Dns.Filtering
                 return TryNormalizeDomain(line[1..], matchSubdomains: true, isException, out pattern);
             }
 
+            // v2fly/domain-list-community syntax: full:domain.tld, domain:domain.tld (with optional trailing @attr tags)
+            if (line.StartsWith("full:", StringComparison.OrdinalIgnoreCase))
+            {
+                return TryNormalizeDomain(StripTrailingTag(line[5..]), matchSubdomains: false, isException, out pattern);
+            }
+
+            if (line.StartsWith("domain:", StringComparison.OrdinalIgnoreCase))
+            {
+                return TryNormalizeDomain(StripTrailingTag(line[7..]), matchSubdomains: true, isException, out pattern);
+            }
+
             return TryNormalizeDomain(line, defaultMatchSubdomains, isException, out pattern);
+        }
+
+        private static ReadOnlySpan<char> StripTrailingTag(ReadOnlySpan<char> value)
+        {
+            var trimmed = value.TrimStart();
+            var wsIdx = trimmed.IndexOfAny(' ', '\t');
+            return wsIdx >= 0 ? trimmed[..wsIdx] : trimmed;
         }
 
         private static bool IsLocalHostsNoise(ReadOnlySpan<char> host)
