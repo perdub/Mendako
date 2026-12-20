@@ -14,7 +14,7 @@ socket2 = { version = "0.5", features = ["all"] }
 regex = "1"
 arc-swap = "1"
 dashmap = "6"
-hickory-resolver = { version = "0.26", features = ["tokio", "tls-ring"] }
+hickory-resolver = { version = "0.26", features = ["tokio", "tls-ring", "webpki-roots"] }
 hkdf = "0.12"
 hmac = "0.12"
 sha2 = "0.10"
