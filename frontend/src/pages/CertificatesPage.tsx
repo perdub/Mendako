@@ -5,6 +5,43 @@ interface CertificatesPageProps {
   onCertificatesChanged: () => Promise<void>;
 }
 
+function getCertOriginBadge(environment?: string | null, challengeType?: string | null): {
+  label: string;
+  className: string;
+} {
+  const env = (environment ?? '').trim().toLowerCase();
+  const ch = (challengeType ?? '').trim().toLowerCase();
+
+  if (ch === 'self-signed' || env === 'self-signed' || env === 'selfsigned') {
+    return {
+      label: 'Self-signed',
+      className: 'border-zinc-600/60 bg-zinc-700/30 text-zinc-300',
+    };
+  }
+  if (ch === 'manual' || ch === 'import' || env === 'manual' || env === 'imported') {
+    return {
+      label: 'Imported',
+      className: 'border-sky-600/50 bg-sky-500/15 text-sky-300',
+    };
+  }
+  if (env === 'staging') {
+    return {
+      label: 'Staging',
+      className: 'border-amber-600/50 bg-amber-500/15 text-amber-300',
+    };
+  }
+  if (env === 'production' || env === 'prod') {
+    return {
+      label: 'Production',
+      className: 'border-emerald-600/50 bg-emerald-500/15 text-emerald-300',
+    };
+  }
+  return {
+    label: environment || 'Unknown',
+    className: 'border-zinc-600/60 bg-zinc-700/30 text-zinc-400',
+  };
+}
+
 export function CertificatesPage({ onCertificatesChanged }: CertificatesPageProps) {
   const [certsOverview, setCertsOverview] = useState<CertificatesOverview | null>(null);
   const [dnsZones, setDnsZones] = useState<DnsZoneDto[]>([]);
@@ -307,12 +344,15 @@ export function CertificatesPage({ onCertificatesChanged }: CertificatesPageProp
             disabled={acmeBusy || !certsOverview?.certificates.length}
             className="mt-2.5 w-full rounded border border-[#363636] bg-[#1e1e1e] px-3 py-1.5 text-xs text-white focus:border-[var(--accent)] focus:outline-none"
           >
-            {certsOverview?.certificates.map((cert) => (
-              <option key={cert.id} value={cert.id}>
-                {cert.domain || cert.id} ({cert.challengeType} · expires{' '}
-                {new Date(cert.expiresAtUtc).toLocaleDateString()})
-              </option>
-            ))}
+            {certsOverview?.certificates.map((cert) => {
+              const badge = getCertOriginBadge(cert.environment, cert.challengeType);
+              return (
+                <option key={cert.id} value={cert.id}>
+                  {cert.domain || cert.id} [{badge.label} · {cert.challengeType}] · expires{' '}
+                  {new Date(cert.expiresAtUtc).toLocaleDateString()}
+                </option>
+              );
+            })}
           </select>
           {certsOverview?.lastAcmeError && (
             <div className="mt-2 text-xs text-red-400">
@@ -336,7 +376,9 @@ export function CertificatesPage({ onCertificatesChanged }: CertificatesPageProp
           </div>
 
           <div className="mt-4 space-y-2.5">
-            {certsOverview?.certificates.map((cert) => (
+            {certsOverview?.certificates.map((cert) => {
+              const originBadge = getCertOriginBadge(cert.environment, cert.challengeType);
+              return (
               <div
                 key={cert.id}
                 className={`rounded border bg-[#181818] p-3.5 text-xs ${
@@ -347,6 +389,11 @@ export function CertificatesPage({ onCertificatesChanged }: CertificatesPageProp
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono font-medium text-zinc-100">
                       {cert.domain || '(unnamed)'}
+                    </span>
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${originBadge.className}`}
+                    >
+                      {originBadge.label}
                     </span>
                     <span className="text-[11px] text-zinc-400">
                       {cert.challengeType} · PFX · {cert.algorithm}
@@ -401,7 +448,8 @@ export function CertificatesPage({ onCertificatesChanged }: CertificatesPageProp
                   </div>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
         </section>
 
