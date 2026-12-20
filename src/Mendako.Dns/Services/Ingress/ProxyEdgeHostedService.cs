@@ -104,7 +104,7 @@ namespace Mendako.Services.Ingress
                 var altPort = ParseEndpointPort(settings.AltQuicListen) ?? ParseEndpointPort(settings.AltTlsListen) ?? 0;
                 Volatile.Write(ref _configuredAltPort, altPort);
 
-                await EnsureIpv6AnyIpRouteAsync(settings.Ipv6HmacPrefix, cancellationToken).ConfigureAwait(false);
+                await EnsureIpv6AnyIpRouteAsync(settings, cancellationToken).ConfigureAwait(false);
 
                 var configJson = await repo.BuildNativeConfigJsonAsync(
                     KestrelHttpEndpoint,
@@ -167,22 +167,19 @@ namespace Mendako.Services.Ingress
             }
         }
 
-        private async Task EnsureIpv6AnyIpRouteAsync(string? rawPrefix, CancellationToken cancellationToken)
+        private async Task EnsureIpv6AnyIpRouteAsync(IngressSettingsDto settings, CancellationToken cancellationToken)
         {
-            if (!OperatingSystem.IsLinux() || string.IsNullOrWhiteSpace(rawPrefix))
+            if (!OperatingSystem.IsLinux() || string.IsNullOrWhiteSpace(settings.Ipv6HmacPrefix))
             {
                 return;
             }
 
-            var trimmed = rawPrefix.Trim();
-            if (!System.Net.IPNetwork.TryParse(trimmed, out var network)
-                || network.BaseAddress.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6
-                || network.PrefixLength >= 128)
+            var normalized = ComputeNarrowedAnyIpPrefix(settings);
+            if (normalized is null)
             {
                 return;
             }
 
-            var normalized = $"{network.BaseAddress}/{network.PrefixLength}";
             if (string.Equals(_lastAnyIpPrefix, normalized, StringComparison.Ordinal))
             {
                 return;
@@ -190,47 +187,41 @@ namespace Mendako.Services.Ingress
 
             try
             {
-                using var process = new System.Diagnostics.Process
+                // Clean up a wider/stale local route (e.g. an earlier /64 route) before adding the narrowed prefix.
+                var prevPrefix = _lastAnyIpPrefix;
+                if (!string.IsNullOrEmpty(prevPrefix))
                 {
-                    StartInfo = new System.Diagnostics.ProcessStartInfo
-                    {
-                        FileName = "ip",
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
-                        UseShellExecute = false,
-                        CreateNoWindow = true,
-                    },
-                };
-                process.StartInfo.ArgumentList.Add("-6");
-                process.StartInfo.ArgumentList.Add("route");
-                process.StartInfo.ArgumentList.Add("replace");
-                process.StartInfo.ArgumentList.Add("local");
-                process.StartInfo.ArgumentList.Add(normalized);
-                process.StartInfo.ArgumentList.Add("dev");
-                process.StartInfo.ArgumentList.Add("lo");
-
-                if (!process.Start())
-                {
-                    logger.LogWarning("Could not start 'ip' to configure IPv6 AnyIP route '{Prefix}'.", normalized);
-                    return;
+                    await RunIpCommandAsync(["-6", "route", "del", "local", prevPrefix, "dev", "lo"], cancellationToken)
+                        .ConfigureAwait(false);
                 }
 
-                var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
-                await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-                var stderr = (await stderrTask.ConfigureAwait(false)).Trim();
+                // Also remove any leftover /64 local route from earlier builds if we narrowed it (e.g. /64 -> /72).
+                if (System.Net.IPNetwork.TryParse(settings.Ipv6HmacPrefix.Trim(), out var baseNet))
+                {
+                    var widerPrefix = $"{baseNet.BaseAddress}/{baseNet.PrefixLength}";
+                    if (!string.Equals(widerPrefix, normalized, StringComparison.Ordinal))
+                    {
+                        await RunIpCommandAsync(["-6", "route", "del", "local", widerPrefix, "dev", "lo"], cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                }
 
-                if (process.ExitCode == 0)
+                var (exitCode, stderr) = await RunIpCommandAsync(
+                    ["-6", "route", "replace", "local", normalized, "dev", "lo"],
+                    cancellationToken).ConfigureAwait(false);
+
+                if (exitCode == 0)
                 {
                     _lastAnyIpPrefix = normalized;
                     logger.LogInformation("Configured IPv6 AnyIP local route '{Prefix}' on dev lo.", normalized);
                     await EnsureNdppdAsync(normalized, cancellationToken).ConfigureAwait(false);
                 }
-                else
+                else if (exitCode >= 0)
                 {
                     logger.LogWarning(
                         "Failed to configure IPv6 AnyIP local route '{Prefix}' on dev lo (exit {ExitCode}): {Error}. Ensure the container runs with cap_add: [NET_ADMIN].",
                         normalized,
-                        process.ExitCode,
+                        exitCode,
                         string.IsNullOrEmpty(stderr) ? "unknown error" : stderr);
                 }
             }
@@ -238,6 +229,106 @@ namespace Mendako.Services.Ingress
             {
                 logger.LogWarning(ex, "Could not execute 'ip' to configure IPv6 AnyIP local route '{Prefix}'.", normalized);
             }
+        }
+
+        internal static string? ComputeNarrowedAnyIpPrefix(IngressSettingsDto settings)
+        {
+            if (string.IsNullOrWhiteSpace(settings.Ipv6HmacPrefix))
+            {
+                return null;
+            }
+
+            if (!System.Net.IPNetwork.TryParse(settings.Ipv6HmacPrefix.Trim(), out var network)
+                || network.BaseAddress.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6
+                || network.PrefixLength >= 120)
+            {
+                return null;
+            }
+
+            var prefixLen = network.PrefixLength;
+            var availHostBits = 128 - prefixLen;
+            if (availHostBits < 4)
+            {
+                return null;
+            }
+
+            var maxFixed = availHostBits - 4;
+            var topBits = Math.Clamp(settings.Ipv6IidTopFixedBits, 0, maxFixed);
+
+            Span<byte> addrBytes = stackalloc byte[16];
+            if (!network.BaseAddress.TryWriteBytes(addrBytes, out _))
+            {
+                return null;
+            }
+
+            var u128 = System.Buffers.Binary.BinaryPrimitives.ReadUInt128BigEndian(addrBytes);
+            var netMask = prefixLen == 0 ? UInt128.Zero : (UInt128.MaxValue << (128 - prefixLen));
+            u128 &= netMask;
+
+            var targetLen = prefixLen;
+            if (topBits > 0)
+            {
+                var topVal = ParseHexUInt64(settings.Ipv6IidTopFixedValue);
+                var valMask = topBits >= 64 ? ulong.MaxValue : (1UL << topBits) - 1UL;
+                var shift = 128 - prefixLen - topBits;
+                u128 |= ((UInt128)(topVal & valMask)) << shift;
+                targetLen = prefixLen + topBits;
+            }
+
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt128BigEndian(addrBytes, u128);
+            var targetAddr = new IPAddress(addrBytes);
+            return $"{targetAddr}/{targetLen}";
+        }
+
+        private static ulong ParseHexUInt64(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return 0;
+            }
+
+            var s = raw.Trim();
+            if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            {
+                s = s[2..];
+            }
+
+            return ulong.TryParse(s, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var v)
+                ? v
+                : 0;
+        }
+
+        private static async Task<(int ExitCode, string Stderr)> RunIpCommandAsync(
+            string[] args,
+            CancellationToken cancellationToken)
+        {
+            using var process = new System.Diagnostics.Process
+            {
+                StartInfo = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "ip",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                },
+            };
+            foreach (var arg in args)
+            {
+                process.StartInfo.ArgumentList.Add(arg);
+            }
+
+            if (!process.Start())
+            {
+                return (-1, "Failed to start 'ip'");
+            }
+
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+            var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            await stdoutTask.ConfigureAwait(false);
+            var stderr = (await stderrTask.ConfigureAwait(false)).Trim();
+            return (process.ExitCode, stderr);
         }
 
         private async Task EnsureNdppdAsync(string normalizedPrefix, CancellationToken cancellationToken)
@@ -273,8 +364,6 @@ namespace Mendako.Services.Ingress
                     StartInfo = new System.Diagnostics.ProcessStartInfo
                     {
                         FileName = "ndppd",
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
                         UseShellExecute = false,
                         CreateNoWindow = true,
                     },

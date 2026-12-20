@@ -207,5 +207,42 @@ namespace tests.Services
             var aaaaRec = Assert.IsType<ARSoft.Tools.Net.Dns.AaaaRecord>(Assert.Single(ctxAaaa.Response.AnswerRecords));
             Assert.Equal("2a12:bec4:1bb0:dfc:6700::67", aaaaRec.Address.ToString());
         }
+
+        [Fact]
+        public void ComputeNarrowedAnyIpPrefix_NarrowsSlash64ByTopFixedBits()
+        {
+            var settings = new IngressSettingsDto(
+                Enabled: true,
+                HttpListen: "[::]:80",
+                TlsListen: "[::]:443",
+                QuicListen: "[::]:443",
+                EmptySniAction: "kestrel",
+                EmptySniTarget: null,
+                DefaultPolicy: "kestrel",
+                DefaultTarget: null,
+                ResolverMode: "cloudflare_dot",
+                ResolverServers: [],
+                ResolverIpv6: true,
+                HandshakeTimeoutMs: 3000,
+                AltTlsListen: null,
+                AltQuicListen: null,
+                DefaultDynamicRequireAuth: true,
+                Ipv4Subnet: null,
+                Ipv4HmacAuth: false,
+                Ipv6HmacPrefix: "2a12:bec4:1de0:408::/64",
+                Ipv6IidTopFixedBits: 8,
+                Ipv6IidTopFixedValue: "67",
+                Ipv6IidBottomFixedBits: 8,
+                Ipv6IidBottomFixedValue: "67",
+                Ipv6HmacSecret: "sec",
+                Ipv6WindowSecs: 3600,
+                Ipv4CgnatPrefixLen: 32,
+                SlidingExtendSecs: 300,
+                MaxAllowedEntries: 65536,
+                AltPortGrantsAuth: false);
+
+            var narrowed = Mendako.Services.Ingress.ProxyEdgeHostedService.ComputeNarrowedAnyIpPrefix(settings);
+            Assert.Equal("2a12:bec4:1de0:408:6700::/72", narrowed);
+        }
     }
 }
