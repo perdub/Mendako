@@ -443,7 +443,7 @@ export function SniConnectionsPage() {
           </section>
 
           {/* Inspector Panel (Stitch flat divide-y layout) */}
-          <aside className="self-start divide-y divide-[#262626] rounded border border-[#2b2b2b] bg-[#181818] lg:col-span-4">
+          <aside className="self-start divide-y divide-[#262626] rounded border border-[#2b2b2b] bg-[#181818] lg:sticky lg:top-4 lg:col-span-4 lg:max-h-[calc(100vh-5rem)] lg:overflow-y-auto">
             {!selectedEntry ? (
               <div className="px-4 py-12 text-center text-xs text-zinc-400">
                 Select a connection row to inspect client details, matched rule, target endpoint, and IP telemetry.

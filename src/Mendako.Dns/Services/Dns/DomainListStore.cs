@@ -367,27 +367,33 @@ namespace Mendako.Services
                         var errors = new List<string>();
                         var fetchedAny = false;
 
-                        foreach (var (url, isExcludedUrl) in urls.Select(u => (u, false)).Concat(excludeUrls.Select(u => (u, true))))
-                        {
-                            cancellationToken.ThrowIfCancellationRequested();
-                            var cachePath = GetCacheFilePath(url);
+                        var urlItems = urls.Select(u => (Url: u, IsExcluded: false))
+                            .Concat(excludeUrls.Select(u => (Url: u, IsExcluded: true)))
+                            .ToList();
 
-                            if (shouldFetchThis || !File.Exists(cachePath))
+                        using var throttle = new SemaphoreSlim(6, 6);
+                        var urlTasks = urlItems.Select(async item =>
+                        {
+                            await throttle.WaitAsync(cancellationToken).ConfigureAwait(false);
+                            try
                             {
+                                var cachePath = GetCacheFilePath(item.Url);
+                                List<DomainPattern>? parsed = null;
+                                string? error = null;
+                                var fetched = false;
+
                                 if (shouldFetchThis)
                                 {
                                     try
                                     {
-                                        var content = await FetchListContentAsync(url, cancellationToken).ConfigureAwait(false);
+                                        var content = await FetchListContentAsync(item.Url, cancellationToken).ConfigureAwait(false);
                                         var tempPath = $"{cachePath}.{Guid.NewGuid():N}.tmp";
                                         await File.WriteAllTextAsync(tempPath, content, cancellationToken).ConfigureAwait(false);
                                         File.Move(tempPath, cachePath, overwrite: true);
-                                        fetchedAny = true;
+                                        fetched = true;
 
                                         using var reader = new StringReader(content);
-                                        var parsed = DomainListParser.ParseReader(reader, entity.MatchSubdomains, includeExceptions: true);
-                                        ownPatterns.AddRange(isExcludedUrl ? parsed.Select(p => p with { IsException = true }) : parsed);
-                                        continue;
+                                        parsed = DomainListParser.ParseReader(reader, entity.MatchSubdomains, includeExceptions: true);
                                     }
                                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                                     {
@@ -395,17 +401,46 @@ namespace Mendako.Services
                                     }
                                     catch (Exception ex)
                                     {
-                                        _logger.LogWarning(ex, "Failed to download domain list '{Url}' for virtual list '{ListName}'.", url, entity.Name);
-                                        errors.Add($"{url}: {ex.Message}");
+                                        _logger.LogWarning(ex, "Failed to download domain list '{Url}' for virtual list '{ListName}'.", item.Url, entity.Name);
+                                        error = $"{item.Url}: {ex.Message}";
                                     }
                                 }
+
+                                if (parsed is null && File.Exists(cachePath))
+                                {
+                                    using var reader = File.OpenText(cachePath);
+                                    parsed = DomainListParser.ParseReader(reader, entity.MatchSubdomains, includeExceptions: true);
+                                }
+
+                                if (parsed is not null && item.IsExcluded)
+                                {
+                                    parsed = parsed.Select(p => p with { IsException = true }).ToList();
+                                }
+
+                                return (Parsed: parsed, Error: error, Fetched: fetched);
+                            }
+                            finally
+                            {
+                                throttle.Release();
+                            }
+                        });
+
+                        var results = await Task.WhenAll(urlTasks).ConfigureAwait(false);
+                        foreach (var result in results)
+                        {
+                            if (result.Fetched)
+                            {
+                                fetchedAny = true;
                             }
 
-                            if (File.Exists(cachePath))
+                            if (result.Error is not null)
                             {
-                                using var reader = File.OpenText(cachePath);
-                                var parsed = DomainListParser.ParseReader(reader, entity.MatchSubdomains, includeExceptions: true);
-                                ownPatterns.AddRange(isExcludedUrl ? parsed.Select(p => p with { IsException = true }) : parsed);
+                                errors.Add(result.Error);
+                            }
+
+                            if (result.Parsed is not null)
+                            {
+                                ownPatterns.AddRange(result.Parsed);
                             }
                         }
 
