@@ -24,6 +24,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get update \
     && apt-get install -y --no-install-recommends libmsquic gosu \
     && setcap 'cap_net_bind_service=+ep' "$(readlink -f "$(command -v dotnet)")" \
+    && if [ -f /etc/ca-certificates.conf ]; then \
+         sed -i 's|^mozilla/ISRG_Root_X2\.crt$|!mozilla/ISRG_Root_X2.crt|' /etc/ca-certificates.conf; \
+         update-ca-certificates; \
+       fi \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
