@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text;
@@ -188,7 +189,8 @@ namespace Mendako.Services
             var snapshot = Volatile.Read(ref _catalog);
             if (snapshot.ById.TryGetValue(id, out var entry))
             {
-                exported = entry.ExportedRules;
+                var (exact, suffixes, excExact, excSuffixes) = entry.Trie.ExportRules();
+                exported = new DomainListExportedRules(entry.Id, entry.Name, exact, suffixes, excExact, excSuffixes);
                 return true;
             }
 
@@ -282,11 +284,98 @@ namespace Mendako.Services
             _reloadLock.Dispose();
         }
 
-        public async Task ReloadFromDbAsync(
+        public Task ReloadFromDbAsync(
             bool fetchExternalUrls = false,
             Guid? onlyRefreshListId = null,
             CancellationToken cancellationToken = default)
         {
+            IReadOnlySet<Guid>? filter = onlyRefreshListId.HasValue
+                ? new HashSet<Guid> { onlyRefreshListId.Value }
+                : null;
+            return ReloadFromDbAsync(fetchExternalUrls, filter, cancellationToken);
+        }
+
+        public async Task ReloadFromDbAsync(
+            bool fetchExternalUrls,
+            IReadOnlySet<Guid>? onlyRefreshListIds,
+            CancellationToken cancellationToken = default)
+        {
+            Directory.CreateDirectory(_cacheDirectory);
+
+            // Fetch external URLs in parallel across ALL target lists before acquiring _reloadLock
+            // so slow HTTP responses never block local list edits or DNS pipeline reads.
+            var fetchResults = new ConcurrentDictionary<string, (bool Fetched, string? Error)>(StringComparer.OrdinalIgnoreCase);
+            if (fetchExternalUrls)
+            {
+                HashSet<string> urlsToFetch;
+                await using (var preScope = _serviceProvider.CreateAsyncScope())
+                {
+                    var preDb = preScope.ServiceProvider.GetRequiredService<AppContext>();
+                    var urlSnapshots = await preDb.DomainLists
+                        .AsNoTracking()
+                        .Where(l => l.Enabled)
+                        .Select(l => new { l.Id, l.UrlsJson, l.ExcludeDomainsJson })
+                        .ToListAsync(cancellationToken)
+                        .ConfigureAwait(false);
+
+                    urlsToFetch = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var snap in urlSnapshots)
+                    {
+                        if (onlyRefreshListIds is not null && !onlyRefreshListIds.Contains(snap.Id))
+                        {
+                            continue;
+                        }
+
+                        foreach (var u in DeserializeStringList(snap.UrlsJson))
+                        {
+                            var trimmed = u?.Trim();
+                            if (!string.IsNullOrEmpty(trimmed))
+                            {
+                                urlsToFetch.Add(trimmed);
+                            }
+                        }
+
+                        foreach (var rawExc in DeserializeStringList(snap.ExcludeDomainsJson))
+                        {
+                            var exc = rawExc?.Trim();
+                            if (!string.IsNullOrEmpty(exc) && IsListUrl(exc))
+                            {
+                                urlsToFetch.Add(exc);
+                            }
+                        }
+                    }
+                }
+
+                if (urlsToFetch.Count > 0)
+                {
+                    var parallelism = Math.Clamp(urlsToFetch.Count, 1, 12);
+                    await Parallel.ForEachAsync(
+                        urlsToFetch,
+                        new ParallelOptions
+                        {
+                            MaxDegreeOfParallelism = parallelism,
+                            CancellationToken = cancellationToken,
+                        },
+                        async (url, ct) =>
+                        {
+                            try
+                            {
+                                await FetchListToCacheAsync(url, GetCacheFilePath(url), ct).ConfigureAwait(false);
+                                fetchResults[url] = (true, null);
+                            }
+                            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                            {
+                                throw;
+                            }
+                            catch (Exception ex)
+                            {
+                                _logger.LogWarning(ex, "Failed to download domain list '{Url}'.", url);
+                                fetchResults[url] = (false, $"{url}: {ex.Message}");
+                            }
+                        }).ConfigureAwait(false);
+                }
+            }
+
             await _reloadLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
@@ -297,9 +386,7 @@ namespace Mendako.Services
                     .ToListAsync(cancellationToken)
                     .ConfigureAwait(false);
 
-                Directory.CreateDirectory(_cacheDirectory);
-
-                var parsedEntries = new Dictionary<Guid, ParsedListDefinition>(entities.Count);
+                var preparedEntries = new Dictionary<Guid, PreparedListDefinition>(entities.Count);
                 var dbUpdated = false;
 
                 var entityLookupByName = entities
@@ -308,7 +395,10 @@ namespace Mendako.Services
 
                 foreach (var entity in entities)
                 {
-                    var urls = DeserializeStringList(entity.UrlsJson);
+                    var urls = DeserializeStringList(entity.UrlsJson)
+                        .Select(u => u?.Trim() ?? string.Empty)
+                        .Where(u => !string.IsNullOrEmpty(u))
+                        .ToList();
                     var domains = DeserializeStringList(entity.DomainsJson);
                     var excludeEntries = DeserializeStringList(entity.ExcludeDomainsJson);
                     var referencedIds = DeserializeGuidList(entity.ReferencedListIdsJson);
@@ -349,119 +439,56 @@ namespace Mendako.Services
                         }
                     }
 
-                    var ownPatterns = new List<DomainPattern>();
-                    ownPatterns.AddRange(DomainListParser.ParseLines(domains, entity.MatchSubdomains, includeExceptions: true));
-                    ownPatterns.AddRange(DomainListParser.ParseLines(excludeDomainLines, entity.MatchSubdomains, includeExceptions: true, forceAsException: true));
-
                     var hasAnyUrls = urls.Count > 0 || excludeUrls.Count > 0;
-                    var shouldFetchThis = fetchExternalUrls
+                    var wasTargetedFetch = fetchExternalUrls
                         && entity.Enabled
                         && hasAnyUrls
-                        && (!onlyRefreshListId.HasValue || onlyRefreshListId.Value == entity.Id);
+                        && (onlyRefreshListIds is null || onlyRefreshListIds.Contains(entity.Id));
 
                     var listError = entity.LastError;
                     var listRefreshedAt = entity.LastRefreshedAtUtc;
 
-                    if (entity.Enabled && hasAnyUrls)
+                    if (wasTargetedFetch)
                     {
                         var errors = new List<string>();
                         var fetchedAny = false;
-
-                        var urlItems = urls.Select(u => (Url: u, IsExcluded: false))
-                            .Concat(excludeUrls.Select(u => (Url: u, IsExcluded: true)))
-                            .ToList();
-
-                        using var throttle = new SemaphoreSlim(6, 6);
-                        var urlTasks = urlItems.Select(async item =>
+                        foreach (var url in urls.Concat(excludeUrls).Distinct(StringComparer.OrdinalIgnoreCase))
                         {
-                            await throttle.WaitAsync(cancellationToken).ConfigureAwait(false);
-                            try
+                            if (fetchResults.TryGetValue(url, out var res))
                             {
-                                var cachePath = GetCacheFilePath(item.Url);
-                                List<DomainPattern>? parsed = null;
-                                string? error = null;
-                                var fetched = false;
-
-                                if (shouldFetchThis)
+                                if (res.Fetched)
                                 {
-                                    try
-                                    {
-                                        var content = await FetchListContentAsync(item.Url, cancellationToken).ConfigureAwait(false);
-                                        var tempPath = $"{cachePath}.{Guid.NewGuid():N}.tmp";
-                                        await File.WriteAllTextAsync(tempPath, content, cancellationToken).ConfigureAwait(false);
-                                        File.Move(tempPath, cachePath, overwrite: true);
-                                        fetched = true;
-
-                                        using var reader = new StringReader(content);
-                                        parsed = DomainListParser.ParseReader(reader, entity.MatchSubdomains, includeExceptions: true);
-                                    }
-                                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                                    {
-                                        throw;
-                                    }
-                                    catch (Exception ex)
-                                    {
-                                        _logger.LogWarning(ex, "Failed to download domain list '{Url}' for virtual list '{ListName}'.", item.Url, entity.Name);
-                                        error = $"{item.Url}: {ex.Message}";
-                                    }
+                                    fetchedAny = true;
                                 }
 
-                                if (parsed is null && File.Exists(cachePath))
+                                if (res.Error is not null)
                                 {
-                                    using var reader = File.OpenText(cachePath);
-                                    parsed = DomainListParser.ParseReader(reader, entity.MatchSubdomains, includeExceptions: true);
+                                    errors.Add(res.Error);
                                 }
-
-                                if (parsed is not null && item.IsExcluded)
-                                {
-                                    parsed = parsed.Select(p => p with { IsException = true }).ToList();
-                                }
-
-                                return (Parsed: parsed, Error: error, Fetched: fetched);
-                            }
-                            finally
-                            {
-                                throttle.Release();
-                            }
-                        });
-
-                        var results = await Task.WhenAll(urlTasks).ConfigureAwait(false);
-                        foreach (var result in results)
-                        {
-                            if (result.Fetched)
-                            {
-                                fetchedAny = true;
-                            }
-
-                            if (result.Error is not null)
-                            {
-                                errors.Add(result.Error);
-                            }
-
-                            if (result.Parsed is not null)
-                            {
-                                ownPatterns.AddRange(result.Parsed);
                             }
                         }
 
-                        if (shouldFetchThis)
+                        listError = errors.Count > 0 ? string.Join(" | ", errors) : null;
+                        if (fetchedAny || errors.Count == 0)
                         {
-                            listError = errors.Count > 0 ? string.Join(" | ", errors) : null;
-                            if (fetchedAny || errors.Count == 0)
-                            {
-                                listRefreshedAt = DateTime.UtcNow;
-                            }
+                            listRefreshedAt = DateTime.UtcNow;
                         }
                     }
-                    else if (shouldFetchThis)
+                    else if (fetchExternalUrls
+                        && entity.Enabled
+                        && !hasAnyUrls
+                        && (onlyRefreshListIds is null || onlyRefreshListIds.Contains(entity.Id)))
                     {
                         listError = null;
                         listRefreshedAt = DateTime.UtcNow;
                     }
 
-                    parsedEntries[entity.Id] = new ParsedListDefinition(
+                    preparedEntries[entity.Id] = new PreparedListDefinition(
                         entity,
-                        ownPatterns,
+                        urls,
+                        domains,
+                        excludeDomainLines,
+                        excludeUrls,
                         referencedIds,
                         excludedReferencedIds.Distinct().ToList(),
                         listRefreshedAt,
@@ -471,23 +498,23 @@ namespace Mendako.Services
                 var compiledById = new Dictionary<Guid, CompiledDomainList>(entities.Count);
                 var compiledByName = new Dictionary<string, CompiledDomainList>(entities.Count, StringComparer.OrdinalIgnoreCase);
 
+                using var trieBuilder = new FlatDomainTrie.Builder();
+                var visiting = new HashSet<Guid>();
+
                 foreach (var entity in entities)
                 {
-                    var def = parsedEntries[entity.Id];
+                    var def = preparedEntries[entity.Id];
                     FlatDomainTrie trie;
-                    DomainListExportedRules exported;
                     if (!entity.Enabled)
                     {
                         trie = FlatDomainTrie.Empty;
-                        exported = new DomainListExportedRules(entity.Id, entity.Name, [], [], [], []);
                     }
                     else
                     {
-                        var combined = new List<DomainPattern>();
-                        var visiting = new HashSet<Guid>();
-                        CollectPatternsRecursive(entity.Id, parsedEntries, combined, visiting);
-                        trie = FlatDomainTrie.Build(combined);
-                        exported = BuildExportedRules(entity.Id, entity.Name, combined);
+                        trieBuilder.Reset();
+                        visiting.Clear();
+                        StreamEntityIntoBuilder(entity.Id, preparedEntries, trieBuilder, visiting, forceException: false);
+                        trie = trieBuilder.Build();
                     }
 
                     if (entity.LastDomainCount != trie.DomainCount
@@ -504,7 +531,6 @@ namespace Mendako.Services
                         entity.Id,
                         entity.Name,
                         trie,
-                        exported,
                         trie.DomainCount,
                         def.LastRefreshedAtUtc,
                         def.LastError);
@@ -535,44 +561,63 @@ namespace Mendako.Services
             }
         }
 
-        private static void CollectPatternsRecursive(
+        private void StreamEntityIntoBuilder(
             Guid id,
-            Dictionary<Guid, ParsedListDefinition> defs,
-            List<DomainPattern> destination,
+            Dictionary<Guid, PreparedListDefinition> defs,
+            FlatDomainTrie.Builder builder,
             HashSet<Guid> visiting,
-            bool forceException = false)
+            bool forceException)
         {
             if (!visiting.Add(id))
             {
                 return;
             }
 
-            if (defs.TryGetValue(id, out var def) && def.Entity.Enabled)
+            try
             {
-                if (forceException)
+                if (!defs.TryGetValue(id, out var def) || !def.Entity.Enabled)
                 {
-                    foreach (var p in def.OwnPatterns)
+                    return;
+                }
+
+                var matchSubdomains = def.Entity.MatchSubdomains;
+                DomainListParser.ParseLinesInto(def.Domains, builder, matchSubdomains, includeExceptions: true, forceAsException: forceException);
+                DomainListParser.ParseLinesInto(def.ExcludeDomainLines, builder, matchSubdomains, includeExceptions: true, forceAsException: true);
+
+                foreach (var url in def.Urls)
+                {
+                    var cachePath = GetCacheFilePath(url);
+                    if (File.Exists(cachePath))
                     {
-                        destination.Add(p with { IsException = true });
+                        using var reader = File.OpenText(cachePath);
+                        DomainListParser.ParseReaderInto(reader, builder, matchSubdomains, includeExceptions: true, forceAsException: forceException);
                     }
                 }
-                else
+
+                foreach (var excUrl in def.ExcludeUrls)
                 {
-                    destination.AddRange(def.OwnPatterns);
+                    var cachePath = GetCacheFilePath(excUrl);
+                    if (File.Exists(cachePath))
+                    {
+                        using var reader = File.OpenText(cachePath);
+                        DomainListParser.ParseReaderInto(reader, builder, matchSubdomains, includeExceptions: true, forceAsException: true);
+                    }
                 }
 
                 foreach (var refId in def.ReferencedListIds)
                 {
-                    CollectPatternsRecursive(refId, defs, destination, visiting, forceException);
+                    StreamEntityIntoBuilder(refId, defs, builder, visiting, forceException);
                 }
 
                 foreach (var excludedRefId in def.ExcludedReferencedListIds)
                 {
-                    CollectPatternsRecursive(excludedRefId, defs, destination, visiting, forceException: true);
+                    StreamEntityIntoBuilder(excludedRefId, defs, builder, visiting, forceException: true);
                 }
             }
-
-            visiting.Remove(id);
+            finally
+            {
+                visiting.Remove(id);
+            }
         }
 
         private static bool IsListUrl(string value)
@@ -604,7 +649,7 @@ namespace Mendako.Services
         {
             try
             {
-                List<Guid> dueIds;
+                HashSet<Guid> dueIds;
                 await using (var scope = _serviceProvider.CreateAsyncScope())
                 {
                     var db = scope.ServiceProvider.GetRequiredService<AppContext>();
@@ -619,7 +664,9 @@ namespace Mendako.Services
                     foreach (var list in lists)
                     {
                         var urls = DeserializeStringList(list.UrlsJson);
-                        if (urls.Count == 0)
+                        var hasExcludeUrl = DeserializeStringList(list.ExcludeDomainsJson)
+                            .Any(e => !string.IsNullOrWhiteSpace(e) && IsListUrl(e.Trim()));
+                        if (urls.Count == 0 && !hasExcludeUrl)
                         {
                             continue;
                         }
@@ -632,9 +679,9 @@ namespace Mendako.Services
                     }
                 }
 
-                foreach (var dueId in dueIds)
+                if (dueIds.Count > 0)
                 {
-                    await ReloadFromDbAsync(fetchExternalUrls: true, onlyRefreshListId: dueId, cancellationToken).ConfigureAwait(false);
+                    await ReloadFromDbAsync(fetchExternalUrls: true, onlyRefreshListIds: dueIds, cancellationToken).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -647,22 +694,55 @@ namespace Mendako.Services
             }
         }
 
-        private async Task<string> FetchListContentAsync(string url, CancellationToken cancellationToken)
+        private async Task FetchListToCacheAsync(string url, string cachePath, CancellationToken cancellationToken)
         {
-            if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.IsFile)
+            var tempPath = $"{cachePath}.{Guid.NewGuid():N}.tmp";
+            try
             {
-                return await File.ReadAllTextAsync(uri.LocalPath, cancellationToken).ConfigureAwait(false);
-            }
+                string? localSourcePath = null;
+                if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.IsFile)
+                {
+                    localSourcePath = uri.LocalPath;
+                }
+                else if (File.Exists(url))
+                {
+                    localSourcePath = url;
+                }
 
-            if (File.Exists(url))
+                if (localSourcePath is not null)
+                {
+                    await using var src = new FileStream(localSourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
+                    await using var dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true);
+                    await src.CopyToAsync(dst, 65536, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    var client = _httpClientFactory?.CreateClient(nameof(DomainListStore)) ?? SharedFallbackHttpClient;
+                    using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+                    response.EnsureSuccessStatusCode();
+                    await using var src = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                    await using var dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true);
+                    await src.CopyToAsync(dst, 65536, cancellationToken).ConfigureAwait(false);
+                }
+
+                File.Move(tempPath, cachePath, overwrite: true);
+            }
+            catch
             {
-                return await File.ReadAllTextAsync(url, cancellationToken).ConfigureAwait(false);
-            }
+                try
+                {
+                    if (File.Exists(tempPath))
+                    {
+                        File.Delete(tempPath);
+                    }
+                }
+                catch
+                {
+                    // Best-effort temp cleanup
+                }
 
-            var client = _httpClientFactory?.CreateClient(nameof(DomainListStore)) ?? SharedFallbackHttpClient;
-            using var response = await client.GetAsync(url, cancellationToken).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-            return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                throw;
+            }
         }
 
         private string GetCacheFilePath(string url)
@@ -705,9 +785,12 @@ namespace Mendako.Services
             }
         }
 
-        private sealed record ParsedListDefinition(
+        private sealed record PreparedListDefinition(
             DomainList Entity,
-            List<DomainPattern> OwnPatterns,
+            IReadOnlyList<string> Urls,
+            IReadOnlyList<string> Domains,
+            IReadOnlyList<string> ExcludeDomainLines,
+            IReadOnlyList<string> ExcludeUrls,
             IReadOnlyList<Guid> ReferencedListIds,
             IReadOnlyList<Guid> ExcludedReferencedListIds,
             DateTime? LastRefreshedAtUtc,
@@ -1058,7 +1141,6 @@ namespace Mendako.Services
             Guid Id,
             string Name,
             FlatDomainTrie Trie,
-            DomainListExportedRules ExportedRules,
             int DomainCount,
             DateTime? LastRefreshedAtUtc,
             string? LastError);

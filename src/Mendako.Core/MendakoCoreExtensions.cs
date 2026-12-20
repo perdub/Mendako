@@ -28,8 +28,18 @@ namespace Mendako
             {
                 http.ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
                 {
+                    AutomaticDecompression = System.Net.DecompressionMethods.All,
                     PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+                    ConnectTimeout = TimeSpan.FromSeconds(10),
                 });
+            });
+            services.AddHttpClient(nameof(DomainListStore), client =>
+            {
+                client.Timeout = TimeSpan.FromSeconds(25);
+            });
+            services.AddHttpClient(nameof(IpListStore), client =>
+            {
+                client.Timeout = TimeSpan.FromSeconds(25);
             });
 
             services.AddSingleton<IpLookupService>();

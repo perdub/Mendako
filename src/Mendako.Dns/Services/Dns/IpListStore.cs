@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -119,15 +120,78 @@ namespace Mendako.Services
             _reloadLock.Dispose();
         }
 
-        public async Task ReloadFromDbAsync(
+        public Task ReloadFromDbAsync(
             bool fetchExternalUrls = false,
             Guid? onlyRefreshListId = null,
             CancellationToken cancellationToken = default)
         {
+            IReadOnlySet<Guid>? filter = onlyRefreshListId.HasValue
+                ? new HashSet<Guid> { onlyRefreshListId.Value }
+                : null;
+            return ReloadFromDbAsync(fetchExternalUrls, filter, cancellationToken);
+        }
+
+        public async Task ReloadFromDbAsync(
+            bool fetchExternalUrls,
+            IReadOnlySet<Guid>? onlyRefreshListIds,
+            CancellationToken cancellationToken = default)
+        {
+            Directory.CreateDirectory(_cacheDirectory);
+
+            // Download all due/missing URLs across all target IP lists in parallel before taking _reloadLock.
+            var fetchErrors = new ConcurrentDictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> urlsToFetch;
+            await using (var preScope = _serviceProvider.CreateAsyncScope())
+            {
+                var preDb = preScope.ServiceProvider.GetRequiredService<AppContext>();
+                var preLists = await preDb.IpLists
+                    .AsNoTracking()
+                    .Select(l => new { l.Id, l.UrlsJson, l.RawContent })
+                    .ToListAsync(cancellationToken)
+                    .ConfigureAwait(false);
+
+                urlsToFetch = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var list in preLists)
+                {
+                    var targeted = fetchExternalUrls
+                        && (onlyRefreshListIds is null || onlyRefreshListIds.Contains(list.Id));
+
+                    foreach (var url in DeserializeStringList(list.UrlsJson).Concat(ExtractExcludeUrls(list.RawContent)))
+                    {
+                        var trimmed = url?.Trim();
+                        if (string.IsNullOrEmpty(trimmed))
+                        {
+                            continue;
+                        }
+
+                        if (targeted || !File.Exists(GetCacheFilePath(trimmed)))
+                        {
+                            urlsToFetch.Add(trimmed);
+                        }
+                    }
+                }
+            }
+
+            if (urlsToFetch.Count > 0)
+            {
+                var parallelism = Math.Clamp(urlsToFetch.Count, 1, 12);
+                await Parallel.ForEachAsync(
+                    urlsToFetch,
+                    new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = parallelism,
+                        CancellationToken = cancellationToken,
+                    },
+                    async (url, ct) =>
+                    {
+                        var err = await FetchUrlToCacheAsync(url, GetCacheFilePath(url), ct).ConfigureAwait(false);
+                        fetchErrors[url] = err;
+                    }).ConfigureAwait(false);
+            }
+
             await _reloadLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                Directory.CreateDirectory(_cacheDirectory);
                 await using var scope = _serviceProvider.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<AppContext>();
 
@@ -149,32 +213,34 @@ namespace Mendako.Services
 
                 foreach (var list in lists)
                 {
-                    var shouldFetch = fetchExternalUrls
-                        && (onlyRefreshListId is null || onlyRefreshListId == list.Id);
+                    var shouldUpdateStats = fetchExternalUrls
+                        && (onlyRefreshListIds is null || onlyRefreshListIds.Contains(list.Id));
 
                     var urls = DeserializeStringList(list.UrlsJson);
                     var excludeUrls = ExtractExcludeUrls(list.RawContent);
-                    var allUrls = urls.Concat(excludeUrls).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    var allUrls = urls.Concat(excludeUrls)
+                        .Select(u => u?.Trim() ?? string.Empty)
+                        .Where(u => !string.IsNullOrEmpty(u))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
 
                     string? firstError = null;
                     foreach (var url in allUrls)
                     {
-                        if (urlLinesCache.ContainsKey(url))
+                        if (fetchErrors.TryGetValue(url, out var fetchErr) && fetchErr is not null && firstError is null)
                         {
-                            continue;
+                            firstError = fetchErr;
                         }
 
-                        var (lines, err) = await LoadUrlEntriesAsync(url, shouldFetch, cancellationToken).ConfigureAwait(false);
-                        urlLinesCache[url] = lines;
-                        if (err is not null && firstError is null)
+                        if (!urlLinesCache.ContainsKey(url))
                         {
-                            firstError = err;
+                            urlLinesCache[url] = await ReadCachedUrlEntriesAsync(GetCacheFilePath(url), cancellationToken).ConfigureAwait(false);
                         }
                     }
 
                     errorsByList[list.Id] = firstError;
 
-                    if (shouldFetch)
+                    if (shouldUpdateStats)
                     {
                         list.LastRefreshedAtUtc = DateTime.UtcNow;
                         list.LastError = firstError;
@@ -328,6 +394,7 @@ namespace Mendako.Services
                         .ConfigureAwait(false);
 
                     var now = DateTime.UtcNow;
+                    var dueIds = new HashSet<Guid>();
                     foreach (var list in lists)
                     {
                         var urls = DeserializeStringList(list.UrlsJson);
@@ -339,9 +406,14 @@ namespace Mendako.Services
                         var interval = TimeSpan.FromHours(Math.Clamp(list.RefreshIntervalHours, 1, 24));
                         if (!list.LastRefreshedAtUtc.HasValue || now - list.LastRefreshedAtUtc.Value >= interval)
                         {
-                            await ReloadFromDbAsync(fetchExternalUrls: true, onlyRefreshListId: list.Id, cancellationToken)
-                                .ConfigureAwait(false);
+                            dueIds.Add(list.Id);
                         }
+                    }
+
+                    if (dueIds.Count > 0)
+                    {
+                        await ReloadFromDbAsync(fetchExternalUrls: true, onlyRefreshListIds: dueIds, cancellationToken)
+                            .ConfigureAwait(false);
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -355,44 +427,61 @@ namespace Mendako.Services
             }
         }
 
-        private async Task<(List<string> Entries, string? Error)> LoadUrlEntriesAsync(
+        private async Task<string?> FetchUrlToCacheAsync(
             string url,
-            bool forceFetch,
+            string cachePath,
             CancellationToken cancellationToken)
         {
-            var cachePath = GetCacheFilePath(url);
-            string? content = null;
-            string? error = null;
+            var tempPath = $"{cachePath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                var client = _httpClientFactory?.CreateClient(nameof(IpListStore)) ?? SharedFallbackHttpClient;
+                using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+                await using var src = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                await using (var dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true))
+                {
+                    await src.CopyToAsync(dst, 65536, cancellationToken).ConfigureAwait(false);
+                }
 
-            if (forceFetch || !File.Exists(cachePath))
+                File.Move(tempPath, cachePath, overwrite: true);
+                return null;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
             {
                 try
                 {
-                    var client = _httpClientFactory?.CreateClient() ?? SharedFallbackHttpClient;
-                    using var response = await client.GetAsync(url, cancellationToken).ConfigureAwait(false);
-                    response.EnsureSuccessStatusCode();
-                    content = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                    await File.WriteAllTextAsync(cachePath, content, cancellationToken).ConfigureAwait(false);
+                    if (File.Exists(tempPath))
+                    {
+                        File.Delete(tempPath);
+                    }
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch
                 {
-                    error = $"Failed to fetch '{url}': {ex.Message}";
-                    _logger.LogWarning(ex, "Failed to download IP list URL {Url}", url);
+                    // Best-effort temp cleanup
                 }
-            }
 
-            if (content is null && File.Exists(cachePath))
-            {
-                content = await File.ReadAllTextAsync(cachePath, cancellationToken).ConfigureAwait(false);
+                _logger.LogWarning(ex, "Failed to download IP list URL {Url}", url);
+                return $"Failed to fetch '{url}': {ex.Message}";
             }
+        }
 
-            if (string.IsNullOrWhiteSpace(content))
+        private static async Task<List<string>> ReadCachedUrlEntriesAsync(
+            string cachePath,
+            CancellationToken cancellationToken)
+        {
+            if (!File.Exists(cachePath))
             {
-                return ([], error);
+                return [];
             }
 
             var parsed = new List<string>();
-            foreach (var rawLine in SplitRawLines(content))
+            using var reader = File.OpenText(cachePath);
+            while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } rawLine)
             {
                 var line = StripComment(rawLine).Trim();
                 if (line.Length == 0)
@@ -414,7 +503,7 @@ namespace Mendako.Services
                 }
             }
 
-            return (parsed, error);
+            return parsed;
         }
 
         private string GetCacheFilePath(string url)

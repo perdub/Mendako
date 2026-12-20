@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -79,175 +80,112 @@ namespace Mendako.Dns.Filtering
         {
             ArgumentNullException.ThrowIfNull(patterns);
 
-            var builders = new List<BuildNode> { new() };
-            var domainCount = 0;
-            var hasNonAscii = false;
-
+            using var builder = new Builder();
             foreach (var pattern in patterns)
             {
-                var span = pattern.Domain.AsSpan().Trim().Trim('.');
-                if (span.IsEmpty)
+                builder.Add(pattern.Domain, pattern.MatchSubdomains, pattern.IsException);
+            }
+
+            return builder.Build();
+        }
+
+        public (string[] ExactDomains, string[] SuffixDomains, string[] ExceptionExactDomains, string[] ExceptionSuffixDomains) ExportRules()
+        {
+            if (_nodes.Length == 0 || DomainCount == 0)
+            {
+                return ([], [], [], []);
+            }
+
+            var exact = new List<string>();
+            var suffixes = new List<string>();
+            var excExact = new List<string>();
+            var excSuffixes = new List<string>();
+
+            var buffer = new char[512];
+            var stack = new Stack<(int NodeIdx, int EdgeOffset, int TailWritePos)>();
+            stack.Push((0, 0, buffer.Length));
+
+            while (stack.Count > 0)
+            {
+                var (nodeIdx, edgeOffset, tailPos) = stack.Pop();
+                var node = _nodes[nodeIdx];
+                if (edgeOffset >= node.EdgeCount)
                 {
                     continue;
                 }
 
-                var nodeIdx = 0;
-                for (var i = span.Length - 1; i >= 0; i--)
+                // Re-push next sibling edge first (DFS)
+                if (edgeOffset + 1 < node.EdgeCount)
                 {
-                    var ch = AsciiToLower(span[i]);
-                    if (ch > 0x7F)
-                    {
-                        hasNonAscii = true;
-                    }
-
-                    var current = builders[nodeIdx];
-                    var childIdx = current.FindChild(ch);
-                    if (childIdx < 0)
-                    {
-                        childIdx = builders.Count;
-                        builders.Add(new BuildNode());
-                        current.AddChild(ch, childIdx);
-                        builders[nodeIdx] = current;
-                    }
-
-                    nodeIdx = childIdx;
+                    stack.Push((nodeIdx, edgeOffset + 1, tailPos));
                 }
 
-                var terminalNode = builders[nodeIdx];
-                var isNewTerminal = (terminalNode.Flags & (TrieNodeFlags.Terminal | TrieNodeFlags.AllowTerminal)) == 0;
-                if (isNewTerminal)
+                var edgeIndex = node.EdgeStart + edgeOffset;
+                var edgeChar = _hasNonAscii
+                    ? _unicodeEdgeKeys[edgeIndex]
+                    : (char)_asciiEdgeKeys[edgeIndex];
+                var childIdx = _edgeChildren[edgeIndex];
+                var childNode = _nodes[childIdx];
+
+                var needed = 1 + childNode.RadixLength;
+                var newPos = tailPos - needed;
+                if (newPos < 0)
                 {
-                    domainCount++;
+                    var oldTailLen = buffer.Length - tailPos;
+                    var grown = new char[Math.Max(buffer.Length * 2, oldTailLen + needed + 128)];
+                    Array.Copy(buffer, tailPos, grown, grown.Length - oldTailLen, oldTailLen);
+                    tailPos = grown.Length - oldTailLen;
+                    buffer = grown;
+                    newPos = tailPos - needed;
                 }
 
-                if (pattern.IsException)
+                // Prepend radix bytes (stored in forward order) + edgeChar to the left of tailPos.
+                var writeIdx = tailPos - 1;
+                buffer[writeIdx] = edgeChar;
+                int radixLen = childNode.RadixLength;
+                if (radixLen > 0)
                 {
-                    terminalNode.Flags |= TrieNodeFlags.AllowTerminal;
-                    if (pattern.MatchSubdomains)
+                    var radixStart = childNode.RadixStart;
+                    for (var r = radixLen - 1; r >= 0; r--)
                     {
-                        terminalNode.Flags |= TrieNodeFlags.AllowSubdomains;
-                    }
-                }
-                else
-                {
-                    terminalNode.Flags |= TrieNodeFlags.Terminal;
-                    if (pattern.MatchSubdomains)
-                    {
-                        terminalNode.Flags |= TrieNodeFlags.MatchSubdomains;
+                        buffer[--writeIdx] = (char)_radixBytes[radixStart + r];
                     }
                 }
 
-                builders[nodeIdx] = terminalNode;
-            }
-
-            if (domainCount == 0)
-            {
-                return Empty;
-            }
-
-            var nodes = new List<TrieNode>(Math.Max(16, builders.Count / 2))
-            {
-                default,
-            };
-            var edgeChildrenList = new List<int>(Math.Max(16, builders.Count / 2));
-            var asciiKeyList = hasNonAscii ? null : new List<byte>(Math.Max(16, builders.Count / 2));
-            var unicodeKeyList = hasNonAscii ? new List<char>(Math.Max(16, builders.Count / 2)) : null;
-            var radixList = new List<byte>(Math.Max(32, builders.Count / 2));
-            Span<byte> chainBuffer = stackalloc byte[MaxRadixSegmentLength];
-
-            var queue = new Queue<(int DstNodeIdx, int SrcBuilderIdx, int RadixStart, byte RadixLen)>();
-            queue.Enqueue((0, 0, 0, 0));
-
-            while (queue.Count > 0)
-            {
-                var (dstNodeIdx, srcBuilderIdx, radixStart, radixLen) = queue.Dequeue();
-                var builder = builders[srcBuilderIdx];
-                var edgeStart = edgeChildrenList.Count;
-                var edgeCount = builder.EdgeCount;
-
-                if (edgeCount > 0)
+                var flags = childNode.Flags;
+                if ((flags & TrieNodeFlags.Terminal) != 0)
                 {
-                    builder.SortEdges();
-                    for (var i = 0; i < edgeCount; i++)
+                    var domain = new string(buffer.AsSpan(newPos));
+                    if ((flags & TrieNodeFlags.MatchSubdomains) != 0)
                     {
-                        var edge = builder.GetEdge(i);
-                        var currBuilderIdx = edge.ChildIndex;
-                        var chainLen = 0;
-
-                        // Compress single-child non-dot ASCII chains inside a label into a forward radix tail
-                        // so label matching runs as one SIMD/SWAR compare without changing terminal/subdomain semantics.
-                        while (edge.Key != '.'
-                            && edge.Key <= 0x7F
-                            && builders[currBuilderIdx].Flags == TrieNodeFlags.None
-                            && builders[currBuilderIdx].EdgeCount == 1
-                            && chainLen < MaxRadixSegmentLength)
-                        {
-                            var nextEdge = builders[currBuilderIdx].GetSingleEdge();
-                            if (nextEdge.Key == '.' || nextEdge.Key > 0x7F)
-                            {
-                                break;
-                            }
-
-                            chainBuffer[chainLen++] = (byte)nextEdge.Key;
-                            currBuilderIdx = nextEdge.ChildIndex;
-                        }
-
-                        var childRadixStart = 0;
-                        if (chainLen > 0)
-                        {
-                            childRadixStart = radixList.Count;
-                            for (var r = chainLen - 1; r >= 0; r--)
-                            {
-                                radixList.Add(chainBuffer[r]);
-                            }
-                        }
-
-                        var childDstIdx = nodes.Count;
-                        nodes.Add(default);
-
-                        if (hasNonAscii)
-                        {
-                            unicodeKeyList!.Add(edge.Key);
-                        }
-                        else
-                        {
-                            asciiKeyList!.Add((byte)edge.Key);
-                        }
-
-                        edgeChildrenList.Add(childDstIdx);
-                        queue.Enqueue((childDstIdx, currBuilderIdx, childRadixStart, (byte)chainLen));
+                        suffixes.Add(domain);
+                    }
+                    else
+                    {
+                        exact.Add(domain);
                     }
                 }
 
-                nodes[dstNodeIdx] = new TrieNode(edgeStart, radixStart, (ushort)edgeCount, radixLen, builder.Flags);
+                if ((flags & TrieNodeFlags.AllowTerminal) != 0)
+                {
+                    var domain = new string(buffer.AsSpan(newPos));
+                    if ((flags & TrieNodeFlags.AllowSubdomains) != 0)
+                    {
+                        excSuffixes.Add(domain);
+                    }
+                    else
+                    {
+                        excExact.Add(domain);
+                    }
+                }
+
+                if (childNode.EdgeCount > 0)
+                {
+                    stack.Push((childIdx, 0, newPos));
+                }
             }
 
-            var paddedRadix = new byte[radixList.Count + SimdBytePadding];
-            radixList.CopyTo(paddedRadix);
-
-            byte[] asciiKeys;
-            char[] unicodeKeys;
-            if (hasNonAscii)
-            {
-                asciiKeys = [];
-                unicodeKeys = new char[unicodeKeyList!.Count];
-                unicodeKeyList.CopyTo(unicodeKeys);
-            }
-            else
-            {
-                asciiKeys = new byte[asciiKeyList!.Count + SimdBytePadding];
-                asciiKeyList.CopyTo(asciiKeys);
-                unicodeKeys = [];
-            }
-
-            return new FlatDomainTrie(
-                nodes.ToArray(),
-                asciiKeys,
-                unicodeKeys,
-                edgeChildrenList.ToArray(),
-                paddedRadix,
-                hasNonAscii,
-                domainCount);
+            return ([.. exact], [.. suffixes], [.. excExact], [.. excSuffixes]);
         }
 
         public bool IsMatch(ReadOnlySpan<string> labels)
@@ -937,49 +875,484 @@ namespace Mendako.Dns.Filtering
             return (uint)(b - 'A') <= ('Z' - 'A') ? (byte)(b | 0x20) : b;
         }
 
-        private struct BuildNode
+        /// <summary>
+        /// Streaming, zero-GC-pointer builder backed by <see cref="ArrayPool{T}"/> SOH chunks.
+        /// Eliminates per-node heap list allocations and LOH resizing spikes during large blocklist compilation.
+        /// </summary>
+        public sealed class Builder : IDisposable
         {
-            private List<BuildEdge>? _edges;
+            private const int NodeChunkShift = 12; // 4096 * 8B = 32 KB (SOH)
+            private const int NodeChunkSize = 1 << NodeChunkShift;
+            private const int NodeChunkMask = NodeChunkSize - 1;
 
-            public TrieNodeFlags Flags;
+            private const int EdgeChunkShift = 12; // 4096 * 12B = 48 KB (SOH)
+            private const int EdgeChunkSize = 1 << EdgeChunkShift;
+            private const int EdgeChunkMask = EdgeChunkSize - 1;
 
-            public readonly int EdgeCount => _edges?.Count ?? 0;
-
-            public readonly int FindChild(char ch)
+            [StructLayout(LayoutKind.Sequential)]
+            private struct ArenaNode
             {
-                if (_edges is null)
+                public int FirstEdge;
+                public TrieNodeFlags Flags;
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct ArenaEdge
+            {
+                public int ChildIndex;
+                public int NextEdge;
+                public char Key;
+            }
+
+            private readonly record struct BfsQueueItem(int DstNodeIdx, int SrcBuilderIdx, int RadixStart, byte RadixLen);
+
+            private readonly List<ArenaNode[]> _nodeChunks = [];
+            private readonly List<ArenaEdge[]> _edgeChunks = [];
+            private int _nodeCount;
+            private int _edgeCount;
+            private int _domainCount;
+            private bool _hasNonAscii;
+            private BuildEdge[] _edgeScratch = new BuildEdge[128];
+            private bool _disposed;
+
+            public Builder()
+            {
+                AllocRootNode();
+            }
+
+            public void Reset()
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                _nodeCount = 0;
+                _edgeCount = 0;
+                _domainCount = 0;
+                _hasNonAscii = false;
+                AllocRootNode();
+            }
+
+            public void Add(ReadOnlySpan<char> domain, bool matchSubdomains, bool isException)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+
+                var span = domain.Trim().Trim('.');
+                if (span.IsEmpty)
                 {
-                    return -1;
+                    return;
                 }
 
-                for (var i = 0; i < _edges.Count; i++)
+                var nodeIdx = 0;
+                for (var i = span.Length - 1; i >= 0; i--)
                 {
-                    if (_edges[i].Key == ch)
+                    var ch = AsciiToLower(span[i]);
+                    if (ch > 0x7F)
                     {
-                        return _edges[i].ChildIndex;
+                        _hasNonAscii = true;
+                    }
+
+                    ref var node = ref GetNodeRef(nodeIdx);
+                    var edgeIdx = node.FirstEdge;
+                    var childIdx = -1;
+                    while (edgeIdx >= 0)
+                    {
+                        ref readonly var edge = ref GetEdgeRef(edgeIdx);
+                        if (edge.Key == ch)
+                        {
+                            childIdx = edge.ChildIndex;
+                            break;
+                        }
+
+                        edgeIdx = edge.NextEdge;
+                    }
+
+                    if (childIdx < 0)
+                    {
+                        childIdx = AllocNode();
+                        ref var parentNode = ref GetNodeRef(nodeIdx);
+                        var newEdgeIdx = AllocEdge(ch, childIdx, parentNode.FirstEdge);
+                        parentNode.FirstEdge = newEdgeIdx;
+                    }
+
+                    nodeIdx = childIdx;
+                }
+
+                ref var terminalNode = ref GetNodeRef(nodeIdx);
+                var isNewTerminal = (terminalNode.Flags & (TrieNodeFlags.Terminal | TrieNodeFlags.AllowTerminal)) == 0;
+                if (isNewTerminal)
+                {
+                    _domainCount++;
+                }
+
+                if (isException)
+                {
+                    terminalNode.Flags |= TrieNodeFlags.AllowTerminal;
+                    if (matchSubdomains)
+                    {
+                        terminalNode.Flags |= TrieNodeFlags.AllowSubdomains;
                     }
                 }
-
-                return -1;
-            }
-
-            public void AddChild(char ch, int childIndex)
-            {
-                _edges ??= new List<BuildEdge>(2);
-                _edges.Add(new BuildEdge(ch, childIndex));
-            }
-
-            public readonly void SortEdges()
-            {
-                if (_edges is { Count: > 1 })
+                else
                 {
-                    _edges.Sort(static (a, b) => a.Key.CompareTo(b.Key));
+                    terminalNode.Flags |= TrieNodeFlags.Terminal;
+                    if (matchSubdomains)
+                    {
+                        terminalNode.Flags |= TrieNodeFlags.MatchSubdomains;
+                    }
                 }
             }
 
-            public readonly BuildEdge GetEdge(int index) => _edges![index];
+            public FlatDomainTrie Build()
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
 
-            public readonly BuildEdge GetSingleEdge() => _edges![0];
+                if (_domainCount == 0)
+                {
+                    return Empty;
+                }
+
+                using var nodesOut = new PooledChunkList<TrieNode>(4096);
+                using var edgeChildrenOut = new PooledChunkList<int>(8192);
+                using var asciiKeysOut = new PooledChunkList<byte>(_hasNonAscii ? 16 : 16384);
+                using var unicodeKeysOut = new PooledChunkList<char>(_hasNonAscii ? 8192 : 16);
+                using var radixOut = new PooledChunkList<byte>(16384);
+                using var queue = new PooledChunkQueue<BfsQueueItem>(4096);
+
+                nodesOut.Add(default);
+                queue.Enqueue(new BfsQueueItem(0, 0, 0, 0));
+                Span<byte> chainBuffer = stackalloc byte[MaxRadixSegmentLength];
+
+                while (queue.TryDequeue(out var item))
+                {
+                    ref readonly var srcNode = ref GetNodeRef(item.SrcBuilderIdx);
+                    var edgeStart = edgeChildrenOut.Count;
+
+                    var edgeCount = 0;
+                    var eIdx = srcNode.FirstEdge;
+                    while (eIdx >= 0)
+                    {
+                        ref readonly var edge = ref GetEdgeRef(eIdx);
+                        if (edgeCount == _edgeScratch.Length)
+                        {
+                            Array.Resize(ref _edgeScratch, _edgeScratch.Length * 2);
+                        }
+
+                        _edgeScratch[edgeCount++] = new BuildEdge(edge.Key, edge.ChildIndex);
+                        eIdx = edge.NextEdge;
+                    }
+
+                    if (edgeCount > 1)
+                    {
+                        Array.Sort(_edgeScratch, 0, edgeCount, BuildEdgeComparer.Instance);
+                    }
+
+                    for (var i = 0; i < edgeCount; i++)
+                    {
+                        var edge = _edgeScratch[i];
+                        var currBuilderIdx = edge.ChildIndex;
+                        var chainLen = 0;
+
+                        while (edge.Key != '.' && edge.Key <= 0x7F && chainLen < MaxRadixSegmentLength)
+                        {
+                            ref readonly var currNode = ref GetNodeRef(currBuilderIdx);
+                            if (currNode.Flags != TrieNodeFlags.None || currNode.FirstEdge < 0)
+                            {
+                                break;
+                            }
+
+                            ref readonly var onlyEdge = ref GetEdgeRef(currNode.FirstEdge);
+                            if (onlyEdge.NextEdge >= 0 || onlyEdge.Key == '.' || onlyEdge.Key > 0x7F)
+                            {
+                                break;
+                            }
+
+                            chainBuffer[chainLen++] = (byte)onlyEdge.Key;
+                            currBuilderIdx = onlyEdge.ChildIndex;
+                        }
+
+                        var childRadixStart = 0;
+                        if (chainLen > 0)
+                        {
+                            childRadixStart = radixOut.Count;
+                            for (var r = chainLen - 1; r >= 0; r--)
+                            {
+                                radixOut.Add(chainBuffer[r]);
+                            }
+                        }
+
+                        var childDstIdx = nodesOut.Count;
+                        nodesOut.Add(default);
+
+                        if (_hasNonAscii)
+                        {
+                            unicodeKeysOut.Add(edge.Key);
+                        }
+                        else
+                        {
+                            asciiKeysOut.Add((byte)edge.Key);
+                        }
+
+                        edgeChildrenOut.Add(childDstIdx);
+                        queue.Enqueue(new BfsQueueItem(childDstIdx, currBuilderIdx, childRadixStart, (byte)chainLen));
+                    }
+
+                    nodesOut[item.DstNodeIdx] = new TrieNode(edgeStart, item.RadixStart, (ushort)edgeCount, item.RadixLen, srcNode.Flags);
+                }
+
+                // Release BFS queue before allocating final output arrays.
+                queue.Dispose();
+
+                var finalNodes = nodesOut.ToArray(padding: 0);
+                var finalEdgeChildren = edgeChildrenOut.ToArray(padding: 0);
+                var finalRadix = radixOut.ToArray(padding: SimdBytePadding);
+
+                byte[] asciiKeys;
+                char[] unicodeKeys;
+                if (_hasNonAscii)
+                {
+                    asciiKeys = [];
+                    unicodeKeys = unicodeKeysOut.ToArray(padding: 0);
+                }
+                else
+                {
+                    asciiKeys = asciiKeysOut.ToArray(padding: SimdBytePadding);
+                    unicodeKeys = [];
+                }
+
+                return new FlatDomainTrie(
+                    finalNodes,
+                    asciiKeys,
+                    unicodeKeys,
+                    finalEdgeChildren,
+                    finalRadix,
+                    _hasNonAscii,
+                    _domainCount);
+            }
+
+            public void Dispose()
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                for (var i = 0; i < _nodeChunks.Count; i++)
+                {
+                    ArrayPool<ArenaNode>.Shared.Return(_nodeChunks[i]);
+                }
+                _nodeChunks.Clear();
+
+                for (var i = 0; i < _edgeChunks.Count; i++)
+                {
+                    ArrayPool<ArenaEdge>.Shared.Return(_edgeChunks[i]);
+                }
+                _edgeChunks.Clear();
+            }
+
+            private void AllocRootNode()
+            {
+                var idx = AllocNode();
+                if (idx != 0)
+                {
+                    throw new InvalidOperationException("Root node index must be zero.");
+                }
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private int AllocNode()
+            {
+                var idx = _nodeCount++;
+                var chunkIdx = idx >> NodeChunkShift;
+                if (chunkIdx >= _nodeChunks.Count)
+                {
+                    _nodeChunks.Add(ArrayPool<ArenaNode>.Shared.Rent(NodeChunkSize));
+                }
+
+                ref var slot = ref _nodeChunks[chunkIdx][idx & NodeChunkMask];
+                slot.FirstEdge = -1;
+                slot.Flags = TrieNodeFlags.None;
+                return idx;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private int AllocEdge(char key, int childIndex, int nextEdge)
+            {
+                var idx = _edgeCount++;
+                var chunkIdx = idx >> EdgeChunkShift;
+                if (chunkIdx >= _edgeChunks.Count)
+                {
+                    _edgeChunks.Add(ArrayPool<ArenaEdge>.Shared.Rent(EdgeChunkSize));
+                }
+
+                ref var slot = ref _edgeChunks[chunkIdx][idx & EdgeChunkMask];
+                slot.Key = key;
+                slot.ChildIndex = childIndex;
+                slot.NextEdge = nextEdge;
+                return idx;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private ref ArenaNode GetNodeRef(int index) =>
+                ref _nodeChunks[index >> NodeChunkShift][index & NodeChunkMask];
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            private ref ArenaEdge GetEdgeRef(int index) =>
+                ref _edgeChunks[index >> EdgeChunkShift][index & EdgeChunkMask];
+
+            private sealed class BuildEdgeComparer : IComparer<BuildEdge>
+            {
+                public static readonly BuildEdgeComparer Instance = new();
+
+                public int Compare(BuildEdge x, BuildEdge y) => x.Key.CompareTo(y.Key);
+            }
+        }
+
+        private sealed class PooledChunkList<T>(int chunkSize) : IDisposable
+        {
+            private readonly List<T[]> _chunks = [];
+            private int _count;
+            private bool _disposed;
+
+            public int Count => _count;
+
+            public T this[int index]
+            {
+                [MethodImpl(MethodImplOptions.AggressiveInlining)]
+                get => _chunks[index / chunkSize][index % chunkSize];
+                [MethodImpl(MethodImplOptions.AggressiveInlining)]
+                set => _chunks[index / chunkSize][index % chunkSize] = value;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public void Add(T item)
+            {
+                var idx = _count++;
+                var chunkIdx = idx / chunkSize;
+                if (chunkIdx >= _chunks.Count)
+                {
+                    _chunks.Add(ArrayPool<T>.Shared.Rent(chunkSize));
+                }
+
+                _chunks[chunkIdx][idx % chunkSize] = item;
+            }
+
+            public T[] ToArray(int padding)
+            {
+                if (_count == 0 && padding == 0)
+                {
+                    return [];
+                }
+
+                var result = new T[_count + padding];
+                var remaining = _count;
+                var dstOffset = 0;
+                for (var c = 0; c < _chunks.Count && remaining > 0; c++)
+                {
+                    var take = Math.Min(chunkSize, remaining);
+                    Array.Copy(_chunks[c], 0, result, dstOffset, take);
+                    dstOffset += take;
+                    remaining -= take;
+                }
+
+                return result;
+            }
+
+            public void Dispose()
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                for (var i = 0; i < _chunks.Count; i++)
+                {
+                    ArrayPool<T>.Shared.Return(_chunks[i]);
+                }
+
+                _chunks.Clear();
+            }
+        }
+
+        private sealed class PooledChunkQueue<T>(int chunkSize) : IDisposable
+        {
+            private readonly Queue<T[]> _chunks = new();
+            private T[]? _headChunk;
+            private int _headOffset;
+            private T[]? _tailChunk;
+            private int _tailOffset;
+            private int _count;
+            private bool _disposed;
+
+            public void Enqueue(T item)
+            {
+                if (_tailChunk is null || _tailOffset >= chunkSize)
+                {
+                    var next = ArrayPool<T>.Shared.Rent(chunkSize);
+                    if (_headChunk is null)
+                    {
+                        _headChunk = next;
+                        _headOffset = 0;
+                    }
+                    else
+                    {
+                        _chunks.Enqueue(next);
+                    }
+
+                    _tailChunk = next;
+                    _tailOffset = 0;
+                }
+
+                _tailChunk[_tailOffset++] = item;
+                _count++;
+            }
+
+            public bool TryDequeue(out T item)
+            {
+                if (_count == 0 || _headChunk is null)
+                {
+                    item = default!;
+                    return false;
+                }
+
+                item = _headChunk[_headOffset++];
+                _count--;
+
+                if (_headOffset >= chunkSize && _chunks.Count > 0)
+                {
+                    ArrayPool<T>.Shared.Return(_headChunk);
+                    _headChunk = _chunks.Dequeue();
+                    _headOffset = 0;
+                }
+                else if (_count == 0)
+                {
+                    _headOffset = 0;
+                    _tailOffset = 0;
+                }
+
+                return true;
+            }
+
+            public void Dispose()
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                if (_headChunk is not null)
+                {
+                    ArrayPool<T>.Shared.Return(_headChunk);
+                    _headChunk = null;
+                }
+
+                while (_chunks.Count > 0)
+                {
+                    ArrayPool<T>.Shared.Return(_chunks.Dequeue());
+                }
+
+                _tailChunk = null;
+            }
         }
     }
 }
