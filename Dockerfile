@@ -43,9 +43,11 @@ ENV Ingress__KestrelHttpsPort=5443
 ENV Ingress__KestrelUdsPath=/tmp/mendako-kestrel.sock
 ENV ASPNETCORE_Kestrel__Certificates__Default__Path=/https/aspnetapp.pfx
 ENV ASPNETCORE_Kestrel__Certificates__Default__Password=mendako
+ENV CORECLR_ENABLE_PROFILING=1
 ENV CORECLR_PROFILER={36032161-FFC0-4B61-B559-F6C5D41BAE5A}
 ENV CORECLR_NEWRELIC_HOME=/usr/local/newrelic-dotnet-agent
 ENV CORECLR_PROFILER_PATH=/usr/local/newrelic-dotnet-agent/libNewRelicProfiler.so
+ENV NEW_RELIC_LICENSE_KEY=eu01x0cef00c52cff07b0cb9adef0970c061NRAL
 ENV NEW_RELIC_APP_NAME=mendako
 ENV NEWRELIC_LOG_DIRECTORY=/tmp/newrelic-logs
 
