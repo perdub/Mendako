@@ -309,6 +309,45 @@ namespace tests.Dns
                 Assert.True(store.IsMatch("Unified Config", "www.youtube.com"));
                 Assert.False(store.IsMatch("Unified Config", "studio.youtube.com"));
                 Assert.True(store.IsMatch("Unified Config", "ads.doubleclick.test"));
+
+                // Test streaming reader parity (>32KB chunk boundary), on-demand ExportRules, and multi-list inheritance
+                var longContent = new System.Text.StringBuilder();
+                var expectedList = new List<DomainPattern>();
+                for (var idx = 0; idx < 2500; idx++)
+                {
+                    var line = (idx % 3) switch
+                    {
+                        0 => $"domain:stream{idx}.zone.test",
+                        1 => $"full:exact{idx}.zone.test",
+                        _ => $"@@||safe{idx}.zone.test^",
+                    };
+                    longContent.AppendLine(line);
+                    if (DomainListParser.TryParseLine(line, defaultMatchSubdomains: false, out var parsed, includeExceptions: true))
+                    {
+                        expectedList.Add(parsed);
+                    }
+                }
+
+                using var streamBuilder = new FlatDomainTrie.Builder();
+                using (var sr = new StringReader(longContent.ToString()))
+                {
+                    DomainListParser.ParseReaderInto(sr, streamBuilder, defaultMatchSubdomains: false, includeExceptions: true);
+                }
+
+                var streamedTrie = streamBuilder.Build();
+                var patternTrie = FlatDomainTrie.Build(expectedList);
+                Assert.Equal(patternTrie.DomainCount, streamedTrie.DomainCount);
+                Assert.True(streamedTrie.IsMatch("sub.stream1200.zone.test"));
+                Assert.True(streamedTrie.IsMatch("exact1201.zone.test"));
+                Assert.False(streamedTrie.IsMatch("sub.exact1201.zone.test"));
+                Assert.False(streamedTrie.IsMatch("sub.safe1202.zone.test"));
+
+                var expectedExport = DomainListStore.BuildExportedRules(Guid.NewGuid(), "ExportTest", expectedList);
+                var (exExact, exSuffix, exExcExact, exExcSuffix) = streamedTrie.ExportRules();
+                Assert.Equal(expectedExport.ExactDomains.OrderBy(x => x), exExact.OrderBy(x => x));
+                Assert.Equal(expectedExport.SuffixDomains.OrderBy(x => x), exSuffix.OrderBy(x => x));
+                Assert.Equal(expectedExport.ExceptionExactDomains.OrderBy(x => x), exExcExact.OrderBy(x => x));
+                Assert.Equal(expectedExport.ExceptionSuffixDomains.OrderBy(x => x), exExcSuffix.OrderBy(x => x));
             }
             finally
             {

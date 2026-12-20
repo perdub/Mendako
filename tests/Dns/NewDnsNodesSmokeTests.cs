@@ -204,11 +204,9 @@ namespace tests.Dns
             var upstream = new StubUpstreamScript();
             var limiter = new DnsRateLimitNode
             {
-                RequestsPerWindow = 2,
-                WindowSeconds = 60,
-                Scope = RateLimitScope.ClientIp,
-                Action = RateLimitAction.Refuse,
-                IgnoreLoopback = false,
+                RequestsPerSecond = 2,
+                Burst = 2,
+                IPv4PrefixLength = 32,
                 Next = upstream,
             };
 
