@@ -16,17 +16,18 @@ RUN groupadd --system --gid 10001 mendako \
 RUN apt-get update && apt-get install -y --no-install-recommends \
         wget \
         ca-certificates \
-        gnupg \
         libcap2-bin \
     && . /etc/os-release \
     && wget -q "https://packages.microsoft.com/config/${ID}/${VERSION_ID}/packages-microsoft-prod.deb" -O /tmp/packages-microsoft-prod.deb \
     && dpkg -i /tmp/packages-microsoft-prod.deb \
     && rm -f /tmp/packages-microsoft-prod.deb \
-    && mkdir -p /usr/share/keyrings \
-    && wget -qO- https://download.newrelic.com/548C16BF.gpg | gpg --dearmor -o /usr/share/keyrings/newrelic.gpg \
-    && echo 'deb [signed-by=/usr/share/keyrings/newrelic.gpg] http://apt.newrelic.com/debian/ newrelic non-free' > /etc/apt/sources.list.d/newrelic.list \
     && apt-get update \
-    && apt-get install -y --no-install-recommends libmsquic gosu iproute2 ndppd newrelic-dotnet-agent \
+    && apt-get install -y --no-install-recommends libmsquic gosu iproute2 ndppd \
+    && NR_ARCH="$(dpkg --print-architecture)" \
+    && wget -q "https://download.newrelic.com/dot_net_agent/latest_release/newrelic-dotnet-agent_${NR_ARCH}.tar.gz" -O /tmp/newrelic-dotnet-agent.tar.gz \
+    && tar -xzf /tmp/newrelic-dotnet-agent.tar.gz -C /usr/local \
+    && rm -f /tmp/newrelic-dotnet-agent.tar.gz \
+    && test -f /usr/local/newrelic-dotnet-agent/libNewRelicProfiler.so \
     && setcap 'cap_net_bind_service=+ep' "$(readlink -f "$(command -v dotnet)")" \
     && if [ -f /etc/ca-certificates.conf ]; then \
          sed -i 's|^mozilla/ISRG_Root_X2\.crt$|!mozilla/ISRG_Root_X2.crt|' /etc/ca-certificates.conf; \
