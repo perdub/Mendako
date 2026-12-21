@@ -227,6 +227,9 @@ namespace Mendako.Repositories
             static string ReadStr(Dictionary<string, string?> m, string k, string def) =>
                 m.TryGetValue(k, out var v) && !string.IsNullOrWhiteSpace(v) ? v.Trim() : def;
 
+            static string ReadListenEndpoint(Dictionary<string, string?> m, string k, string def) =>
+                m.TryGetValue(k, out var v) && v is not null ? v.Trim() : def;
+
             static int ReadInt(Dictionary<string, string?> m, string k, int def) =>
                 m.TryGetValue(k, out var v) && int.TryParse(v, out var n) ? n : def;
 
@@ -239,9 +242,9 @@ namespace Mendako.Repositories
 
             return new IngressSettingsDto(
                 Enabled: ReadBool(map, EnabledKey, true),
-                HttpListen: ReadStr(map, HttpListenKey, "[::]:80"),
-                TlsListen: ReadStr(map, TlsListenKey, "[::]:443"),
-                QuicListen: ReadStr(map, QuicListenKey, "[::]:443"),
+                HttpListen: ReadListenEndpoint(map, HttpListenKey, "[::]:80"),
+                TlsListen: ReadListenEndpoint(map, TlsListenKey, "[::]:443"),
+                QuicListen: ReadListenEndpoint(map, QuicListenKey, "[::]:443"),
                 EmptySniAction: ReadStr(map, EmptySniActionKey, "kestrel"),
                 EmptySniTarget: map.TryGetValue(EmptySniTargetKey, out var est) && !string.IsNullOrWhiteSpace(est) ? est.Trim() : null,
                 DefaultPolicy: ReadStr(map, DefaultPolicyKey, "kestrel"),

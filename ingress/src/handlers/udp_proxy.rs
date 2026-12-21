@@ -553,7 +553,7 @@ async fn handle_client_quic_handshake(
     });
 }
 
-async fn send_udp_with_src(
+pub(crate) async fn send_udp_with_src(
     socket: &UdpSocket,
     payload: &[u8],
     peer_addr: SocketAddr,
@@ -657,7 +657,7 @@ fn send_to_pktinfo_v6(
     }
 }
 
-fn enable_udp_pktinfo(std_sock: &std::net::UdpSocket) {
+pub(crate) fn enable_udp_pktinfo(std_sock: &std::net::UdpSocket) {
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
@@ -686,7 +686,7 @@ fn enable_udp_pktinfo(std_sock: &std::net::UdpSocket) {
     }
 }
 
-async fn recv_udp_with_dst(
+pub(crate) async fn recv_udp_with_dst(
     socket: &UdpSocket,
     buf: &mut [u8],
     fallback_local: SocketAddr,
