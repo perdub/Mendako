@@ -152,8 +152,29 @@ impl EdgeResolver {
         }
 
         if filtered.len() > 1 {
-            let rot = self.rr_counter.fetch_add(1, Ordering::Relaxed) % filtered.len();
-            filtered.rotate_left(rot);
+            // Preserve IPv4 priority while load-balancing within each address family
+            // so Happy Eyeballs tries a fresh IPv4 endpoint first without randomly stalling on IPv6.
+            let mut v4: Vec<SocketAddr> = filtered.iter().copied().filter(|a| a.is_ipv4()).collect();
+            let mut v6: Vec<SocketAddr> = filtered.iter().copied().filter(|a| a.is_ipv6()).collect();
+            let rot = self.rr_counter.fetch_add(1, Ordering::Relaxed);
+            if v4.len() > 1 {
+                let r4 = rot % v4.len();
+                v4.rotate_left(r4);
+            }
+            if v6.len() > 1 {
+                let r6 = rot % v6.len();
+                v6.rotate_left(r6);
+            }
+            filtered.clear();
+            let max_len = v4.len().max(v6.len());
+            for i in 0..max_len {
+                if let Some(&addr4) = v4.get(i) {
+                    filtered.push(addr4);
+                }
+                if let Some(&addr6) = v6.get(i) {
+                    filtered.push(addr6);
+                }
+            }
         }
 
         Ok(filtered)

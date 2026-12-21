@@ -25,7 +25,7 @@ use crate::handlers::proxy_proto::encode_proxy_protocol_header;
 use crate::handlers::socks5::socks5_connect_domain;
 use crate::protocol::http::{parse_http_head, HttpHeadParseResult};
 use crate::protocol::tls::{parse_tls_record_client_hello, ClientHelloParseResult};
-use crate::resolver::{build_blocked_ip_set, EdgeResolver};
+use crate::resolver::EdgeResolver;
 use crate::telemetry::{TelemetryHub, TrafficEvent};
 
 pub fn spawn_tcp_listener(
@@ -138,6 +138,92 @@ pub async fn connect_tcp_with_options(
     }
 
     Ok(stream)
+}
+
+pub async fn connect_tcp_happy_eyeballs(
+    addrs: &[SocketAddr],
+    outbound_bind: Option<&str>,
+    connect_timeout: Duration,
+) -> io::Result<TcpStream> {
+    if addrs.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::NotConnected, "No upstream reachable"));
+    }
+    if addrs.len() == 1 {
+        return connect_tcp_with_options(addrs[0], outbound_bind, connect_timeout, true, true).await;
+    }
+
+    const STAGGER: Duration = Duration::from_millis(150);
+    let max_candidates = addrs.len().min(6);
+    let bind_owned = outbound_bind.map(str::to_string);
+    let mut join_set: tokio::task::JoinSet<io::Result<TcpStream>> = tokio::task::JoinSet::new();
+    let mut next_idx = 0usize;
+    let mut last_err: Option<io::Error> = None;
+
+    // Launch primary address immediately.
+    let first_addr = addrs[next_idx];
+    next_idx += 1;
+    let first_bind = bind_owned.clone();
+    join_set.spawn(async move {
+        connect_tcp_with_options(first_addr, first_bind.as_deref(), connect_timeout, true, true).await
+    });
+
+    let stagger_sleep = tokio::time::sleep(STAGGER);
+    tokio::pin!(stagger_sleep);
+
+    loop {
+        if next_idx < max_candidates {
+            tokio::select! {
+                res = join_set.join_next() => {
+                    match res {
+                        Some(Ok(Ok(stream))) => {
+                            join_set.abort_all();
+                            return Ok(stream);
+                        }
+                        Some(Ok(Err(err))) => {
+                            last_err = Some(err);
+                            // Previous candidate failed fast; start next candidate immediately.
+                            let addr = addrs[next_idx];
+                            next_idx += 1;
+                            let b = bind_owned.clone();
+                            join_set.spawn(async move {
+                                connect_tcp_with_options(addr, b.as_deref(), connect_timeout, true, true).await
+                            });
+                            stagger_sleep.as_mut().reset(tokio::time::Instant::now() + STAGGER);
+                        }
+                        Some(Err(join_err)) => {
+                            last_err = Some(io::Error::other(join_err.to_string()));
+                        }
+                        None => break,
+                    }
+                }
+                () = &mut stagger_sleep => {
+                    let addr = addrs[next_idx];
+                    next_idx += 1;
+                    let b = bind_owned.clone();
+                    join_set.spawn(async move {
+                        connect_tcp_with_options(addr, b.as_deref(), connect_timeout, true, true).await
+                    });
+                    stagger_sleep.as_mut().reset(tokio::time::Instant::now() + STAGGER);
+                }
+            }
+        } else {
+            match join_set.join_next().await {
+                Some(Ok(Ok(stream))) => {
+                    join_set.abort_all();
+                    return Ok(stream);
+                }
+                Some(Ok(Err(err))) => {
+                    last_err = Some(err);
+                }
+                Some(Err(join_err)) => {
+                    last_err = Some(io::Error::other(join_err.to_string()));
+                }
+                None => break,
+            }
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "No upstream reachable")))
 }
 
 async fn handle_tcp_connection(
@@ -330,7 +416,6 @@ async fn handle_tcp_connection(
                 return;
             }
 
-            let blocked_ips = build_blocked_ip_set(&table.config.blocked_origin_ips);
             let res = forward_to_target(
                 &mut client,
                 &peek_buf,
@@ -345,7 +430,7 @@ async fn handle_tcp_connection(
                 Duration::from_secs(connect_timeout_secs),
                 Duration::from_secs(idle_timeout_secs),
                 true,
-                &blocked_ips,
+                &table.blocked_origin_ips,
                 &resolver,
                 &telemetry,
                 &cancel,
@@ -460,27 +545,7 @@ async fn forward_to_target(
         .await
         .map_err(|e| io::Error::other(e.to_string()))?;
 
-    let mut last_err = None;
-    let mut connected: Option<TcpStream> = None;
-
-    for addr in addrs {
-        match connect_tcp_with_options(addr, outbound_bind, connect_timeout, true, true).await {
-            Ok(stream) => {
-                connected = Some(stream);
-                break;
-            }
-            Err(e) => {
-                last_err = Some(e);
-            }
-        }
-    }
-
-    let mut upstream = match connected {
-        Some(stream) => stream,
-        None => {
-            return Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "No upstream reachable")));
-        }
-    };
+    let mut upstream = connect_tcp_happy_eyeballs(&addrs, outbound_bind, connect_timeout).await?;
 
     if mode == RouteTargetMode::Socks5 {
         let host = server_name.ok_or_else(|| {

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use regex::{RegexBuilder, RegexSet, RegexSetBuilder};
@@ -420,6 +421,7 @@ pub struct CompiledSniRule {
 #[derive(Debug)]
 pub struct RouterTable {
     pub config: Arc<EdgeConfig>,
+    pub blocked_origin_ips: Arc<HashSet<IpAddr>>,
     regex_set: RegexSet,
     domain_lists: HashMap<String, CompiledDomainList>,
     rules: Vec<CompiledSniRule>,
@@ -480,8 +482,13 @@ impl RouterTable {
             .map(|(k, v)| (k.clone(), CompiledDomainList::from_config(v)))
             .collect();
 
+        let blocked_origin_ips = Arc::new(crate::resolver::build_blocked_ip_set(
+            &config.blocked_origin_ips,
+        ));
+
         Ok(Self {
             config: Arc::new(config),
+            blocked_origin_ips,
             regex_set,
             domain_lists,
             rules: active_rules,

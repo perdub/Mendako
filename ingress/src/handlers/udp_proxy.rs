@@ -20,7 +20,7 @@ use crate::protocol::quic::{
     extract_initial_crypto_from_datagram, peek_initial_dcid, CryptoStreamReassembler,
 };
 use crate::protocol::tls::ClientHelloParseResult;
-use crate::resolver::{build_blocked_ip_set, EdgeResolver};
+use crate::resolver::EdgeResolver;
 use crate::telemetry::{TelemetryHub, TrafficEvent};
 
 struct UdpNatSession {
@@ -95,6 +95,7 @@ pub fn spawn_quic_listener(
 
     let sessions: Arc<DashMap<SocketAddr, Arc<UdpNatSession>>> = Arc::new(DashMap::new());
     let pending: Arc<DashMap<Vec<u8>, PendingQuicInitial>> = Arc::new(DashMap::new());
+    let in_flight_clients: Arc<DashMap<SocketAddr, Vec<Vec<u8>>>> = Arc::new(DashMap::new());
     let origin = Instant::now();
 
     // Sweeper task for incomplete QUIC Initial buffers (active sessions manage their own exact rule idle timeout)
@@ -142,6 +143,13 @@ pub fn spawn_quic_listener(
                                 continue;
                             }
 
+                            if let Some(mut queue) = in_flight_clients.get_mut(&client_addr) {
+                                if queue.len() < 16 {
+                                    queue.push(buf[..len].to_vec());
+                                }
+                                continue;
+                            }
+
                             let datagram = buf[..len].to_vec();
                             let router = Arc::clone(&router);
                             let resolver = Arc::clone(&resolver);
@@ -149,6 +157,7 @@ pub fn spawn_quic_listener(
                             let telemetry = telemetry.clone();
                             let sessions = Arc::clone(&sessions);
                             let pending = Arc::clone(&pending);
+                            let in_flight_clients = Arc::clone(&in_flight_clients);
                             let listener = Arc::clone(&listener);
                             let tracker_inner = tracker.clone();
                             let session_cancel = cancel.clone();
@@ -169,6 +178,7 @@ pub fn spawn_quic_listener(
                                     telemetry,
                                     sessions,
                                     pending,
+                                    in_flight_clients,
                                     tracker_inner,
                                     session_cancel,
                                 ).await;
@@ -202,6 +212,7 @@ async fn handle_new_quic_datagram(
     telemetry: TelemetryHub,
     sessions: Arc<DashMap<SocketAddr, Arc<UdpNatSession>>>,
     pending: Arc<DashMap<Vec<u8>, PendingQuicInitial>>,
+    in_flight_clients: Arc<DashMap<SocketAddr, Vec<Vec<u8>>>>,
     tracker: TaskTracker,
     cancel: CancellationToken,
 ) {
@@ -376,14 +387,32 @@ async fn handle_new_quic_datagram(
         return;
     }
 
-    let blocked_ips = if public_origin_only {
-        build_blocked_ip_set(&table.config.blocked_origin_ips)
+    // Mark this client_addr as in-flight while DNS resolution runs so concurrent
+    // QUIC retransmits or coalesced handshake datagrams are queued instead of dropped.
+    struct InFlightGuard<'a> {
+        map: &'a DashMap<SocketAddr, Vec<Vec<u8>>>,
+        addr: SocketAddr,
+    }
+    impl Drop for InFlightGuard<'_> {
+        fn drop(&mut self) {
+            self.map.remove(&self.addr);
+        }
+    }
+    in_flight_clients.entry(client_addr).or_default();
+    let _in_flight_guard = InFlightGuard {
+        map: &in_flight_clients,
+        addr: client_addr,
+    };
+
+    let empty_blocked: HashSet<IpAddr> = HashSet::new();
+    let blocked_ref = if public_origin_only {
+        &*table.blocked_origin_ips
     } else {
-        HashSet::new()
+        &empty_blocked
     };
     let current_resolver = resolver.load_full();
     let addrs = match current_resolver
-        .resolve_target(&target_str, 443, public_origin_only, &blocked_ips)
+        .resolve_target(&target_str, 443, public_origin_only, blocked_ref)
         .await
     {
         Ok(list) => list,
@@ -393,17 +422,27 @@ async fn handle_new_quic_datagram(
         }
     };
 
-    let Some(upstream_addr) = addrs.into_iter().next() else {
+    let mut upstream_sock_opt: Option<UdpSocket> = None;
+    let mut last_err = None;
+    for candidate in addrs {
+        match bind_ephemeral_udp_for_target(candidate, outbound_bind.as_deref()).await {
+            Ok(s) => {
+                upstream_sock_opt = Some(s);
+                break;
+            }
+            Err(err) => {
+                last_err = Some(err);
+            }
+        }
+    }
+
+    let Some(upstream_sock_raw) = upstream_sock_opt else {
+        if let Some(err) = last_err {
+            debug!(%client_addr, %target_str, error = %err, "QUIC upstream UDP bind failed");
+        }
         return;
     };
-
-    let upstream_sock = match bind_ephemeral_udp_for_target(upstream_addr, outbound_bind.as_deref()).await {
-        Ok(s) => Arc::new(s),
-        Err(err) => {
-            debug!(%client_addr, %upstream_addr, error = %err, "QUIC upstream UDP bind failed");
-            return;
-        }
-    };
+    let upstream_sock = Arc::new(upstream_sock_raw);
 
     let session = Arc::new(UdpNatSession {
         upstream_socket: Arc::clone(&upstream_sock),
@@ -431,7 +470,15 @@ async fn handle_new_quic_datagram(
         }
     }
 
-    // Reverse reader loop: upstream UDP -> main listener -> client_addr
+    if let Some((_, queued_pkts)) = in_flight_clients.remove(&client_addr) {
+        for pkt in queued_pkts {
+            if let Ok(sent) = upstream_sock.send(&pkt).await {
+                telemetry.counters.bytes_tx.fetch_add(sent as u64, Ordering::Relaxed);
+            }
+        }
+    }
+
+    // Reverse reader loop: upstream UDP -> main listener (preserving original local_dst_ip) -> client_addr
     tracker.spawn(async move {
         let mut rbuf = vec![0u8; 65535];
         let idle_ms = idle_timeout.as_millis() as u64;
@@ -454,7 +501,7 @@ async fn handle_new_quic_datagram(
                         Ok(n) => {
                             let ts = origin.elapsed().as_millis() as u64;
                             session.last_active_ms.store(ts, Ordering::Relaxed);
-                            if let Ok(sent) = listener.send_to(&rbuf[..n], client_addr).await {
+                            if let Ok(sent) = send_udp_with_src(&listener, &rbuf[..n], client_addr, local_dst_ip).await {
                                 telemetry.counters.bytes_rx.fetch_add(sent as u64, Ordering::Relaxed);
                             }
                         }
@@ -468,6 +515,110 @@ async fn handle_new_quic_datagram(
             telemetry.counters.active_udp_sessions.fetch_sub(1, Ordering::Relaxed);
         }
     });
+}
+
+async fn send_udp_with_src(
+    socket: &UdpSocket,
+    payload: &[u8],
+    peer_addr: SocketAddr,
+    src_ip: IpAddr,
+) -> io::Result<usize> {
+    #[cfg(unix)]
+    {
+        if !src_ip.is_unspecified() && !matches!(peer_addr, SocketAddr::V6(v6) if v6.ip().to_ipv4_mapped().is_some()) && src_ip.is_ipv6() && peer_addr.is_ipv6() {
+            use std::os::fd::AsRawFd;
+            use tokio::io::Interest;
+
+            match socket
+                .async_io(Interest::WRITABLE, || {
+                    send_to_pktinfo_v6(socket.as_raw_fd(), payload, peer_addr, src_ip)
+                })
+                .await
+            {
+                Ok(n) => return Ok(n),
+                Err(e) if e.raw_os_error() == Some(libc::EINVAL) || e.raw_os_error() == Some(libc::EOPNOTSUPP) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    let _ = src_ip;
+
+    socket.send_to(payload, peer_addr).await
+}
+
+#[cfg(unix)]
+fn send_to_pktinfo_v6(
+    fd: std::os::fd::RawFd,
+    payload: &[u8],
+    peer_addr: SocketAddr,
+    src_ip: IpAddr,
+) -> io::Result<usize> {
+    let (SocketAddr::V6(peer_v6), IpAddr::V6(src_v6)) = (peer_addr, src_ip) else {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    };
+
+    let mut sin6: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+    sin6.sin6_family = libc::AF_INET6 as _;
+    sin6.sin6_port = peer_v6.port().to_be();
+    sin6.sin6_flowinfo = peer_v6.flowinfo();
+    sin6.sin6_addr = libc::in6_addr {
+        s6_addr: peer_v6.ip().octets(),
+    };
+    sin6.sin6_scope_id = peer_v6.scope_id();
+
+    let pktinfo = libc::in6_pktinfo {
+        ipi6_addr: libc::in6_addr {
+            s6_addr: src_v6.octets(),
+        },
+        ipi6_ifindex: 0,
+    };
+
+    #[repr(C)]
+    struct AlignedCtrl {
+        _align: [libc::cmsghdr; 0],
+        buf: [u8; 64],
+    }
+
+    let cmsg_len = unsafe { libc::CMSG_LEN(std::mem::size_of::<libc::in6_pktinfo>() as _) };
+    let cmsg_space = unsafe { libc::CMSG_SPACE(std::mem::size_of::<libc::in6_pktinfo>() as _) };
+    let mut ctrl = AlignedCtrl {
+        _align: [],
+        buf: [0u8; 64],
+    };
+
+    let mut iov = libc::iovec {
+        iov_base: payload.as_ptr().cast_mut().cast(),
+        iov_len: payload.len(),
+    };
+
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_name = (&raw mut sin6).cast();
+    msg.msg_namelen = std::mem::size_of::<libc::sockaddr_in6>() as _;
+    msg.msg_iov = &raw mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = ctrl.buf.as_mut_ptr().cast();
+    msg.msg_controllen = cmsg_space as _;
+
+    unsafe {
+        let cmsg = libc::CMSG_FIRSTHDR(&raw const msg);
+        if cmsg.is_null() {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        (*cmsg).cmsg_level = libc::IPPROTO_IPV6;
+        (*cmsg).cmsg_type = libc::IPV6_PKTINFO;
+        (*cmsg).cmsg_len = cmsg_len as _;
+        let data = libc::CMSG_DATA(cmsg);
+        std::ptr::write_unaligned(data.cast::<libc::in6_pktinfo>(), pktinfo);
+    }
+
+    let sent = unsafe { libc::sendmsg(fd, &raw const msg, 0) };
+    if sent < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(sent as usize)
+    }
 }
 
 fn enable_udp_pktinfo(std_sock: &std::net::UdpSocket) {
