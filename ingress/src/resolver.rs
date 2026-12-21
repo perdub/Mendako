@@ -38,7 +38,7 @@ impl EdgeResolver {
         opts.attempts = 2;
         opts.cache_size = cfg.cache_size.clamp(128, 32_768) as u64;
         opts.ip_strategy = if cfg.ipv6 {
-            LookupIpStrategy::Ipv4thenIpv6
+            LookupIpStrategy::Ipv4AndIpv6
         } else {
             LookupIpStrategy::Ipv4Only
         };

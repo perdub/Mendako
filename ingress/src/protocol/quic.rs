@@ -108,6 +108,9 @@ pub fn peek_initial_dcid(datagram: &[u8]) -> Option<Vec<u8>> {
 /// decrypts its RFC 9001 Initial payload, and extracts any CRYPTO frame fragments.
 pub fn extract_initial_crypto_from_datagram(datagram: &[u8]) -> Option<DecryptedInitialHeader> {
     let mut pos = 0usize;
+    let mut first_dcid: Option<Vec<u8>> = None;
+    let mut first_version = 0u32;
+    let mut all_chunks: Vec<(usize, Vec<u8>)> = Vec::new();
 
     while pos + 7 <= datagram.len() {
         let first = datagram[pos];
@@ -134,15 +137,21 @@ pub fn extract_initial_crypto_from_datagram(datagram: &[u8]) -> Option<Decrypted
         };
 
         let mut p = pos + 5;
-        let dcid_len = *datagram.get(p)? as usize;
+        let Some(&dcid_byte) = datagram.get(p) else {
+            break;
+        };
+        let dcid_len = dcid_byte as usize;
         p += 1;
         if dcid_len > 20 || p + dcid_len >= datagram.len() {
             break;
         }
-        let dcid = datagram[p..p + dcid_len].to_vec();
+        let dcid = &datagram[p..p + dcid_len];
         p += dcid_len;
 
-        let scid_len = *datagram.get(p)? as usize;
+        let Some(&scid_byte) = datagram.get(p) else {
+            break;
+        };
+        let scid_len = scid_byte as usize;
         p += 1;
         if scid_len > 20 || p + scid_len > datagram.len() {
             break;
@@ -150,38 +159,55 @@ pub fn extract_initial_crypto_from_datagram(datagram: &[u8]) -> Option<Decrypted
         p += scid_len;
 
         if is_initial {
-            let (token_len, used) = read_varint(&datagram[p..])?;
+            let Some((token_len, used)) = read_varint(&datagram[p..]) else {
+                break;
+            };
             p += used;
-            let token_len = usize::try_from(token_len).ok()?;
-            p = p.checked_add(token_len)?;
+            let Ok(token_len) = usize::try_from(token_len) else {
+                break;
+            };
+            let Some(next_p) = p.checked_add(token_len) else {
+                break;
+            };
+            p = next_p;
             if p >= datagram.len() {
                 break;
             }
         }
 
-        let (payload_len, used) = read_varint(&datagram[p..])?;
+        let Some((payload_len, used)) = read_varint(&datagram[p..]) else {
+            break;
+        };
         p += used;
-        let payload_len = usize::try_from(payload_len).ok()?;
+        let Ok(payload_len) = usize::try_from(payload_len) else {
+            break;
+        };
         let pn_offset = p;
-        let packet_end = pn_offset.checked_add(payload_len)?;
+        let Some(packet_end) = pn_offset.checked_add(payload_len) else {
+            break;
+        };
         if packet_end > datagram.len() {
             break;
         }
 
         if is_initial
-            && let Some(chunks) = decrypt_initial_packet(&datagram[pos..packet_end], pn_offset - pos, version, &dcid)
+            && let Some(chunks) = decrypt_initial_packet(&datagram[pos..packet_end], pn_offset - pos, version, dcid)
         {
-            return Some(DecryptedInitialHeader {
-                dcid,
-                version,
-                crypto_chunks: chunks,
-            });
+            if first_dcid.is_none() {
+                first_dcid = Some(dcid.to_vec());
+                first_version = version;
+            }
+            all_chunks.extend(chunks);
         }
 
         pos = packet_end;
     }
 
-    None
+    first_dcid.map(|dcid| DecryptedInitialHeader {
+        dcid,
+        version: first_version,
+        crypto_chunks: all_chunks,
+    })
 }
 
 pub fn try_single_packet_sni(datagram: &[u8]) -> Option<ClientHelloInfo> {

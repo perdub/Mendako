@@ -259,6 +259,7 @@ impl Default for DnsResolverConfig {
 pub struct LimitsConfig {
     pub handshake_timeout_ms: u64,
     pub quic_initial_buffer_cap: usize,
+    pub udp_idle_timeout_secs: u64,
     pub max_tcp_conns: usize,
     pub max_udp_sessions: usize,
     pub max_pending_quic_dcids: usize,
@@ -269,6 +270,7 @@ impl Default for LimitsConfig {
         Self {
             handshake_timeout_ms: 3000,
             quic_initial_buffer_cap: 16 * 1024,
+            udp_idle_timeout_secs: 120,
             max_tcp_conns: 16_384,
             max_udp_sessions: 32_768,
             max_pending_quic_dcids: 4096,

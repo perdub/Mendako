@@ -17,7 +17,8 @@ use crate::telemetry::{CallbackSink, EdgeStatsSnapshot, TelemetryHub, TrafficEve
 use crate::update_log_level;
 
 struct PrimaryListenersGuard {
-    cancel: CancellationToken,
+    accept_cancel: CancellationToken,
+    accept_tracker: TaskTracker,
     listeners_cfg: ListenersConfig,
 }
 
@@ -185,7 +186,9 @@ impl EdgeEngine {
             {
                 let mut guard = self.primary_guard.lock().await;
                 if let Some(prev) = guard.take() {
-                    prev.cancel.cancel();
+                    prev.accept_cancel.cancel();
+                    prev.accept_tracker.close();
+                    let _ = tokio::time::timeout(Duration::from_secs(2), prev.accept_tracker.wait()).await;
                 }
             }
             {
@@ -228,11 +231,13 @@ impl EdgeEngine {
 
                 if changed {
                     if let Some(prev) = primary.take() {
-                        prev.cancel.cancel();
-                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        prev.accept_cancel.cancel();
+                        prev.accept_tracker.close();
+                        let _ = tokio::time::timeout(Duration::from_secs(2), prev.accept_tracker.wait()).await;
                     }
 
-                    let child = self.root_cancel.child_token();
+                    let accept_cancel = self.root_cancel.child_token();
+                    let accept_tracker = TaskTracker::new();
                     if let Some(http_addr) = config
                         .listeners
                         .http_listen
@@ -246,11 +251,15 @@ impl EdgeEngine {
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
                             self.telemetry.clone(),
+                            accept_tracker.clone(),
+                            accept_cancel.clone(),
                             self.tracker.clone(),
-                            child.clone(),
+                            self.root_cancel.clone(),
                         )
                     {
-                        child.cancel();
+                        accept_cancel.cancel();
+                        accept_tracker.close();
+                        let _ = tokio::time::timeout(Duration::from_secs(1), accept_tracker.wait()).await;
                         error!(listen = %http_addr, error = %err, "Failed to bind HTTP ingress");
                         return Err(format!("Failed binding HTTP listener on {http_addr}: {err}"));
                     }
@@ -268,11 +277,15 @@ impl EdgeEngine {
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
                             self.telemetry.clone(),
+                            accept_tracker.clone(),
+                            accept_cancel.clone(),
                             self.tracker.clone(),
-                            child.clone(),
+                            self.root_cancel.clone(),
                         )
                     {
-                        child.cancel();
+                        accept_cancel.cancel();
+                        accept_tracker.close();
+                        let _ = tokio::time::timeout(Duration::from_secs(1), accept_tracker.wait()).await;
                         error!(listen = %tls_addr, error = %err, "Failed to bind TLS ingress");
                         return Err(format!("Failed binding TLS listener on {tls_addr}: {err}"));
                     }
@@ -290,11 +303,15 @@ impl EdgeEngine {
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
                             self.telemetry.clone(),
+                            accept_tracker.clone(),
+                            accept_cancel.clone(),
                             self.tracker.clone(),
-                            child.clone(),
+                            self.root_cancel.clone(),
                         )
                     {
-                        child.cancel();
+                        accept_cancel.cancel();
+                        accept_tracker.close();
+                        let _ = tokio::time::timeout(Duration::from_secs(1), accept_tracker.wait()).await;
                         error!(listen = %alt_tls_addr, error = %err, "Failed to bind Alt-TLS ingress");
                         return Err(format!("Failed binding Alt-TLS listener on {alt_tls_addr}: {err}"));
                     }
@@ -311,11 +328,15 @@ impl EdgeEngine {
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
                             self.telemetry.clone(),
+                            accept_tracker.clone(),
+                            accept_cancel.clone(),
                             self.tracker.clone(),
-                            child.clone(),
+                            self.root_cancel.clone(),
                         )
                     {
-                        child.cancel();
+                        accept_cancel.cancel();
+                        accept_tracker.close();
+                        let _ = tokio::time::timeout(Duration::from_secs(1), accept_tracker.wait()).await;
                         error!(listen = %quic_addr, error = %err, "Failed to bind QUIC ingress");
                         return Err(format!("Failed binding QUIC listener on {quic_addr}: {err}"));
                     }
@@ -332,17 +353,22 @@ impl EdgeEngine {
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
                             self.telemetry.clone(),
+                            accept_tracker.clone(),
+                            accept_cancel.clone(),
                             self.tracker.clone(),
-                            child.clone(),
+                            self.root_cancel.clone(),
                         )
                     {
-                        child.cancel();
+                        accept_cancel.cancel();
+                        accept_tracker.close();
+                        let _ = tokio::time::timeout(Duration::from_secs(1), accept_tracker.wait()).await;
                         error!(listen = %alt_quic_addr, error = %err, "Failed to bind Alt-QUIC ingress");
                         return Err(format!("Failed binding Alt-QUIC listener on {alt_quic_addr}: {err}"));
                     }
 
                     *primary = Some(PrimaryListenersGuard {
-                        cancel: child,
+                        accept_cancel,
+                        accept_tracker,
                         listeners_cfg: config.listeners.clone(),
                     });
                 }

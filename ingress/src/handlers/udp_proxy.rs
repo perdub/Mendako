@@ -3,22 +3,21 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
 
 use crate::auth::ClientAuthStore;
 use crate::config::{EdgeProtocol, RouteDecision, RouteTargetMode, RouterTable};
-use crate::protocol::quic::{
-    extract_initial_crypto_from_datagram, peek_initial_dcid, CryptoStreamReassembler,
-};
+use crate::protocol::quic::{extract_initial_crypto_from_datagram, CryptoStreamReassembler};
 use crate::protocol::tls::ClientHelloParseResult;
 use crate::resolver::EdgeResolver;
 use crate::telemetry::{TelemetryHub, TrafficEvent};
@@ -28,10 +27,14 @@ struct UdpNatSession {
     last_active_ms: AtomicU64,
 }
 
-struct PendingQuicInitial {
-    reassembler: CryptoStreamReassembler,
-    buffered_datagrams: Vec<Vec<u8>>,
-    created_at: Instant,
+struct PendingClientState {
+    upstream: Option<Arc<UdpSocket>>,
+    queue: Vec<Vec<u8>>,
+}
+
+struct PendingClientSlot {
+    state: Mutex<PendingClientState>,
+    notify: Notify,
 }
 
 pub fn bind_udp_socket(listen_addr: &str) -> io::Result<std::net::UdpSocket> {
@@ -75,14 +78,17 @@ pub async fn bind_ephemeral_udp_for_target(
     Ok(sock)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_quic_listener(
     listen_addr: String,
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
     telemetry: TelemetryHub,
-    tracker: TaskTracker,
-    cancel: CancellationToken,
+    accept_tracker: TaskTracker,
+    accept_cancel: CancellationToken,
+    conn_tracker: TaskTracker,
+    conn_cancel: CancellationToken,
 ) -> io::Result<()> {
     let std_sock = bind_udp_socket(&listen_addr)?;
     enable_udp_pktinfo(&std_sock);
@@ -94,32 +100,14 @@ pub fn spawn_quic_listener(
     info!(listen = %listen_addr, "QUIC/UDP ingress listener started");
 
     let sessions: Arc<DashMap<SocketAddr, Arc<UdpNatSession>>> = Arc::new(DashMap::new());
-    let pending: Arc<DashMap<Vec<u8>, PendingQuicInitial>> = Arc::new(DashMap::new());
-    let in_flight_clients: Arc<DashMap<SocketAddr, Vec<Vec<u8>>>> = Arc::new(DashMap::new());
+    let in_flight: Arc<DashMap<SocketAddr, Arc<PendingClientSlot>>> = Arc::new(DashMap::new());
     let origin = Instant::now();
 
-    // Sweeper task for incomplete QUIC Initial buffers (active sessions manage their own exact rule idle timeout)
-    {
-        let pending = Arc::clone(&pending);
-        let sweep_cancel = cancel.clone();
-        tracker.spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(15));
-            loop {
-                tokio::select! {
-                    _ = sweep_cancel.cancelled() => break,
-                    _ = interval.tick() => {
-                        pending.retain(|_, entry| entry.created_at.elapsed() < Duration::from_secs(5));
-                    }
-                }
-            }
-        });
-    }
-
-    tracker.clone().spawn(async move {
-        let mut buf = vec![0u8; 65535];
+    accept_tracker.spawn(async move {
+        let mut buf = vec![0u8; 4096];
         loop {
             tokio::select! {
-                _ = cancel.cancelled() => {
+                _ = accept_cancel.cancelled() => {
                     debug!(listen = %listen_addr, "QUIC/UDP ingress listener stopping");
                     break;
                 }
@@ -143,29 +131,60 @@ pub fn spawn_quic_listener(
                                 continue;
                             }
 
-                            if let Some(mut queue) = in_flight_clients.get_mut(&client_addr) {
-                                if queue.len() < 16 {
-                                    queue.push(buf[..len].to_vec());
+                            let existing_slot = in_flight.get(&client_addr).map(|e| Arc::clone(e.value()));
+                            if let Some(slot) = existing_slot {
+                                let forward_sock = {
+                                    let mut guard = slot.state.lock().unwrap_or_else(|p| p.into_inner());
+                                    if let Some(ref sock) = guard.upstream {
+                                        Some(Arc::clone(sock))
+                                    } else {
+                                        if guard.queue.len() < 32 {
+                                            guard.queue.push(buf[..len].to_vec());
+                                        }
+                                        None
+                                    }
+                                };
+
+                                if let Some(sock) = forward_sock {
+                                    if let Ok(sent) = sock.send(&buf[..len]).await {
+                                        telemetry.counters.bytes_tx.fetch_add(sent as u64, Ordering::Relaxed);
+                                    }
+                                } else {
+                                    slot.notify.notify_one();
                                 }
                                 continue;
                             }
 
-                            let datagram = buf[..len].to_vec();
+                            let table_snap = router.load();
+                            let max_pending = table_snap.config.limits.max_pending_quic_dcids.max(64);
+                            if in_flight.len() >= max_pending {
+                                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+                                continue;
+                            }
+
+                            let slot = Arc::new(PendingClientSlot {
+                                state: Mutex::new(PendingClientState {
+                                    upstream: None,
+                                    queue: vec![buf[..len].to_vec()],
+                                }),
+                                notify: Notify::new(),
+                            });
+                            in_flight.insert(client_addr, Arc::clone(&slot));
+
                             let router = Arc::clone(&router);
                             let resolver = Arc::clone(&resolver);
                             let auth = Arc::clone(&auth);
                             let telemetry = telemetry.clone();
                             let sessions = Arc::clone(&sessions);
-                            let pending = Arc::clone(&pending);
-                            let in_flight_clients = Arc::clone(&in_flight_clients);
+                            let in_flight = Arc::clone(&in_flight);
                             let listener = Arc::clone(&listener);
-                            let tracker_inner = tracker.clone();
-                            let session_cancel = cancel.clone();
+                            let tracker_inner = conn_tracker.clone();
+                            let session_cancel = conn_cancel.clone();
                             let local_port = fallback_local.port();
 
-                            tracker.spawn(async move {
-                                handle_new_quic_datagram(
-                                    datagram,
+                            conn_tracker.spawn(async move {
+                                handle_client_quic_handshake(
+                                    slot,
                                     client_addr,
                                     local_dst_ip,
                                     local_port,
@@ -177,8 +196,7 @@ pub fn spawn_quic_listener(
                                     auth,
                                     telemetry,
                                     sessions,
-                                    pending,
-                                    in_flight_clients,
+                                    in_flight,
                                     tracker_inner,
                                     session_cancel,
                                 ).await;
@@ -198,8 +216,8 @@ pub fn spawn_quic_listener(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn handle_new_quic_datagram(
-    datagram: Vec<u8>,
+async fn handle_client_quic_handshake(
+    slot: Arc<PendingClientSlot>,
     client_addr: SocketAddr,
     local_dst_ip: IpAddr,
     local_port: u16,
@@ -211,68 +229,96 @@ async fn handle_new_quic_datagram(
     auth: Arc<ClientAuthStore>,
     telemetry: TelemetryHub,
     sessions: Arc<DashMap<SocketAddr, Arc<UdpNatSession>>>,
-    pending: Arc<DashMap<Vec<u8>, PendingQuicInitial>>,
-    in_flight_clients: Arc<DashMap<SocketAddr, Vec<Vec<u8>>>>,
+    in_flight: Arc<DashMap<SocketAddr, Arc<PendingClientSlot>>>,
     tracker: TaskTracker,
     cancel: CancellationToken,
 ) {
+    struct InFlightCleanup<'a> {
+        map: &'a DashMap<SocketAddr, Arc<PendingClientSlot>>,
+        addr: SocketAddr,
+    }
+    impl Drop for InFlightCleanup<'_> {
+        fn drop(&mut self) {
+            self.map.remove(&self.addr);
+        }
+    }
+    let _cleanup = InFlightCleanup {
+        map: &in_flight,
+        addr: client_addr,
+    };
+
     let table = router.load_full();
     let cap = table.config.limits.quic_initial_buffer_cap.max(4096);
-    let max_pending = table.config.limits.max_pending_quic_dcids.max(64);
+    let handshake_timeout = Duration::from_millis(table.config.limits.handshake_timeout_ms.clamp(500, 10_000));
+    let deadline = tokio::time::Instant::now() + handshake_timeout;
 
-    let (server_name, has_ech, datagrams_to_send): (Option<String>, bool, Vec<Vec<u8>>) =
-        if let Some(init) = extract_initial_crypto_from_datagram(&datagram) {
-            if !pending.contains_key(&init.dcid) && pending.len() >= max_pending {
-                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
-                return;
+    let mut reassembler = CryptoStreamReassembler::default();
+    let mut buffered_datagrams: Vec<Vec<u8>> = Vec::with_capacity(4);
+    let mut parsed_info: Option<(Option<String>, bool)> = None;
+
+    loop {
+        let batch: Vec<Vec<u8>> = {
+            let mut guard = slot.state.lock().unwrap_or_else(|p| p.into_inner());
+            std::mem::take(&mut guard.queue)
+        };
+
+        for pkt in batch {
+            if buffered_datagrams.len() < 32 {
+                buffered_datagrams.push(pkt);
             }
-
-            let parse_res = {
-                let mut entry = pending.entry(init.dcid.clone()).or_insert_with(|| PendingQuicInitial {
-                    reassembler: CryptoStreamReassembler::default(),
-                    buffered_datagrams: Vec::new(),
-                    created_at: Instant::now(),
-                });
-
-                if entry.buffered_datagrams.len() < 8 {
-                    entry.buffered_datagrams.push(datagram);
-                }
-
+            if let Some(pkt_ref) = buffered_datagrams.last()
+                && let Some(init) = extract_initial_crypto_from_datagram(pkt_ref)
+            {
                 let mut push_ok = true;
                 for (off, chunk) in &init.crypto_chunks {
-                    if !entry.reassembler.push(*off, chunk, cap) {
+                    if !reassembler.push(*off, chunk, cap) {
                         push_ok = false;
                         break;
                     }
                 }
 
-                let res = entry.reassembler.try_parse_client_hello();
-                if matches!(res, ClientHelloParseResult::Incomplete)
-                    && push_ok
-                    && entry.buffered_datagrams.len() < 4
-                {
-                    return;
+                match reassembler.try_parse_client_hello() {
+                    ClientHelloParseResult::Parsed(info) => {
+                        parsed_info = Some((info.sni, info.has_ech));
+                        break;
+                    }
+                    ClientHelloParseResult::Invalid => {
+                        parsed_info = Some((None, false));
+                        break;
+                    }
+                    ClientHelloParseResult::Incomplete => {
+                        if !push_ok || buffered_datagrams.len() >= 16 {
+                            parsed_info = Some((None, false));
+                            break;
+                        }
+                    }
                 }
-                res
-            }; // `entry` RefMut is dropped here before calling `pending.remove`
-
-            let completed = pending.remove(&init.dcid).map(|(_, v)| v.buffered_datagrams).unwrap_or_default();
-            match parse_res {
-                ClientHelloParseResult::Parsed(info) => (info.sni, info.has_ech, completed),
-                _ => (None, false, completed),
+            } else if buffered_datagrams.len() == 1 {
+                // Single non-QUIC-Initial UDP packet on port 443 -> evaluate right away.
+                parsed_info = Some((None, false));
+                break;
             }
-        } else if let Some(dcid) = peek_initial_dcid(&datagram)
-            && let Some(mut existing) = pending.get_mut(&dcid)
-        {
-            if existing.buffered_datagrams.len() < 8 {
-                existing.buffered_datagrams.push(datagram);
-            }
-            return;
-        } else {
-            (None, false, vec![datagram])
-        };
+        }
 
-    if datagrams_to_send.is_empty() {
+        if parsed_info.is_some() || buffered_datagrams.len() >= 16 {
+            break;
+        }
+
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(remaining) => break,
+            _ = slot.notify.notified() => {}
+        }
+    }
+
+    let (server_name, has_ech) = parsed_info.unwrap_or((None, false));
+
+    if buffered_datagrams.is_empty() {
         return;
     }
 
@@ -282,6 +328,7 @@ async fn handle_new_quic_datagram(
     }
 
     let decision = table.resolve(EdgeProtocol::Quic, server_name.as_deref(), false);
+    let max_udp_idle = Duration::from_secs(table.config.limits.udp_idle_timeout_secs.clamp(15, 600));
     let (target_str, outbound_bind, rule_name, idle_timeout, public_origin_only, require_auth) = match decision {
         RouteDecision::Drop => {
             telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
@@ -339,7 +386,7 @@ async fn handle_new_quic_datagram(
             target,
             outbound_bind,
             rule_name,
-            Duration::from_secs(idle_timeout_secs.clamp(30, 86_400)),
+            Duration::from_secs(idle_timeout_secs.clamp(15, 86_400)).min(max_udp_idle),
             false,
             require_auth,
         ),
@@ -355,7 +402,7 @@ async fn handle_new_quic_datagram(
             format!("{host}:{port}"),
             outbound_bind,
             rule_name,
-            Duration::from_secs(idle_timeout_secs.clamp(30, 86_400)),
+            Duration::from_secs(idle_timeout_secs.clamp(15, 86_400)).min(max_udp_idle),
             true,
             require_auth,
         ),
@@ -386,23 +433,6 @@ async fn handle_new_quic_datagram(
         telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
         return;
     }
-
-    // Mark this client_addr as in-flight while DNS resolution runs so concurrent
-    // QUIC retransmits or coalesced handshake datagrams are queued instead of dropped.
-    struct InFlightGuard<'a> {
-        map: &'a DashMap<SocketAddr, Vec<Vec<u8>>>,
-        addr: SocketAddr,
-    }
-    impl Drop for InFlightGuard<'_> {
-        fn drop(&mut self) {
-            self.map.remove(&self.addr);
-        }
-    }
-    in_flight_clients.entry(client_addr).or_default();
-    let _in_flight_guard = InFlightGuard {
-        map: &in_flight_clients,
-        addr: client_addr,
-    };
 
     let empty_blocked: HashSet<IpAddr> = HashSet::new();
     let blocked_ref = if public_origin_only {
@@ -444,6 +474,26 @@ async fn handle_new_quic_datagram(
     };
     let upstream_sock = Arc::new(upstream_sock_raw);
 
+    // Send initial buffered datagrams BEFORE publishing session into `sessions` so
+    // fast-path packets never overtake the QUIC Initial ClientHello.
+    for pkt in &buffered_datagrams {
+        if let Ok(sent) = upstream_sock.send(pkt).await {
+            telemetry.counters.bytes_tx.fetch_add(sent as u64, Ordering::Relaxed);
+        }
+    }
+
+    let trailing_pkts: Vec<Vec<u8>> = {
+        let mut guard = slot.state.lock().unwrap_or_else(|p| p.into_inner());
+        let drained = std::mem::take(&mut guard.queue);
+        guard.upstream = Some(Arc::clone(&upstream_sock));
+        drained
+    };
+    for pkt in &trailing_pkts {
+        if let Ok(sent) = upstream_sock.send(pkt).await {
+            telemetry.counters.bytes_tx.fetch_add(sent as u64, Ordering::Relaxed);
+        }
+    }
+
     let session = Arc::new(UdpNatSession {
         upstream_socket: Arc::clone(&upstream_sock),
         last_active_ms: AtomicU64::new(now_ms),
@@ -464,23 +514,9 @@ async fn handle_new_quic_datagram(
         status: "ok",
     });
 
-    for pkt in datagrams_to_send {
-        if let Ok(sent) = upstream_sock.send(&pkt).await {
-            telemetry.counters.bytes_tx.fetch_add(sent as u64, Ordering::Relaxed);
-        }
-    }
-
-    if let Some((_, queued_pkts)) = in_flight_clients.remove(&client_addr) {
-        for pkt in queued_pkts {
-            if let Ok(sent) = upstream_sock.send(&pkt).await {
-                telemetry.counters.bytes_tx.fetch_add(sent as u64, Ordering::Relaxed);
-            }
-        }
-    }
-
     // Reverse reader loop: upstream UDP -> main listener (preserving original local_dst_ip) -> client_addr
     tracker.spawn(async move {
-        let mut rbuf = vec![0u8; 65535];
+        let mut rbuf = vec![0u8; 4096];
         let idle_ms = idle_timeout.as_millis() as u64;
         let mut idle_tick = tokio::time::interval(Duration::from_secs(15));
         idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

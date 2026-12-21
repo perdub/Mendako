@@ -28,6 +28,7 @@ use crate::protocol::tls::{parse_tls_record_client_hello, ClientHelloParseResult
 use crate::resolver::EdgeResolver;
 use crate::telemetry::{TelemetryHub, TrafficEvent};
 
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_tcp_listener(
     listen_addr: String,
     protocol: EdgeProtocol,
@@ -35,17 +36,19 @@ pub fn spawn_tcp_listener(
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
     telemetry: TelemetryHub,
-    tracker: TaskTracker,
-    cancel: CancellationToken,
+    accept_tracker: TaskTracker,
+    accept_cancel: CancellationToken,
+    conn_tracker: TaskTracker,
+    conn_cancel: CancellationToken,
 ) -> io::Result<()> {
     let std_listener = bind_tcp_socket(&listen_addr)?;
     let listener = TcpListener::from_std(std_listener)?;
     info!(listen = %listen_addr, ?protocol, "TCP ingress listener started");
 
-    tracker.clone().spawn(async move {
+    accept_tracker.spawn(async move {
         loop {
             tokio::select! {
-                _ = cancel.cancelled() => {
+                _ = accept_cancel.cancelled() => {
                     debug!(listen = %listen_addr, "TCP ingress listener stopping");
                     break;
                 }
@@ -56,8 +59,8 @@ pub fn spawn_tcp_listener(
                             let resolver = Arc::clone(&resolver);
                             let auth = Arc::clone(&auth);
                             let telemetry = telemetry.clone();
-                            let conn_cancel = cancel.clone();
-                            tracker.clone().spawn(async move {
+                            let active_cancel = conn_cancel.clone();
+                            conn_tracker.spawn(async move {
                                 handle_tcp_connection(
                                     stream,
                                     peer_addr,
@@ -66,7 +69,7 @@ pub fn spawn_tcp_listener(
                                     resolver,
                                     auth,
                                     telemetry,
-                                    conn_cancel,
+                                    active_cancel,
                                 ).await;
                             });
                         }
