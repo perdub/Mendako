@@ -214,7 +214,7 @@ where
     async fn serve(&self, mut req: Request) -> Result<Self::Output, Self::Error> {
         let engine = self.rules.load_full();
         let host = extract_request_host(&req);
-        let path_only = uri_path_str(req.uri()).to_string();
+        let path_only = uri_path_str(req.uri());
         let path = uri_path_and_query(req.uri());
 
         // 1. Virtual JS asset hosting: https://<slug>.internal-proxy/... or /__mendako/js/<slug>.js
@@ -396,15 +396,17 @@ where
     }
 }
 
-fn uri_path_str(uri: &Uri) -> &str {
-    uri.path().map(|p| p.as_str()).unwrap_or("/")
+fn uri_path_str(uri: &Uri) -> String {
+    uri.path()
+        .map(|p| p.as_encoded_str().into_owned())
+        .unwrap_or_else(|| "/".to_string())
 }
 
 fn uri_path_and_query(uri: &Uri) -> String {
     let p = uri_path_str(uri);
     match uri.query() {
-        Some(q) => format!("{p}?{}", q.as_str()),
-        None => p.to_string(),
+        Some(q) => format!("{p}?{}", q.as_encoded_str()),
+        None => p,
     }
 }
 
@@ -446,11 +448,11 @@ fn build_active_mitm(
 
     let http_mitm_relay = HttpMitmRelay::new(weak_scope.clone()).with_http_middleware((
         ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
-        MapResponseBodyLayer::new_boxed_streaming_body(),
         StreamCompressionLayer::new()
             .with_compress_predicate(MirrorDecompressed::new())
             .with_enforce_not_acceptable(false),
         RulesMiddlewareLayer { rules },
+        MapResponseBodyLayer::new_boxed_streaming_body(),
         DecompressionLayer::new()
             .with_insert_accept_encoding_header(false)
             .with_tolerate_decode_errors(true),
