@@ -156,12 +156,18 @@ jobs:
             VERSION="${VERSION#v}"
           fi
           if [ -z "$VERSION" ]; then
-            TAG=$(git -c versionsort.suffix=- tag --list 'v*' --merged HEAD --sort=-v:refname | head -n 1 || true)
-            if [ -n "$TAG" ]; then
-              VERSION="${TAG#v}"
+            if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_name }}" != "master" ] && [ "${{ github.ref_name }}" != "main" ] && [ "${{ github.ref_name }}" != "dev" ]; then
+              BRANCH_SLUG=$(echo "${{ github.ref_name }}" | tr '/_' '-' | tr -cd 'a-zA-Z0-9.-')
+              SHORT_SHA=$(git rev-parse --short HEAD)
+              VERSION="${BRANCH_SLUG}-${SHORT_SHA}"
             else
-              COUNT=$(git rev-list --count HEAD)
-              VERSION="0.0.${COUNT}"
+              TAG=$(git -c versionsort.suffix=- tag --list 'v*' --merged HEAD --sort=-v:refname | head -n 1 || true)
+              if [ -n "$TAG" ]; then
+                VERSION="${TAG#v}"
+              else
+                COUNT=$(git rev-list --count HEAD)
+                VERSION="0.0.${COUNT}"
+              fi
             fi
           fi
           echo "Resolved APP_VERSION=${VERSION}"
@@ -250,14 +256,20 @@ jobs:
             ICON="❌"
           fi
 
+          TAGS="${{ needs.build-and-push.outputs.tags }}"
+          if [ -z "$TAGS" ]; then
+            BRANCH_SLUG=$(echo "${{ github.ref_name }}" | tr '/_' '-' | tr -cd 'a-zA-Z0-9.-')
+            TAGS="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest-${BRANCH_SLUG}
+          ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest-${BRANCH_SLUG}-debug"
+          fi
+
           TEXT="${ICON} <b>${{ github.repository }}</b> (${{ github.ref_name }})
           Status: <code>${STATUS}</code>
           Version: <code>${VERSION:-unknown}</code>
           Commit: <code>${{ github.sha }}</code>
           Actor: ${{ github.actor }}
           Tags:
-          <pre>${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${VERSION:-latest}
-          ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${VERSION:-latest}-debug</pre>
+          <pre>${TAGS}</pre>
           Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
           HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${BASE_URL}/bot${TG_BOT_TOKEN}/sendMessage" \
