@@ -15,6 +15,7 @@ use crate::handlers::tcp_proxy::spawn_tcp_listener;
 use crate::handlers::udp_proxy::spawn_quic_listener;
 use crate::mitm::MitmRuntime;
 use crate::resolver::EdgeResolver;
+use crate::rules::CompiledRulesEngine;
 use crate::telemetry::{CallbackSink, EdgeStatsSnapshot, TelemetryHub, TrafficEvent};
 use crate::update_log_level;
 
@@ -118,6 +119,7 @@ impl EdgeEngine {
             error!(error = %err, "Failed configuring MITM Intermediate CA");
         }
         let mitm = Arc::new(MitmRuntime::new());
+        mitm.update_rules(CompiledRulesEngine::compile(&config.proxy_rules, &config.js_assets));
         if let Err(err) = mitm.configure(&config.mitm) {
             error!(error = %err, "Failed initializing rama MITM relay");
         }
@@ -179,6 +181,7 @@ impl EdgeEngine {
         if let Err(err) = self.certs.configure(&config.mitm) {
             error!(error = %err, "Failed reconfiguring MITM Intermediate CA");
         }
+        self.mitm.update_rules(CompiledRulesEngine::compile(&config.proxy_rules, &config.js_assets));
         if let Err(err) = self.mitm.configure(&config.mitm) {
             error!(error = %err, "Failed reconfiguring rama MITM relay");
         }

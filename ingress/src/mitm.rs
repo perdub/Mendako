@@ -34,6 +34,7 @@ use tokio::net::TcpStream;
 use tracing::{info, warn};
 
 use crate::config::MitmConfig;
+use crate::rules::CompiledRulesEngine;
 
 type MitmBridge = BridgeIo<ServiceInput<TcpStream>, ServiceInput<TcpStream>>;
 type MitmBoxService = BoxService<MitmBridge, (), Infallible>;
@@ -51,6 +52,7 @@ struct ActiveMitm {
 /// Rebuilds atomically whenever the Intermediate CA, cache config, or clear request arrives.
 pub struct MitmRuntime {
     active: ArcSwap<Option<ActiveMitm>>,
+    rules: Arc<ArcSwap<CompiledRulesEngine>>,
     last_cfg: std::sync::Mutex<Option<MitmConfig>>,
 }
 
@@ -64,8 +66,17 @@ impl MitmRuntime {
     pub fn new() -> Self {
         Self {
             active: ArcSwap::from_pointee(None),
+            rules: Arc::new(ArcSwap::from_pointee(CompiledRulesEngine::default())),
             last_cfg: std::sync::Mutex::new(None),
         }
+    }
+
+    pub fn update_rules(&self, engine: CompiledRulesEngine) {
+        self.rules.store(Arc::new(engine));
+    }
+
+    pub fn rules_engine(&self) -> Arc<CompiledRulesEngine> {
+        self.rules.load_full()
     }
 
     pub fn is_ready(&self) -> bool {

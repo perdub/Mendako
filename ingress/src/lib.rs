@@ -6,6 +6,7 @@ pub mod handlers;
 pub mod mitm;
 pub mod protocol;
 pub mod resolver;
+pub mod rules;
 pub mod telemetry;
 
 use std::ffi::{c_char, c_void, CStr, CString};
