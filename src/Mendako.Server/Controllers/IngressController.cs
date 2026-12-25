@@ -405,6 +405,30 @@ namespace Mendako.Controllers
             }
         }
 
+        [HttpGet("connections")]
+        public ActionResult GetActiveConnections()
+        {
+            var json = edgeService.ListConnectionsJson();
+            return Content(json, "application/json");
+        }
+
+        [HttpDelete("connections/{connId:long}")]
+        public ActionResult KillConnection(long connId)
+        {
+            if (connId <= 0)
+            {
+                return BadRequest(new ApiErrorDto("Connection id must be positive."));
+            }
+
+            var rc = edgeService.KillConnection((ulong)connId);
+            return rc switch
+            {
+                0 => NoContent(),
+                1 => NotFound(new ApiErrorDto($"Connection '{connId}' not found.")),
+                _ => StatusCode(500, new ApiErrorDto($"Native kill_connection failed with code {rc}.")),
+            };
+        }
+
         private static SniRouteDto ToRouteDto(SniRoute r, IReadOnlyDictionary<Guid, string> listNames) =>
             ToRouteDto(r, r.DomainListId.HasValue && listNames.TryGetValue(r.DomainListId.Value, out var name) ? name : null);
 

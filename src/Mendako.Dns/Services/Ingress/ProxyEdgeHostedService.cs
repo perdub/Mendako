@@ -497,6 +497,28 @@ namespace Mendako.Services.Ingress
             return ProxyEdgeNative.ClearCertCache(handle);
         }
 
+        public string ListConnectionsJson()
+        {
+            var handle = Volatile.Read(ref _engineHandle);
+            if (!_nativeAvailable || handle == 0)
+            {
+                return "[]";
+            }
+
+            return ProxyEdgeNative.ConsumeOwnedString(ProxyEdgeNative.ListConnectionsJson(handle)) ?? "[]";
+        }
+
+        public int KillConnection(ulong connId)
+        {
+            var handle = Volatile.Read(ref _engineHandle);
+            if (!_nativeAvailable || handle == 0)
+            {
+                return 1;
+            }
+
+            return ProxyEdgeNative.KillConnection(handle, connId);
+        }
+
         public IPAddress? TryComputeIpv6Token(string? sni, long? unixTs = null)
         {
             var handle = Volatile.Read(ref _engineHandle);
