@@ -3,6 +3,7 @@ pub mod certs;
 pub mod config;
 pub mod engine;
 pub mod handlers;
+pub mod mitm;
 pub mod protocol;
 pub mod resolver;
 pub mod telemetry;

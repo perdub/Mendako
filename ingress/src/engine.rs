@@ -13,6 +13,7 @@ use crate::config::{DnsResolverConfig, EdgeConfig, EdgeProtocol, ListenersConfig
 use crate::handlers::raw_tunnel::TunnelManager;
 use crate::handlers::tcp_proxy::spawn_tcp_listener;
 use crate::handlers::udp_proxy::spawn_quic_listener;
+use crate::mitm::MitmRuntime;
 use crate::resolver::EdgeResolver;
 use crate::telemetry::{CallbackSink, EdgeStatsSnapshot, TelemetryHub, TrafficEvent};
 use crate::update_log_level;
@@ -31,6 +32,7 @@ pub struct EdgeEngine {
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
     certs: LeafCertStore,
+    mitm: Arc<MitmRuntime>,
     last_dns_cfg: Mutex<DnsResolverConfig>,
     primary_guard: Mutex<Option<PrimaryListenersGuard>>,
     tunnels: Mutex<TunnelManager>,
@@ -115,6 +117,10 @@ impl EdgeEngine {
         if let Err(err) = certs.configure(&config.mitm) {
             error!(error = %err, "Failed configuring MITM Intermediate CA");
         }
+        let mitm = Arc::new(MitmRuntime::new());
+        if let Err(err) = mitm.configure(&config.mitm) {
+            error!(error = %err, "Failed initializing rama MITM relay");
+        }
 
         // Background auth whitelist expiration sweeper (30s)
         {
@@ -146,6 +152,7 @@ impl EdgeEngine {
             resolver,
             auth,
             certs,
+            mitm,
             last_dns_cfg: Mutex::new(dns_cfg),
             primary_guard: Mutex::new(None),
             tunnels: Mutex::new(TunnelManager::default()),
@@ -172,6 +179,9 @@ impl EdgeEngine {
         if let Err(err) = self.certs.configure(&config.mitm) {
             error!(error = %err, "Failed reconfiguring MITM Intermediate CA");
         }
+        if let Err(err) = self.mitm.configure(&config.mitm) {
+            error!(error = %err, "Failed reconfiguring rama MITM relay");
+        }
         self.router.store(Arc::new(table));
 
         info!(
@@ -196,7 +206,11 @@ impl EdgeEngine {
 
     pub fn clear_cert_cache(&self) -> i32 {
         let cleared = self.certs.clear();
-        info!(cleared, "Leaf certificate cache cleared via FFI");
+        if let Err(err) = self.mitm.clear_cache() {
+            error!(error = %err, "Failed clearing rama MITM relay cache");
+            return -1;
+        }
+        info!(cleared, "Leaf certificate cache & rama MITM caches cleared via FFI");
         0
     }
 
@@ -281,6 +295,7 @@ impl EdgeEngine {
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
+                            Arc::clone(&self.mitm),
                             self.telemetry.clone(),
                             accept_tracker.clone(),
                             accept_cancel.clone(),
@@ -307,6 +322,7 @@ impl EdgeEngine {
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
+                            Arc::clone(&self.mitm),
                             self.telemetry.clone(),
                             accept_tracker.clone(),
                             accept_cancel.clone(),
@@ -333,6 +349,7 @@ impl EdgeEngine {
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
+                            Arc::clone(&self.mitm),
                             self.telemetry.clone(),
                             accept_tracker.clone(),
                             accept_cancel.clone(),
@@ -358,6 +375,7 @@ impl EdgeEngine {
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
+                            Arc::clone(&self.mitm),
                             self.telemetry.clone(),
                             accept_tracker.clone(),
                             accept_cancel.clone(),
@@ -383,6 +401,7 @@ impl EdgeEngine {
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
+                            Arc::clone(&self.mitm),
                             self.telemetry.clone(),
                             accept_tracker.clone(),
                             accept_cancel.clone(),

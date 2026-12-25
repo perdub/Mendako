@@ -23,6 +23,7 @@ use crate::config::{
 };
 use crate::handlers::proxy_proto::encode_proxy_protocol_header;
 use crate::handlers::socks5::socks5_connect_domain;
+use crate::mitm::MitmRuntime;
 use crate::protocol::http::{parse_http_head, HttpHeadParseResult};
 use crate::protocol::tls::{parse_tls_record_client_hello, ClientHelloParseResult};
 use crate::resolver::EdgeResolver;
@@ -35,6 +36,7 @@ pub fn spawn_tcp_listener(
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
+    mitm: Arc<MitmRuntime>,
     telemetry: TelemetryHub,
     accept_tracker: TaskTracker,
     accept_cancel: CancellationToken,
@@ -58,6 +60,7 @@ pub fn spawn_tcp_listener(
                             let router = Arc::clone(&router);
                             let resolver = Arc::clone(&resolver);
                             let auth = Arc::clone(&auth);
+                            let mitm = Arc::clone(&mitm);
                             let telemetry = telemetry.clone();
                             let active_cancel = conn_cancel.clone();
                             conn_tracker.spawn(async move {
@@ -68,6 +71,7 @@ pub fn spawn_tcp_listener(
                                     router,
                                     resolver,
                                     auth,
+                                    mitm,
                                     telemetry,
                                     active_cancel,
                                 ).await;
@@ -236,6 +240,7 @@ async fn handle_tcp_connection(
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
+    mitm: Arc<MitmRuntime>,
     telemetry: TelemetryHub,
     cancel: CancellationToken,
 ) {
@@ -285,19 +290,89 @@ async fn handle_tcp_connection(
             target,
             host,
             port,
+            outbound_bind,
+            connect_timeout_secs,
+            require_auth,
             ..
         } => {
-            // Rama MITM pipeline is wired in Stage 3; drop explicitly rather than silently bypassing.
-            warn!(%peer_addr, sni = ?server_name, rule = %rule_name, "Terminate route matched before rama MITM pipeline is enabled");
-            telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+            let target_str = target.clone().unwrap_or_else(|| format!("{host}:{port}"));
+            if require_auth
+                && !auth.is_authorized(
+                    peer_addr.ip(),
+                    local_addr.ip(),
+                    local_addr.port(),
+                    server_name.as_deref(),
+                )
+            {
+                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+                telemetry.record_event(TrafficEvent {
+                    protocol: protocol_label(protocol),
+                    client: peer_addr.to_string(),
+                    server_name,
+                    has_ech,
+                    target: target_str,
+                    rule: rule_name,
+                    status: "unauthorized",
+                });
+                telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+                return;
+            }
+
+            if !mitm.is_ready() {
+                warn!(%peer_addr, sni = ?server_name, rule = %rule_name, "Terminate route matched but rama MITM relay is not ready");
+                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+                telemetry.record_event(TrafficEvent {
+                    protocol: protocol_label(protocol),
+                    client: peer_addr.to_string(),
+                    server_name,
+                    has_ech,
+                    target: target_str,
+                    rule: rule_name,
+                    status: "mitm_unavailable",
+                });
+                telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+                return;
+            }
+
+            let public_origin_only = target.is_none();
+            let current_resolver = resolver.load_full();
+            let connect_res = match current_resolver
+                .resolve_target(&target_str, port, public_origin_only, &empty_blocked)
+                .await
+            {
+                Ok(addrs) => {
+                    connect_tcp_happy_eyeballs(
+                        &addrs,
+                        outbound_bind.as_deref(),
+                        Duration::from_secs(connect_timeout_secs),
+                    )
+                    .await
+                }
+                Err(e) => Err(io::Error::other(e.to_string())),
+            };
+
+            let status = match connect_res {
+                Ok(upstream) => match mitm.relay_tcp(client, upstream).await {
+                    Ok(()) => "mitm_ok",
+                    Err(err) => {
+                        warn!(%peer_addr, sni = ?server_name, rule = %rule_name, error = %err, "rama MITM relay failed");
+                        "mitm_error"
+                    }
+                },
+                Err(err) => {
+                    warn!(%peer_addr, sni = ?server_name, %target_str, error = %err, "Terminate upstream connect failed");
+                    "error"
+                }
+            };
+
             telemetry.record_event(TrafficEvent {
                 protocol: protocol_label(protocol),
                 client: peer_addr.to_string(),
                 server_name,
                 has_ech,
-                target: target.unwrap_or_else(|| format!("{host}:{port}")),
+                target: target_str,
                 rule: rule_name,
-                status: "terminate_unavailable",
+                status,
             });
         }
         RouteDecision::Kestrel => {
