@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Mendako.Dns.Filtering;
 using Mendako.DTOs;
 using Mendako.Models;
@@ -60,6 +61,9 @@ namespace Mendako.Repositories
         public const string MitmCaNotBeforeKey = "ingress_mitm_ca_not_before";
         public const string MitmCaNotAfterKey = "ingress_mitm_ca_not_after";
         public const string MitmCaSubjectKey = "ingress_mitm_ca_subject";
+        public const string ProxyRulesJsonKey = "ingress_proxy_rules_json";
+        public const string JsAssetsJsonKey = "ingress_js_assets_json";
+        public const string RotoScriptsJsonKey = "ingress_roto_scripts_json";
 
         private static readonly JsonSerializerOptions SnakeJsonOptions = new()
         {
@@ -498,6 +502,9 @@ namespace Mendako.Repositories
             var routes = await GetRoutesAsync(cancellationToken).ConfigureAwait(false);
             var tunnels = await GetTunnelsAsync(cancellationToken).ConfigureAwait(false);
             var caPair = await GetCaPemPairAsync(cancellationToken).ConfigureAwait(false);
+            var proxyRules = await GetProxyRulesAsync(cancellationToken).ConfigureAwait(false);
+            var jsAssets = await GetJsAssetsAsync(cancellationToken).ConfigureAwait(false);
+            var rotoScripts = await GetRotoScriptsAsync(cancellationToken).ConfigureAwait(false);
 
             var listeners = new Dictionary<string, object?>
             {
@@ -597,6 +604,9 @@ namespace Mendako.Repositories
                 {
                     handshake_timeout_ms = settings.HandshakeTimeoutMs,
                 },
+                proxy_rules = proxyRules,
+                js_assets = jsAssets,
+                roto_scripts = rotoScripts,
             };
 
             return JsonSerializer.Serialize(payload, SnakeJsonOptions);
@@ -849,6 +859,294 @@ namespace Mendako.Repositories
                 "drop" => "drop",
                 "upstream" => "upstream",
                 _ => "dynamic_sni",
+            };
+
+        public async Task<IReadOnlyList<ProxyRuleDto>> GetProxyRulesAsync(CancellationToken cancellationToken = default)
+        {
+            var list = await ReadJsonListAsync<ProxyRuleDto>(ProxyRulesJsonKey, cancellationToken).ConfigureAwait(false);
+            return list
+                .OrderBy(r => r.Priority)
+                .ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        public async Task<ProxyRuleDto> UpsertProxyRuleAsync(
+            string? id,
+            UpsertProxyRuleRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            ValidateRegexPattern(request.HostPattern, "HostPattern", required: true);
+            ValidateRegexPattern(request.PathPattern, "PathPattern", required: false);
+
+            var list = await ReadJsonListAsync<ProxyRuleDto>(ProxyRulesJsonKey, cancellationToken).ConfigureAwait(false);
+            var effectiveId = string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N") : id.Trim();
+            var normalizedAction = NormalizeProxyRuleAction(request.Action);
+            var normalizedPosition = string.IsNullOrWhiteSpace(request.InjectPosition)
+                ? null
+                : NormalizeInjectPosition(request.InjectPosition);
+
+            var dto = new ProxyRuleDto(
+                Id: effectiveId,
+                Name: request.Name?.Trim() ?? string.Empty,
+                Enabled: request.Enabled,
+                Priority: request.Priority,
+                HostPattern: request.HostPattern.Trim(),
+                PathPattern: string.IsNullOrWhiteSpace(request.PathPattern) ? null : request.PathPattern.Trim(),
+                Action: normalizedAction,
+                BlockStatus: request.BlockStatus,
+                BlockBody: request.BlockBody,
+                RedirectUrl: string.IsNullOrWhiteSpace(request.RedirectUrl) ? null : request.RedirectUrl.Trim(),
+                RedirectStatus: request.RedirectStatus,
+                RewritePathFrom: request.RewritePathFrom,
+                RewritePathTo: request.RewritePathTo,
+                SetRequestHeaders: request.SetRequestHeaders,
+                RemoveRequestHeaders: request.RemoveRequestHeaders,
+                SetResponseHeaders: request.SetResponseHeaders,
+                RemoveResponseHeaders: request.RemoveResponseHeaders,
+                InjectJsSlugs: request.InjectJsSlugs?
+                    .Select(NormalizeSlug)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList(),
+                InjectPosition: normalizedPosition,
+                StripCsp: request.StripCsp,
+                ReplaceBodyFind: request.ReplaceBodyFind,
+                ReplaceBodyWith: request.ReplaceBodyWith,
+                ReplaceBodyEnabled: request.ReplaceBodyEnabled,
+                UpdatedAtUtc: DateTimeOffset.UtcNow);
+
+            var existingIndex = list.FindIndex(r => string.Equals(r.Id, effectiveId, StringComparison.OrdinalIgnoreCase));
+            if (existingIndex >= 0)
+            {
+                list[existingIndex] = dto;
+            }
+            else
+            {
+                list.Add(dto);
+            }
+
+            await WriteJsonListAsync(ProxyRulesJsonKey, list).ConfigureAwait(false);
+            return dto;
+        }
+
+        public async Task DeleteProxyRuleAsync(string id, CancellationToken cancellationToken = default)
+        {
+            var list = await ReadJsonListAsync<ProxyRuleDto>(ProxyRulesJsonKey, cancellationToken).ConfigureAwait(false);
+            var removed = list.RemoveAll(r => string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase));
+            if (removed == 0)
+            {
+                throw new KeyNotFoundException($"Proxy rule '{id}' not found.");
+            }
+
+            await WriteJsonListAsync(ProxyRulesJsonKey, list).ConfigureAwait(false);
+        }
+
+        public async Task<IReadOnlyList<ProxyJsAssetDto>> GetJsAssetsAsync(CancellationToken cancellationToken = default)
+        {
+            var list = await ReadJsonListAsync<ProxyJsAssetDto>(JsAssetsJsonKey, cancellationToken).ConfigureAwait(false);
+            return list
+                .OrderBy(a => a.Slug, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        public async Task<ProxyJsAssetDto> UpsertJsAssetAsync(
+            string? id,
+            UpsertProxyJsAssetRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            var normalizedSlug = NormalizeSlug(request.Slug);
+
+            var list = await ReadJsonListAsync<ProxyJsAssetDto>(JsAssetsJsonKey, cancellationToken).ConfigureAwait(false);
+            var effectiveId = string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N") : id.Trim();
+
+            var duplicate = list.FirstOrDefault(a =>
+                string.Equals(a.Slug, normalizedSlug, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(a.Id, effectiveId, StringComparison.OrdinalIgnoreCase));
+            if (duplicate is not null)
+            {
+                throw new ArgumentException($"JS asset slug '{normalizedSlug}' is already in use.");
+            }
+
+            var dto = new ProxyJsAssetDto(
+                Id: effectiveId,
+                Slug: normalizedSlug,
+                Name: request.Name?.Trim() ?? string.Empty,
+                Enabled: request.Enabled,
+                Content: request.Content ?? string.Empty,
+                ContentType: string.IsNullOrWhiteSpace(request.ContentType)
+                    ? "application/javascript; charset=utf-8"
+                    : request.ContentType.Trim(),
+                CacheControl: string.IsNullOrWhiteSpace(request.CacheControl)
+                    ? "public, max-age=300"
+                    : request.CacheControl.Trim(),
+                UpdatedAtUtc: DateTimeOffset.UtcNow);
+
+            var existingIndex = list.FindIndex(a => string.Equals(a.Id, effectiveId, StringComparison.OrdinalIgnoreCase));
+            if (existingIndex >= 0)
+            {
+                list[existingIndex] = dto;
+            }
+            else
+            {
+                list.Add(dto);
+            }
+
+            await WriteJsonListAsync(JsAssetsJsonKey, list).ConfigureAwait(false);
+            return dto;
+        }
+
+        public async Task DeleteJsAssetAsync(string id, CancellationToken cancellationToken = default)
+        {
+            var list = await ReadJsonListAsync<ProxyJsAssetDto>(JsAssetsJsonKey, cancellationToken).ConfigureAwait(false);
+            var removed = list.RemoveAll(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase));
+            if (removed == 0)
+            {
+                throw new KeyNotFoundException($"JS asset '{id}' not found.");
+            }
+
+            await WriteJsonListAsync(JsAssetsJsonKey, list).ConfigureAwait(false);
+        }
+
+        public async Task<IReadOnlyList<RotoScriptDto>> GetRotoScriptsAsync(CancellationToken cancellationToken = default)
+        {
+            var list = await ReadJsonListAsync<RotoScriptDto>(RotoScriptsJsonKey, cancellationToken).ConfigureAwait(false);
+            return list
+                .OrderBy(s => s.Priority)
+                .ThenBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        public async Task<RotoScriptDto> UpsertRotoScriptAsync(
+            string? id,
+            UpsertRotoScriptRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            ValidateRegexPattern(request.HostPattern, "HostPattern", required: true);
+            ValidateRegexPattern(request.PathPattern, "PathPattern", required: false);
+
+            var list = await ReadJsonListAsync<RotoScriptDto>(RotoScriptsJsonKey, cancellationToken).ConfigureAwait(false);
+            var effectiveId = string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N") : id.Trim();
+
+            var dto = new RotoScriptDto(
+                Id: effectiveId,
+                Name: request.Name?.Trim() ?? string.Empty,
+                Enabled: request.Enabled,
+                Priority: request.Priority,
+                HostPattern: request.HostPattern.Trim(),
+                PathPattern: string.IsNullOrWhiteSpace(request.PathPattern) ? null : request.PathPattern.Trim(),
+                Source: request.Source ?? string.Empty,
+                LastCompileError: string.IsNullOrWhiteSpace(request.LastCompileError) ? null : request.LastCompileError,
+                UpdatedAtUtc: DateTimeOffset.UtcNow);
+
+            var existingIndex = list.FindIndex(s => string.Equals(s.Id, effectiveId, StringComparison.OrdinalIgnoreCase));
+            if (existingIndex >= 0)
+            {
+                list[existingIndex] = dto;
+            }
+            else
+            {
+                list.Add(dto);
+            }
+
+            await WriteJsonListAsync(RotoScriptsJsonKey, list).ConfigureAwait(false);
+            return dto;
+        }
+
+        public async Task DeleteRotoScriptAsync(string id, CancellationToken cancellationToken = default)
+        {
+            var list = await ReadJsonListAsync<RotoScriptDto>(RotoScriptsJsonKey, cancellationToken).ConfigureAwait(false);
+            var removed = list.RemoveAll(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase));
+            if (removed == 0)
+            {
+                throw new KeyNotFoundException($"Roto script '{id}' not found.");
+            }
+
+            await WriteJsonListAsync(RotoScriptsJsonKey, list).ConfigureAwait(false);
+        }
+
+        private async Task<List<T>> ReadJsonListAsync<T>(string key, CancellationToken cancellationToken)
+        {
+            var all = await settingsRepository.ReadAll(cancellationToken).ConfigureAwait(false);
+            var raw = all.FirstOrDefault(s => string.Equals(s.Key, key, StringComparison.OrdinalIgnoreCase))?.Value;
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return [];
+            }
+
+            try
+            {
+                return JsonSerializer.Deserialize<List<T>>(raw, SnakeJsonOptions) ?? [];
+            }
+            catch (JsonException)
+            {
+                return [];
+            }
+        }
+
+        private Task WriteJsonListAsync<T>(string key, List<T> items)
+        {
+            var json = JsonSerializer.Serialize(items, SnakeJsonOptions);
+            return settingsRepository.Write(key, json);
+        }
+
+        private static void ValidateRegexPattern(string? pattern, string fieldName, bool required)
+        {
+            if (string.IsNullOrWhiteSpace(pattern))
+            {
+                if (required)
+                {
+                    throw new ArgumentException($"{fieldName} cannot be empty.");
+                }
+                return;
+            }
+
+            try
+            {
+                _ = new Regex(pattern.Trim(), RegexOptions.None, TimeSpan.FromSeconds(1));
+            }
+            catch (ArgumentException ex)
+            {
+                throw new ArgumentException($"Invalid regex in {fieldName}: {ex.Message}", ex);
+            }
+        }
+
+        private static string NormalizeSlug(string? slug)
+        {
+            if (string.IsNullOrWhiteSpace(slug))
+            {
+                throw new ArgumentException("JS asset slug cannot be empty.");
+            }
+
+            var lower = slug.Trim().ToLowerInvariant();
+            var cleaned = Regex.Replace(lower, @"[\s_]+", "-");
+            cleaned = Regex.Replace(cleaned, @"[^a-z0-9-]", string.Empty);
+            cleaned = Regex.Replace(cleaned, @"-+", "-").Trim('-');
+            if (string.IsNullOrEmpty(cleaned))
+            {
+                throw new ArgumentException("JS asset slug must contain at least one lowercase alphanumeric character.");
+            }
+
+            return cleaned;
+        }
+
+        private static string NormalizeProxyRuleAction(string? action) =>
+            action?.Trim().ToLowerInvariant() switch
+            {
+                "block" => "block",
+                "redirect" => "redirect",
+                "inject_js" => "inject_js",
+                _ => "modify",
+            };
+
+        private static string NormalizeInjectPosition(string? position) =>
+            position?.Trim().ToLowerInvariant() switch
+            {
+                "head_start" => "head_start",
+                "body_start" => "body_start",
+                _ => "body_end",
             };
 
         private static string NormalizeResolverMode(string? mode) =>

@@ -386,5 +386,175 @@ namespace tests.Services
                 }
             }
         }
+
+        [Fact]
+        public async Task IngressRepository_ProxyRulesJsAssetsAndRotoScriptsCrudValidateAndSerialize()
+        {
+            var dbPath = Path.Combine(Path.GetTempPath(), $"mendako-ingress-stage4-{Guid.NewGuid():N}.db");
+            try
+            {
+                var services = new ServiceCollection();
+                services.AddLogging();
+                services.AddDbContext<AppContext>(o => o.UseSqlite($"Data Source={dbPath}"));
+                services.AddScoped<SettingsRepository>();
+                services.AddScoped<IngressRepository>();
+
+                using var sp = services.BuildServiceProvider();
+                await using var scope = sp.CreateAsyncScope();
+                var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                await db.Database.MigrateAsync();
+
+                var repo = scope.ServiceProvider.GetRequiredService<IngressRepository>();
+
+                // --- Validation ---
+                await Assert.ThrowsAsync<ArgumentException>(() => repo.UpsertProxyRuleAsync(null, new UpsertProxyRuleRequest(
+                    Name: "Bad Host Regex",
+                    HostPattern: "[unclosed")));
+                await Assert.ThrowsAsync<ArgumentException>(() => repo.UpsertProxyRuleAsync(null, new UpsertProxyRuleRequest(
+                    Name: "Empty Host Regex",
+                    HostPattern: "  ")));
+                await Assert.ThrowsAsync<ArgumentException>(() => repo.UpsertProxyRuleAsync(null, new UpsertProxyRuleRequest(
+                    Name: "Bad Path Regex",
+                    HostPattern: "example\\.com",
+                    PathPattern: "(unclosed")));
+                await Assert.ThrowsAsync<ArgumentException>(() => repo.UpsertJsAssetAsync(null, new UpsertProxyJsAssetRequest(
+                    Slug: "!!!",
+                    Name: "Invalid Slug")));
+                await Assert.ThrowsAsync<ArgumentException>(() => repo.UpsertRotoScriptAsync(null, new UpsertRotoScriptRequest(
+                    Name: "Bad Roto Regex",
+                    HostPattern: "*invalid")));
+
+                // --- JS Assets CRUD + slug normalization + uniqueness ---
+                var asset1 = await repo.UpsertJsAssetAsync(null, new UpsertProxyJsAssetRequest(
+                    Slug: "My_Custom Script! 01",
+                    Name: "Custom Helper",
+                    Enabled: true,
+                    Content: "console.log('hi');"));
+                Assert.Equal("my-custom-script-01", asset1.Slug);
+                Assert.Equal("application/javascript; charset=utf-8", asset1.ContentType);
+                Assert.Equal("public, max-age=300", asset1.CacheControl);
+
+                await Assert.ThrowsAsync<ArgumentException>(() => repo.UpsertJsAssetAsync(null, new UpsertProxyJsAssetRequest(
+                    Slug: "my-custom-script-01",
+                    Name: "Duplicate Slug")));
+
+                var asset1Updated = await repo.UpsertJsAssetAsync(asset1.Id, new UpsertProxyJsAssetRequest(
+                    Slug: "MY-CUSTOM-SCRIPT-01",
+                    Name: "Custom Helper v2",
+                    Enabled: true,
+                    Content: "console.log('v2');",
+                    CacheControl: "no-store"));
+                Assert.Equal(asset1.Id, asset1Updated.Id);
+                Assert.Equal("Custom Helper v2", asset1Updated.Name);
+                Assert.Equal("no-store", asset1Updated.CacheControl);
+
+                var assetTemp = await repo.UpsertJsAssetAsync(null, new UpsertProxyJsAssetRequest(
+                    Slug: "temp-js",
+                    Name: "Temp"));
+                await repo.DeleteJsAssetAsync(assetTemp.Id);
+                await Assert.ThrowsAsync<KeyNotFoundException>(() => repo.DeleteJsAssetAsync(assetTemp.Id));
+
+                // --- Proxy Rules CRUD + priority ordering ---
+                var ruleLow = await repo.UpsertProxyRuleAsync(null, new UpsertProxyRuleRequest(
+                    Name: "Inject Helper",
+                    Enabled: true,
+                    Priority: 20,
+                    HostPattern: ".*\\.example\\.com$",
+                    PathPattern: "^/app",
+                    Action: "inject_js",
+                    InjectJsSlugs: ["My_Custom Script! 01", "my-custom-script-01"],
+                    InjectPosition: "head_start",
+                    StripCsp: true,
+                    SetRequestHeaders: new Dictionary<string, string> { ["X-Test"] = "1" },
+                    RemoveResponseHeaders: ["Content-Security-Policy"]));
+                Assert.Equal(["my-custom-script-01"], ruleLow.InjectJsSlugs);
+
+                var ruleHigh = await repo.UpsertProxyRuleAsync(null, new UpsertProxyRuleRequest(
+                    Name: "Block Ads",
+                    Enabled: true,
+                    Priority: 5,
+                    HostPattern: "ads\\.example\\.com",
+                    Action: "block",
+                    BlockStatus: 403,
+                    BlockBody: "blocked"));
+
+                var rules = await repo.GetProxyRulesAsync();
+                Assert.Equal(2, rules.Count);
+                Assert.Equal("Block Ads", rules[0].Name);
+                Assert.Equal("Inject Helper", rules[1].Name);
+
+                var ruleTemp = await repo.UpsertProxyRuleAsync(null, new UpsertProxyRuleRequest(
+                    Name: "Temp Rule",
+                    HostPattern: "temp\\.example\\.com",
+                    Action: "redirect",
+                    RedirectUrl: "https://example.com",
+                    RedirectStatus: 302));
+                await repo.DeleteProxyRuleAsync(ruleTemp.Id);
+                await Assert.ThrowsAsync<KeyNotFoundException>(() => repo.DeleteProxyRuleAsync(ruleTemp.Id));
+
+                // --- Roto Scripts CRUD ---
+                var script = await repo.UpsertRotoScriptAsync(null, new UpsertRotoScriptRequest(
+                    Name: "Header Tagger",
+                    Enabled: true,
+                    Priority: 10,
+                    HostPattern: "api\\.example\\.com",
+                    PathPattern: "^/v1/",
+                    Source: "fn on_request(ctx) { ctx }"));
+                var scriptUpdated = await repo.UpsertRotoScriptAsync(script.Id, new UpsertRotoScriptRequest(
+                    Name: "Header Tagger v2",
+                    Enabled: true,
+                    Priority: 10,
+                    HostPattern: "api\\.example\\.com",
+                    PathPattern: "^/v1/",
+                    Source: "fn on_request(ctx) { ctx }",
+                    LastCompileError: "none"));
+                Assert.Equal(script.Id, scriptUpdated.Id);
+                Assert.Equal("Header Tagger v2", scriptUpdated.Name);
+
+                var scriptTemp = await repo.UpsertRotoScriptAsync(null, new UpsertRotoScriptRequest(
+                    Name: "Temp Script",
+                    HostPattern: ".*"));
+                await repo.DeleteRotoScriptAsync(scriptTemp.Id);
+                await Assert.ThrowsAsync<KeyNotFoundException>(() => repo.DeleteRotoScriptAsync(scriptTemp.Id));
+
+                // --- Native JSON serialization ---
+                var json = await repo.BuildNativeConfigJsonAsync("127.0.0.1:5080", "127.0.0.1:5443", null, false);
+                using var doc = JsonDocument.Parse(json);
+                var root = doc.RootElement;
+                Assert.Equal(2, root.GetProperty("schema_version").GetInt32());
+
+                var proxyRulesProp = root.GetProperty("proxy_rules");
+                Assert.Equal(2, proxyRulesProp.GetArrayLength());
+                Assert.Equal(ruleHigh.Id, proxyRulesProp[0].GetProperty("id").GetString());
+                Assert.Equal("block", proxyRulesProp[0].GetProperty("action").GetString());
+                Assert.Equal(403, proxyRulesProp[0].GetProperty("block_status").GetInt32());
+                Assert.Equal(ruleLow.Id, proxyRulesProp[1].GetProperty("id").GetString());
+                Assert.Equal("head_start", proxyRulesProp[1].GetProperty("inject_position").GetString());
+                Assert.True(proxyRulesProp[1].GetProperty("strip_csp").GetBoolean());
+                Assert.Equal("my-custom-script-01", proxyRulesProp[1].GetProperty("inject_js_slugs")[0].GetString());
+                Assert.Equal("1", proxyRulesProp[1].GetProperty("set_request_headers").GetProperty("X-Test").GetString());
+
+                var jsAssetsProp = root.GetProperty("js_assets");
+                Assert.Single(jsAssetsProp.EnumerateArray());
+                Assert.Equal("my-custom-script-01", jsAssetsProp[0].GetProperty("slug").GetString());
+                Assert.Equal("application/javascript; charset=utf-8", jsAssetsProp[0].GetProperty("content_type").GetString());
+                Assert.Equal("no-store", jsAssetsProp[0].GetProperty("cache_control").GetString());
+
+                var rotoScriptsProp = root.GetProperty("roto_scripts");
+                Assert.Single(rotoScriptsProp.EnumerateArray());
+                Assert.Equal("api\\.example\\.com", rotoScriptsProp[0].GetProperty("host_pattern").GetString());
+                Assert.Equal("^/v1/", rotoScriptsProp[0].GetProperty("path_pattern").GetString());
+                Assert.Equal("Header Tagger v2", rotoScriptsProp[0].GetProperty("name").GetString());
+                Assert.Equal("none", rotoScriptsProp[0].GetProperty("last_compile_error").GetString());
+            }
+            finally
+            {
+                SqliteConnection.ClearAllPools();
+                if (File.Exists(dbPath))
+                {
+                    File.Delete(dbPath);
+                }
+            }
+        }
     }
 }
