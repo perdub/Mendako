@@ -79,6 +79,10 @@ pub struct MitmConfig {
     pub mirror_domain_suffix: Option<String>,
     pub ca_cert_pem: Option<String>,
     pub ca_key_pem: Option<String>,
+    pub ech_enabled: bool,
+    pub ech_config_list_base64: Option<String>,
+    pub ech_public_name: Option<String>,
+    pub ech_client_enabled: bool,
 }
 
 impl Default for MitmConfig {
@@ -94,6 +98,10 @@ impl Default for MitmConfig {
             mirror_domain_suffix: None,
             ca_cert_pem: None,
             ca_key_pem: None,
+            ech_enabled: false,
+            ech_config_list_base64: None,
+            ech_public_name: None,
+            ech_client_enabled: false,
         }
     }
 }
