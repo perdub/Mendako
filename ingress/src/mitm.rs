@@ -204,9 +204,10 @@ struct RulesMiddlewareService<S> {
     rules: Arc<ArcSwap<CompiledRulesEngine>>,
 }
 
-impl<S> Service<Request> for RulesMiddlewareService<S>
+impl<S, E> Service<Request> for RulesMiddlewareService<S>
 where
-    S: Service<Request, Output = Response, Error = BoxError> + Clone + Send + Sync + 'static,
+    S: Service<Request, Output = Response, Error = E> + Clone + Send + Sync + 'static,
+    E: Into<BoxError> + Send + 'static,
 {
     type Output = Response;
     type Error = BoxError;
@@ -239,7 +240,7 @@ where
 
         let matched: Vec<Arc<CompiledProxyRule>> = engine.match_rules(&host, &path);
         if matched.is_empty() {
-            return self.inner.serve(req).await;
+            return self.inner.serve(req).await.map_err(Into::into);
         }
 
         // 2. Pre-upstream actions: block, redirect, request header mutations, path rewrite
@@ -329,7 +330,7 @@ where
         }
 
         // 3. Forward request upstream
-        let mut resp = self.inner.serve(req).await?;
+        let mut resp = self.inner.serve(req).await.map_err(Into::into)?;
 
         // 4. Response header mutations
         for rule in &matched {
@@ -448,6 +449,7 @@ fn build_active_mitm(
 
     let http_mitm_relay = HttpMitmRelay::new(weak_scope.clone()).with_http_middleware((
         ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
+        MapResponseBodyLayer::new_boxed_streaming_body(),
         StreamCompressionLayer::new()
             .with_compress_predicate(MirrorDecompressed::new())
             .with_enforce_not_acceptable(false),
