@@ -519,6 +519,17 @@ namespace Mendako.Services.Ingress
             return ProxyEdgeNative.KillConnection(handle, connId);
         }
 
+        public string GetRotoErrorsJson()
+        {
+            var handle = Volatile.Read(ref _engineHandle);
+            if (!_nativeAvailable || handle == 0)
+            {
+                return "{}";
+            }
+
+            return ProxyEdgeNative.ConsumeOwnedString(ProxyEdgeNative.GetRotoErrorsJson(handle)) ?? "{}";
+        }
+
         public IPAddress? TryComputeIpv6Token(string? sni, long? unixTs = null)
         {
             var handle = Volatile.Read(ref _engineHandle);

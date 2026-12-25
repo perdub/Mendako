@@ -122,6 +122,7 @@ impl EdgeEngine {
         }
         let mitm = Arc::new(MitmRuntime::new());
         mitm.update_rules(CompiledRulesEngine::compile(&config.proxy_rules, &config.js_assets));
+        mitm.roto_engine().reload(&config.roto_scripts);
         if let Err(err) = mitm.configure(&config.mitm) {
             error!(error = %err, "Failed initializing rama MITM relay");
         }
@@ -186,6 +187,7 @@ impl EdgeEngine {
             error!(error = %err, "Failed reconfiguring MITM Intermediate CA");
         }
         self.mitm.update_rules(CompiledRulesEngine::compile(&config.proxy_rules, &config.js_assets));
+        self.mitm.roto_engine().reload(&config.roto_scripts);
         if let Err(err) = self.mitm.configure(&config.mitm) {
             error!(error = %err, "Failed reconfiguring rama MITM relay");
         }
@@ -237,6 +239,11 @@ impl EdgeEngine {
 
     pub fn connection_registry(&self) -> &Arc<ConnectionRegistry> {
         &self.connections
+    }
+
+    pub fn roto_errors_json(&self) -> String {
+        let errs = self.mitm.roto_engine().errors_snapshot();
+        serde_json::to_string(&errs).unwrap_or_else(|_| "{}".to_string())
     }
 
     pub fn stop(self) {

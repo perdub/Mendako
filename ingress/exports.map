@@ -9,6 +9,7 @@
         edge_clear_cert_cache;
         edge_list_connections_json;
         edge_kill_connection;
+        edge_get_roto_errors_json;
         edge_stop;
         edge_free_string;
     local:

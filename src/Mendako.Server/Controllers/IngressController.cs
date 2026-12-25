@@ -405,6 +405,13 @@ namespace Mendako.Controllers
             }
         }
 
+        [HttpGet("roto-scripts/errors")]
+        public ActionResult GetRotoCompileErrors()
+        {
+            var json = edgeService.GetRotoErrorsJson();
+            return Content(json, "application/json");
+        }
+
         [HttpGet("connections")]
         public ActionResult GetActiveConnections()
         {

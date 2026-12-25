@@ -38,6 +38,7 @@ use tokio::net::TcpStream;
 use tracing::{info, warn};
 
 use crate::config::MitmConfig;
+use crate::roto_engine::{RotoDecision, RotoEngine};
 use crate::rules::{
     CompiledProxyRule, CompiledRulesEngine, InjectPosition, ProxyRuleAction,
     inject_scripts_into_html,
@@ -61,6 +62,7 @@ struct ActiveMitm {
 pub struct MitmRuntime {
     active: ArcSwap<Option<ActiveMitm>>,
     rules: Arc<ArcSwap<CompiledRulesEngine>>,
+    roto: RotoEngine,
     last_cfg: std::sync::Mutex<Option<MitmConfig>>,
 }
 
@@ -75,8 +77,13 @@ impl MitmRuntime {
         Self {
             active: ArcSwap::from_pointee(None),
             rules: Arc::new(ArcSwap::from_pointee(CompiledRulesEngine::default())),
+            roto: RotoEngine::new(),
             last_cfg: std::sync::Mutex::new(None),
         }
+    }
+
+    pub fn roto_engine(&self) -> &RotoEngine {
+        &self.roto
     }
 
     pub fn update_rules(&self, engine: CompiledRulesEngine) {
@@ -136,6 +143,7 @@ impl MitmRuntime {
             cache_capacity,
             leaf_ttl_days,
             Arc::clone(&self.rules),
+            self.roto.clone(),
         )?;
         self.active.store(Arc::new(Some(built)));
         info!(
@@ -163,6 +171,7 @@ impl MitmRuntime {
                 cfg.leaf_cache_capacity.clamp(64, 65_536),
                 cfg.leaf_ttl_days.clamp(1, 30),
                 Arc::clone(&self.rules),
+                self.roto.clone(),
             )?;
             self.active.store(Arc::new(Some(built)));
             info!("Rebuilt rama MITM relay to clear issuer & acceptor caches");
@@ -185,6 +194,7 @@ impl MitmRuntime {
 #[derive(Clone)]
 struct RulesMiddlewareLayer {
     rules: Arc<ArcSwap<CompiledRulesEngine>>,
+    roto: RotoEngine,
 }
 
 impl<S> Layer<S> for RulesMiddlewareLayer {
@@ -194,6 +204,7 @@ impl<S> Layer<S> for RulesMiddlewareLayer {
         RulesMiddlewareService {
             inner,
             rules: Arc::clone(&self.rules),
+            roto: self.roto.clone(),
         }
     }
 }
@@ -202,6 +213,7 @@ impl<S> Layer<S> for RulesMiddlewareLayer {
 struct RulesMiddlewareService<S> {
     inner: S,
     rules: Arc<ArcSwap<CompiledRulesEngine>>,
+    roto: RotoEngine,
 }
 
 impl<S, E> Service<Request> for RulesMiddlewareService<S>
@@ -236,6 +248,30 @@ where
                 .header(CACHE_CONTROL, cc)
                 .body(Body::from(asset.content.clone()))
                 .map_err(BoxError::from)?);
+        }
+
+        // 1.5. Evaluate hot-reloaded Roto JIT scripts before static rules.
+        match self.roto.eval_request(&host, &path) {
+            RotoDecision::Allow => {}
+            RotoDecision::Block { script } => {
+                return Ok(Response::builder()
+                    .status(StatusCode::FORBIDDEN)
+                    .header(CONTENT_TYPE, "text/plain; charset=utf-8")
+                    .body(Body::from(format!("Blocked by Roto script '{script}'")))
+                    .map_err(BoxError::from)?);
+            }
+            RotoDecision::Redirect { location, .. } => {
+                return Ok(Response::builder()
+                    .status(StatusCode::FOUND)
+                    .header(LOCATION, location)
+                    .body(Body::empty())
+                    .map_err(BoxError::from)?);
+            }
+            RotoDecision::RewritePath { path: new_path, .. } => {
+                if let Ok(new_uri) = new_path.parse::<Uri>() {
+                    *req.uri_mut() = new_uri;
+                }
+            }
         }
 
         let matched: Vec<Arc<CompiledProxyRule>> = engine.match_rules(&host, &path);
@@ -438,6 +474,7 @@ fn build_active_mitm(
     cache_capacity: usize,
     leaf_ttl_days: u32,
     rules: Arc<ArcSwap<CompiledRulesEngine>>,
+    roto: RotoEngine,
 ) -> Result<ActiveMitm, String> {
     let ca_cert = X509::from_pem(cert_pem.as_bytes())
         .map_err(|e| format!("Failed parsing MITM CA certificate PEM for BoringSSL: {e}"))?;
@@ -453,7 +490,7 @@ fn build_active_mitm(
         StreamCompressionLayer::new()
             .with_compress_predicate(MirrorDecompressed::new())
             .with_enforce_not_acceptable(false),
-        RulesMiddlewareLayer { rules },
+        RulesMiddlewareLayer { rules, roto },
         MapResponseBodyLayer::new_boxed_streaming_body(),
         DecompressionLayer::new()
             .with_insert_accept_encoding_header(false)

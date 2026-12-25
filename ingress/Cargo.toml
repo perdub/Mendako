@@ -23,7 +23,7 @@ aes-gcm = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 bytes = "1"
-rama = { git = "https://github.com/plabayo/rama", rev = "7656283fca8eff9a38813ac09578fa46e86e53d1", features = ["http-full", "boring", "compression", "socks5", "proxy", "ua"] }
+rama = { git = "https://github.com/plabayo/rama", rev = "7656283fca8eff9a38813ac09578fa46e86e53d1", features = ["http-full", "boring", "compression", "socks5", "proxy", "ua", "roto"] }
 rcgen = { version = "0.14", default-features = false, features = ["pem", "x509-parser", "crypto", "ring"] }
 time = "0.3"
 tracing = "0.1"
