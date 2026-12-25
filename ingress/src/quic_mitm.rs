@@ -6,14 +6,7 @@ use arc_swap::ArcSwap;
 use rama::{
     Layer,
     graceful::Scope,
-    http::{
-        layer::{
-            compression::{MirrorDecompressed, stream::StreamCompressionLayer},
-            decompression::DecompressionLayer,
-            map_response_body::MapResponseBodyLayer,
-        },
-        proxy::{h3::Http3MitmRelay, mitm::DefaultErrorResponse},
-    },
+    http::proxy::{h3::Http3MitmRelay, mitm::DefaultErrorResponse},
     layer::{ArcLayer, ConsumeErrLayer},
     net::tls::ApplicationProtocol,
     quic::{
@@ -92,13 +85,6 @@ impl QuicMitmRuntime {
 
         let h3_relay = Http3MitmRelay::new(weak_scope.clone()).with_http_middleware((
             ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
-            MapResponseBodyLayer::new_boxed_streaming_body(),
-            StreamCompressionLayer::new()
-                .with_compress_predicate(MirrorDecompressed::new())
-                .with_enforce_not_acceptable(false),
-            DecompressionLayer::new()
-                .with_insert_accept_encoding_header(false)
-                .with_tolerate_decode_errors(true),
             ArcLayer::new(),
         ));
 
