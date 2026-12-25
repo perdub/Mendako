@@ -59,7 +59,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # Stage 1b: Build Rust ingress native shared library (mendako_ingress)
-FROM rust:1.101-bookworm AS rust-build
+FROM rust:1-bookworm AS rust-build
 WORKDIR /ingress
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

@@ -21,7 +21,7 @@ jobs:
   rust-check:
     runs-on: ubuntu-latest
     container:
-      image: rust:1.101-bookworm
+      image: rust:1-bookworm
     defaults:
       run:
         working-directory: ingress
