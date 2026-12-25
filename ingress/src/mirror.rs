@@ -1,0 +1,124 @@
+/// Mirror / multi-account hostname parsing and canonical single-label encoding.
+///
+/// Supports two flows:
+/// 1. Plain HTTP multi-label shortcut under a wildcard cert domain:
+///    `http://x.com.main.mirror.dns.kursovaya.cv/home`
+///    -> HTTP 301 redirect to
+///    `https://x-com--main.dns.kursovaya.cv/home`
+///    (matches single-level `*.dns.kursovaya.cv` Let's Encrypt certificate without custom CA).
+/// 2. Direct single-label canonical host:
+///    `x-com--main.dns.kursovaya.cv`
+///    -> target host `x.com`, isolated cookie profile `main`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirrorTarget {
+    pub target_host: String,
+    pub profile: String,
+    pub canonical_host: String,
+    pub needs_redirect: bool,
+}
+
+pub fn parse_mirror_host(raw_host: &str, mirror_suffix: &str) -> Option<MirrorTarget> {
+    let host = raw_host
+        .split(':')
+        .next()
+        .unwrap_or(raw_host)
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let suffix = mirror_suffix
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() || suffix.is_empty() {
+        return None;
+    }
+
+    let suffix_dot = format!(".{suffix}");
+    let prefix = host.strip_suffix(&suffix_dot)?;
+    if prefix.is_empty() {
+        return None;
+    }
+
+    // Form 1: multi-label shortcut ending with `.mirror`, e.g. `x.com.main.mirror.<suffix>`
+    // or `x.com.mirror.<suffix>` (defaults profile to "mirror").
+    if let Some(before_mirror) = prefix.strip_suffix(".mirror") {
+        let labels: Vec<&str> = before_mirror.split('.').filter(|s| !s.is_empty()).collect();
+        if labels.is_empty() {
+            return None;
+        }
+        let (domain_labels, profile) = if labels.len() >= 3 {
+            (&labels[..labels.len() - 1], labels[labels.len() - 1])
+        } else {
+            (&labels[..], "default")
+        };
+        let target_host = domain_labels.join(".");
+        let encoded_domain = target_host.replace('.', "-");
+        let canonical_host = format!("{encoded_domain}--{profile}.{suffix}");
+        return Some(MirrorTarget {
+            target_host,
+            profile: profile.to_string(),
+            canonical_host,
+            needs_redirect: true,
+        });
+    }
+
+    // Form 2: canonical single-label host `<encoded-domain>--<profile>.<suffix>`
+    if !prefix.contains('.')
+        && let Some((encoded_domain, profile)) = prefix.split_once("--")
+        && !encoded_domain.is_empty()
+        && !profile.is_empty()
+    {
+        let target_host = encoded_domain.replace('-', ".");
+        return Some(MirrorTarget {
+            target_host,
+            profile: profile.to_string(),
+            canonical_host: host,
+            needs_redirect: false,
+        });
+    }
+
+    None
+}
+
+/// Build an HTTP 301 redirect response for multi-label mirror shortcuts.
+pub fn build_mirror_redirect_response(canonical_host: &str, path_and_query: &str) -> Vec<u8> {
+    let path = if path_and_query.is_empty() {
+        "/"
+    } else {
+        path_and_query
+    };
+    let location = format!("https://{canonical_host}{path}");
+    format!(
+        "HTTP/1.1 301 Moved Permanently\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_shortcut_and_canonical_mirror_hosts() {
+        let shortcut = parse_mirror_host("x.com.main.mirror.dns.kursovaya.cv:80", "dns.kursovaya.cv").unwrap();
+        assert_eq!(shortcut.target_host, "x.com");
+        assert_eq!(shortcut.profile, "main");
+        assert_eq!(shortcut.canonical_host, "x-com--main.dns.kursovaya.cv");
+        assert!(shortcut.needs_redirect);
+
+        let default_prof = parse_mirror_host("x.com.mirror.dns.kursovaya.cv", "dns.kursovaya.cv").unwrap();
+        assert_eq!(default_prof.target_host, "x.com");
+        assert_eq!(default_prof.profile, "default");
+        assert_eq!(default_prof.canonical_host, "x-com--default.dns.kursovaya.cv");
+        assert!(default_prof.needs_redirect);
+
+        let canonical = parse_mirror_host("x-com--main.dns.kursovaya.cv", "dns.kursovaya.cv").unwrap();
+        assert_eq!(canonical.target_host, "x.com");
+        assert_eq!(canonical.profile, "main");
+        assert!(!canonical.needs_redirect);
+
+        assert!(parse_mirror_host("dns.kursovaya.cv", "dns.kursovaya.cv").is_none());
+        assert!(parse_mirror_host("chatgpt.com", "dns.kursovaya.cv").is_none());
+    }
+}

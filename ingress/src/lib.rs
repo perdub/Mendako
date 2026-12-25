@@ -1,8 +1,10 @@
 pub mod auth;
 pub mod certs;
 pub mod config;
+pub mod connections;
 pub mod engine;
 pub mod handlers;
+pub mod mirror;
 pub mod mitm;
 pub mod protocol;
 pub mod resolver;

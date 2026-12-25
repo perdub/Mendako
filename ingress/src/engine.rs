@@ -10,6 +10,7 @@ use tracing::{error, info};
 use crate::auth::ClientAuthStore;
 use crate::certs::LeafCertStore;
 use crate::config::{DnsResolverConfig, EdgeConfig, EdgeProtocol, ListenersConfig, RouterTable};
+use crate::connections::ConnectionRegistry;
 use crate::handlers::raw_tunnel::TunnelManager;
 use crate::handlers::tcp_proxy::spawn_tcp_listener;
 use crate::handlers::udp_proxy::spawn_quic_listener;
@@ -34,6 +35,7 @@ pub struct EdgeEngine {
     auth: Arc<ClientAuthStore>,
     certs: LeafCertStore,
     mitm: Arc<MitmRuntime>,
+    connections: Arc<ConnectionRegistry>,
     last_dns_cfg: Mutex<DnsResolverConfig>,
     primary_guard: Mutex<Option<PrimaryListenersGuard>>,
     tunnels: Mutex<TunnelManager>,
@@ -123,6 +125,7 @@ impl EdgeEngine {
         if let Err(err) = mitm.configure(&config.mitm) {
             error!(error = %err, "Failed initializing rama MITM relay");
         }
+        let connections = Arc::new(ConnectionRegistry::new());
 
         // Background auth whitelist expiration sweeper (30s)
         {
@@ -155,6 +158,7 @@ impl EdgeEngine {
             auth,
             certs,
             mitm,
+            connections,
             last_dns_cfg: Mutex::new(dns_cfg),
             primary_guard: Mutex::new(None),
             tunnels: Mutex::new(TunnelManager::default()),
@@ -218,14 +222,21 @@ impl EdgeEngine {
     }
 
     pub fn list_connections_json(&self) -> String {
-        // Wired to live connection registry in Stage 6.
-        "[]".to_string()
+        let items = self.connections.snapshot();
+        serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string())
     }
 
     pub fn kill_connection(&self, conn_id: u64) -> i32 {
-        // Wired to live connection registry in Stage 6. Returns 1 (not found).
-        info!(conn_id, "Connection kill requested (registry not enabled yet)");
-        1
+        if self.connections.kill(conn_id) {
+            info!(conn_id, "Killed active connection via FFI");
+            0
+        } else {
+            1
+        }
+    }
+
+    pub fn connection_registry(&self) -> &Arc<ConnectionRegistry> {
+        &self.connections
     }
 
     pub fn stop(self) {

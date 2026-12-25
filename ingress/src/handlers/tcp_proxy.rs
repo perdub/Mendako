@@ -23,6 +23,7 @@ use crate::config::{
 };
 use crate::handlers::proxy_proto::encode_proxy_protocol_header;
 use crate::handlers::socks5::socks5_connect_domain;
+use crate::mirror::{build_mirror_redirect_response, parse_mirror_host};
 use crate::mitm::MitmRuntime;
 use crate::protocol::http::{parse_http_head, HttpHeadParseResult};
 use crate::protocol::tls::{parse_tls_record_client_hello, ClientHelloParseResult};
@@ -267,6 +268,34 @@ async fn handle_tcp_connection(
             return;
         }
     };
+
+    // Fast-path HTTP 301 redirect for multi-label mirror shortcuts:
+    // http://x.com.main.mirror.dns.kursovaya.cv/path -> https://x-com--main.dns.kursovaya.cv/path
+    if protocol == EdgeProtocol::Http
+        && !is_acme_challenge
+        && let (Some(host), Some(suffix)) = (
+            server_name.as_deref(),
+            table.config.mitm.mirror_domain_suffix.as_deref(),
+        )
+        && let Some(mirror) = parse_mirror_host(host, suffix)
+        && mirror.needs_redirect
+    {
+        let path_and_query = extract_http_request_target(&peek_buf).unwrap_or("/");
+        let resp = build_mirror_redirect_response(&mirror.canonical_host, path_and_query);
+        let _ = client.write_all(&resp).await;
+        let _ = client.shutdown().await;
+        telemetry.record_event(TrafficEvent {
+            protocol: protocol_label(protocol),
+            client: peer_addr.to_string(),
+            server_name,
+            has_ech,
+            target: format!("https://{}{}", mirror.canonical_host, path_and_query),
+            rule: "mirror_redirect".to_string(),
+            status: "redirect_301",
+        });
+        telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+        return;
+    }
 
     let decision = table.resolve(protocol, server_name.as_deref(), is_acme_challenge);
     let local_addr = client.local_addr().unwrap_or(peer_addr);
@@ -600,6 +629,14 @@ async fn peek_protocol_header(
             }
         }
     }
+}
+
+fn extract_http_request_target(buf: &[u8]) -> Option<&str> {
+    let end = buf.iter().position(|&b| b == b'\r' || b == b'\n').unwrap_or(buf.len());
+    let first_line = std::str::from_utf8(&buf[..end]).ok()?;
+    let mut parts = first_line.split_whitespace();
+    let _method = parts.next()?;
+    parts.next()
 }
 
 #[allow(clippy::too_many_arguments)]
