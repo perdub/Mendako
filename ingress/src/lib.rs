@@ -7,6 +7,7 @@ pub mod handlers;
 pub mod mirror;
 pub mod mitm;
 pub mod protocol;
+pub mod quic_mitm;
 pub mod resolver;
 pub mod roto_engine;
 pub mod rules;
