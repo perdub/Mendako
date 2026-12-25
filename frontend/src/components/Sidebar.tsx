@@ -9,6 +9,7 @@ import {
   Code2,
   Database,
   Download,
+  FileCode2,
   Globe,
   Home,
   Clock,
@@ -306,6 +307,15 @@ export function Sidebar({
                 >
                   <ArrowLeftRight className="h-4 w-4 shrink-0" />
                   {sidebarOpen && <span>Tunnels</span>}
+                </NavLink>
+
+                <NavLink
+                  to="/proxy-scripts"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
+                >
+                  <FileCode2 className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>Proxy Scripts</span>}
                 </NavLink>
               </div>
             )}
