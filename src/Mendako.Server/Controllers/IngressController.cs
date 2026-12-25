@@ -192,6 +192,48 @@ namespace Mendako.Controllers
             }
         }
 
+        [HttpGet("ca")]
+        public async Task<ActionResult<IngressCaInfoDto>> GetCaInfo(CancellationToken cancellationToken)
+        {
+            var info = await repository.GetCaInfoAsync(cancellationToken).ConfigureAwait(false);
+            return Ok(info);
+        }
+
+        [HttpPost("ca/reissue")]
+        public async Task<ActionResult<IngressCaInfoDto>> ReissueCa(
+            [FromBody] ReissueIngressCaRequest? request,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var info = await repository.ReissueCaAsync(
+                    request?.Algorithm,
+                    request?.CommonName,
+                    request?.ValidityDays ?? 3650,
+                    cancellationToken).ConfigureAwait(false);
+                edgeService.ClearCertCache();
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return Ok(info);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpGet("ca/cert")]
+        public async Task<IActionResult> DownloadCaCert(CancellationToken cancellationToken)
+        {
+            var pair = await repository.GetCaPemPairAsync(cancellationToken).ConfigureAwait(false);
+            if (pair is null)
+            {
+                return NotFound(new ApiErrorDto("MITM Intermediate CA certificate has not been generated yet."));
+            }
+
+            var bytes = System.Text.Encoding.UTF8.GetBytes(pair.Value.CertPem);
+            return File(bytes, "application/x-pem-file", "mendako-ca.pem");
+        }
+
         private static SniRouteDto ToRouteDto(SniRoute r, IReadOnlyDictionary<Guid, string> listNames) =>
             ToRouteDto(r, r.DomainListId.HasValue && listNames.TryGetValue(r.DomainListId.Value, out var name) ? name : null);
 

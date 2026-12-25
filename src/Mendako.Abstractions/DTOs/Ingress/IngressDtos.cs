@@ -91,7 +91,15 @@ namespace Mendako.DTOs
         int Ipv4CgnatPrefixLen = 32,
         int SlidingExtendSecs = 300,
         int MaxAllowedEntries = 65536,
-        bool AltPortGrantsAuth = false);
+        bool AltPortGrantsAuth = false,
+        bool MitmEnabled = false,
+        string MitmLeafKeyAlgorithm = "ecdsa_p256",
+        string MitmMinTlsVersion = "tls12",
+        bool MitmEnablePostQuantumKex = true,
+        string MitmEgressBrowserProfile = "default",
+        int MitmLeafTtlDays = 14,
+        int MitmLeafCacheCapacity = 4096,
+        string? MitmMirrorDomainSuffix = null);
 
     public sealed record UpdateIngressSettingsRequest(
         bool Enabled,
@@ -121,7 +129,28 @@ namespace Mendako.DTOs
         int Ipv4CgnatPrefixLen = 32,
         int SlidingExtendSecs = 300,
         int MaxAllowedEntries = 65536,
-        bool AltPortGrantsAuth = false);
+        bool AltPortGrantsAuth = false,
+        bool MitmEnabled = false,
+        string MitmLeafKeyAlgorithm = "ecdsa_p256",
+        string MitmMinTlsVersion = "tls12",
+        bool MitmEnablePostQuantumKex = true,
+        string MitmEgressBrowserProfile = "default",
+        int MitmLeafTtlDays = 14,
+        int MitmLeafCacheCapacity = 4096,
+        string? MitmMirrorDomainSuffix = null);
+
+    public sealed record IngressCaInfoDto(
+        bool HasCa,
+        string? Subject,
+        string? Algorithm,
+        string? FingerprintSha256,
+        DateTimeOffset? NotBeforeUtc,
+        DateTimeOffset? NotAfterUtc);
+
+    public sealed record ReissueIngressCaRequest(
+        string? Algorithm = null,
+        string? CommonName = null,
+        int ValidityDays = 3650);
 
     public sealed record IngressRuntimeStatsDto(
         ulong ActiveTcpConns,

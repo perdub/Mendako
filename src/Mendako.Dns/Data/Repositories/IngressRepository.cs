@@ -1,4 +1,6 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Mendako.Dns.Filtering;
@@ -43,6 +45,21 @@ namespace Mendako.Repositories
         public const string SlidingExtendSecsKey = "ingress_sliding_extend_secs";
         public const string MaxAllowedEntriesKey = "ingress_max_allowed_entries";
         public const string AltPortGrantsAuthKey = "ingress_alt_port_grants_auth";
+        public const string MitmEnabledKey = "ingress_mitm_enabled";
+        public const string MitmLeafKeyAlgorithmKey = "ingress_mitm_leaf_alg";
+        public const string MitmMinTlsVersionKey = "ingress_mitm_min_tls";
+        public const string MitmEnablePostQuantumKexKey = "ingress_mitm_pq_kex";
+        public const string MitmEgressBrowserProfileKey = "ingress_mitm_browser_profile";
+        public const string MitmLeafTtlDaysKey = "ingress_mitm_leaf_ttl_days";
+        public const string MitmLeafCacheCapacityKey = "ingress_mitm_leaf_cache_cap";
+        public const string MitmMirrorDomainSuffixKey = "ingress_mitm_mirror_suffix";
+        public const string MitmCaCertPemKey = "ingress_mitm_ca_cert_pem";
+        public const string MitmCaKeyPemKey = "ingress_mitm_ca_key_pem";
+        public const string MitmCaAlgKey = "ingress_mitm_ca_alg";
+        public const string MitmCaFingerprintKey = "ingress_mitm_ca_fingerprint";
+        public const string MitmCaNotBeforeKey = "ingress_mitm_ca_not_before";
+        public const string MitmCaNotAfterKey = "ingress_mitm_ca_not_after";
+        public const string MitmCaSubjectKey = "ingress_mitm_ca_subject";
 
         private static readonly JsonSerializerOptions SnakeJsonOptions = new()
         {
@@ -268,7 +285,15 @@ namespace Mendako.Repositories
                 Ipv4CgnatPrefixLen: Math.Clamp(ReadInt(map, Ipv4CgnatPrefixLenKey, 32), 24, 32),
                 SlidingExtendSecs: Math.Clamp(ReadInt(map, SlidingExtendSecsKey, 300), 10, 86_400),
                 MaxAllowedEntries: Math.Clamp(ReadInt(map, MaxAllowedEntriesKey, 65_536), 64, 1_000_000),
-                AltPortGrantsAuth: ReadBool(map, AltPortGrantsAuthKey, false));
+                AltPortGrantsAuth: ReadBool(map, AltPortGrantsAuthKey, false),
+                MitmEnabled: ReadBool(map, MitmEnabledKey, false),
+                MitmLeafKeyAlgorithm: NormalizeMitmKeyAlgorithm(ReadStr(map, MitmLeafKeyAlgorithmKey, "ecdsa_p256")),
+                MitmMinTlsVersion: NormalizeMitmMinTlsVersion(ReadStr(map, MitmMinTlsVersionKey, "tls12")),
+                MitmEnablePostQuantumKex: ReadBool(map, MitmEnablePostQuantumKexKey, true),
+                MitmEgressBrowserProfile: NormalizeMitmBrowserProfile(ReadStr(map, MitmEgressBrowserProfileKey, "default")),
+                MitmLeafTtlDays: Math.Clamp(ReadInt(map, MitmLeafTtlDaysKey, 14), 1, 30),
+                MitmLeafCacheCapacity: Math.Clamp(ReadInt(map, MitmLeafCacheCapacityKey, 4096), 64, 65_536),
+                MitmMirrorDomainSuffix: map.TryGetValue(MitmMirrorDomainSuffixKey, out var msuf) && !string.IsNullOrWhiteSpace(msuf) ? msuf.Trim() : null);
         }
 
         public async Task<IngressSettingsDto> UpdateSettingsAsync(
@@ -307,8 +332,159 @@ namespace Mendako.Repositories
             await settingsRepository.Write(SlidingExtendSecsKey, Math.Clamp(request.SlidingExtendSecs, 10, 86_400).ToString()).ConfigureAwait(false);
             await settingsRepository.Write(MaxAllowedEntriesKey, Math.Clamp(request.MaxAllowedEntries, 64, 1_000_000).ToString()).ConfigureAwait(false);
             await settingsRepository.Write(AltPortGrantsAuthKey, request.AltPortGrantsAuth ? "true" : "false").ConfigureAwait(false);
+            await settingsRepository.Write(MitmEnabledKey, request.MitmEnabled ? "true" : "false").ConfigureAwait(false);
+            await settingsRepository.Write(MitmLeafKeyAlgorithmKey, NormalizeMitmKeyAlgorithm(request.MitmLeafKeyAlgorithm)).ConfigureAwait(false);
+            await settingsRepository.Write(MitmMinTlsVersionKey, NormalizeMitmMinTlsVersion(request.MitmMinTlsVersion)).ConfigureAwait(false);
+            await settingsRepository.Write(MitmEnablePostQuantumKexKey, request.MitmEnablePostQuantumKex ? "true" : "false").ConfigureAwait(false);
+            await settingsRepository.Write(MitmEgressBrowserProfileKey, NormalizeMitmBrowserProfile(request.MitmEgressBrowserProfile)).ConfigureAwait(false);
+            await settingsRepository.Write(MitmLeafTtlDaysKey, Math.Clamp(request.MitmLeafTtlDays, 1, 30).ToString()).ConfigureAwait(false);
+            await settingsRepository.Write(MitmLeafCacheCapacityKey, Math.Clamp(request.MitmLeafCacheCapacity, 64, 65_536).ToString()).ConfigureAwait(false);
+            await settingsRepository.Write(MitmMirrorDomainSuffixKey, request.MitmMirrorDomainSuffix?.Trim() ?? string.Empty).ConfigureAwait(false);
 
             return await GetSettingsAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        public async Task<IngressCaInfoDto> GetCaInfoAsync(CancellationToken cancellationToken = default)
+        {
+            var all = await settingsRepository.ReadAll(cancellationToken).ConfigureAwait(false);
+            var map = all.ToDictionary(s => s.Key, s => s.Value, StringComparer.OrdinalIgnoreCase);
+
+            var hasCert = map.TryGetValue(MitmCaCertPemKey, out var certPem) && !string.IsNullOrWhiteSpace(certPem);
+            var hasKey = map.TryGetValue(MitmCaKeyPemKey, out var keyPem) && !string.IsNullOrWhiteSpace(keyPem);
+            if (!hasCert || !hasKey)
+            {
+                return new IngressCaInfoDto(
+                    HasCa: false,
+                    Subject: null,
+                    Algorithm: null,
+                    FingerprintSha256: null,
+                    NotBeforeUtc: null,
+                    NotAfterUtc: null);
+            }
+
+            DateTimeOffset? notBefore = map.TryGetValue(MitmCaNotBeforeKey, out var nbRaw)
+                && DateTimeOffset.TryParse(nbRaw, out var nb) ? nb : null;
+            DateTimeOffset? notAfter = map.TryGetValue(MitmCaNotAfterKey, out var naRaw)
+                && DateTimeOffset.TryParse(naRaw, out var na) ? na : null;
+
+            return new IngressCaInfoDto(
+                HasCa: true,
+                Subject: map.TryGetValue(MitmCaSubjectKey, out var subj) && !string.IsNullOrWhiteSpace(subj) ? subj.Trim() : null,
+                Algorithm: map.TryGetValue(MitmCaAlgKey, out var alg) && !string.IsNullOrWhiteSpace(alg) ? alg.Trim() : null,
+                FingerprintSha256: map.TryGetValue(MitmCaFingerprintKey, out var fp) && !string.IsNullOrWhiteSpace(fp) ? fp.Trim() : null,
+                NotBeforeUtc: notBefore,
+                NotAfterUtc: notAfter);
+        }
+
+        public async Task<(string CertPem, string KeyPem)?> GetCaPemPairAsync(CancellationToken cancellationToken = default)
+        {
+            var all = await settingsRepository.ReadAll(cancellationToken).ConfigureAwait(false);
+            var map = all.ToDictionary(s => s.Key, s => s.Value, StringComparer.OrdinalIgnoreCase);
+
+            if (!map.TryGetValue(MitmCaCertPemKey, out var certPem) || string.IsNullOrWhiteSpace(certPem)
+                || !map.TryGetValue(MitmCaKeyPemKey, out var keyPem) || string.IsNullOrWhiteSpace(keyPem))
+            {
+                return null;
+            }
+
+            return (certPem, keyPem);
+        }
+
+        public async Task<IngressCaInfoDto> ReissueCaAsync(
+            string? algorithm,
+            string? commonName,
+            int validityDays = 3650,
+            CancellationToken cancellationToken = default)
+        {
+            var normalizedAlg = NormalizeMitmKeyAlgorithm(algorithm);
+            var cn = string.IsNullOrWhiteSpace(commonName) ? "Mendako Local Intermediate CA" : commonName.Trim();
+            var clampedDays = Math.Clamp(validityDays, 1, 36_500);
+            var subjectName = new X500DistinguishedName($"CN={cn}");
+            var notBefore = DateTimeOffset.UtcNow.AddMinutes(-5);
+            var notAfter = DateTimeOffset.UtcNow.AddDays(clampedDays);
+
+            string certPem;
+            string keyPem;
+            string fingerprintSha256;
+            string subject;
+
+            switch (normalizedAlg)
+            {
+                case "ecdsa_p384":
+                {
+                    using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP384);
+                    var req = new CertificateRequest(subjectName, ecdsa, HashAlgorithmName.SHA384);
+                    ConfigureCaExtensions(req);
+                    using var cert = req.CreateSelfSigned(notBefore, notAfter);
+                    certPem = cert.ExportCertificatePem();
+                    keyPem = ecdsa.ExportPkcs8PrivateKeyPem();
+                    fingerprintSha256 = Convert.ToHexString(SHA256.HashData(cert.RawData));
+                    subject = cert.Subject;
+                    notBefore = cert.NotBefore.ToUniversalTime();
+                    notAfter = cert.NotAfter.ToUniversalTime();
+                    break;
+                }
+                case "rsa_2048":
+                {
+                    using var rsa = RSA.Create(2048);
+                    var req = new CertificateRequest(subjectName, rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                    ConfigureCaExtensions(req);
+                    using var cert = req.CreateSelfSigned(notBefore, notAfter);
+                    certPem = cert.ExportCertificatePem();
+                    keyPem = rsa.ExportPkcs8PrivateKeyPem();
+                    fingerprintSha256 = Convert.ToHexString(SHA256.HashData(cert.RawData));
+                    subject = cert.Subject;
+                    notBefore = cert.NotBefore.ToUniversalTime();
+                    notAfter = cert.NotAfter.ToUniversalTime();
+                    break;
+                }
+                default:
+                {
+                    using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                    var req = new CertificateRequest(subjectName, ecdsa, HashAlgorithmName.SHA256);
+                    ConfigureCaExtensions(req);
+                    using var cert = req.CreateSelfSigned(notBefore, notAfter);
+                    certPem = cert.ExportCertificatePem();
+                    keyPem = ecdsa.ExportPkcs8PrivateKeyPem();
+                    fingerprintSha256 = Convert.ToHexString(SHA256.HashData(cert.RawData));
+                    subject = cert.Subject;
+                    notBefore = cert.NotBefore.ToUniversalTime();
+                    notAfter = cert.NotAfter.ToUniversalTime();
+                    break;
+                }
+            }
+
+            await settingsRepository.Write(MitmCaCertPemKey, certPem).ConfigureAwait(false);
+            await settingsRepository.Write(MitmCaKeyPemKey, keyPem).ConfigureAwait(false);
+            await settingsRepository.Write(MitmCaAlgKey, normalizedAlg).ConfigureAwait(false);
+            await settingsRepository.Write(MitmCaFingerprintKey, fingerprintSha256).ConfigureAwait(false);
+            await settingsRepository.Write(MitmCaNotBeforeKey, notBefore.ToString("O")).ConfigureAwait(false);
+            await settingsRepository.Write(MitmCaNotAfterKey, notAfter.ToString("O")).ConfigureAwait(false);
+            await settingsRepository.Write(MitmCaSubjectKey, subject).ConfigureAwait(false);
+
+            return new IngressCaInfoDto(
+                HasCa: true,
+                Subject: subject,
+                Algorithm: normalizedAlg,
+                FingerprintSha256: fingerprintSha256,
+                NotBeforeUtc: notBefore,
+                NotAfterUtc: notAfter);
+        }
+
+        private static void ConfigureCaExtensions(CertificateRequest request)
+        {
+            request.CertificateExtensions.Add(
+                new X509BasicConstraintsExtension(
+                    certificateAuthority: true,
+                    hasPathLengthConstraint: true,
+                    pathLengthConstraint: 0,
+                    critical: true));
+            request.CertificateExtensions.Add(
+                new X509KeyUsageExtension(
+                    X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign,
+                    critical: true));
+            request.CertificateExtensions.Add(
+                new X509SubjectKeyIdentifierExtension(request.PublicKey, critical: false));
         }
 
         public async Task<string> BuildNativeConfigJsonAsync(
@@ -321,6 +497,7 @@ namespace Mendako.Repositories
             var settings = await GetSettingsAsync(cancellationToken).ConfigureAwait(false);
             var routes = await GetRoutesAsync(cancellationToken).ConfigureAwait(false);
             var tunnels = await GetTunnelsAsync(cancellationToken).ConfigureAwait(false);
+            var caPair = await GetCaPemPairAsync(cancellationToken).ConfigureAwait(false);
 
             var listeners = new Dictionary<string, object?>
             {
@@ -338,8 +515,22 @@ namespace Mendako.Repositories
 
             var payload = new
             {
+                schema_version = 2,
                 log_level = isDebug ? "debug" : "info",
                 listeners,
+                mitm = new
+                {
+                    enabled = settings.MitmEnabled,
+                    leaf_key_algorithm = settings.MitmLeafKeyAlgorithm,
+                    min_tls_version = settings.MitmMinTlsVersion,
+                    enable_post_quantum_kex = settings.MitmEnablePostQuantumKex,
+                    egress_browser_profile = settings.MitmEgressBrowserProfile,
+                    leaf_ttl_days = settings.MitmLeafTtlDays,
+                    leaf_cache_capacity = settings.MitmLeafCacheCapacity,
+                    mirror_domain_suffix = string.IsNullOrWhiteSpace(settings.MitmMirrorDomainSuffix) ? null : settings.MitmMirrorDomainSuffix,
+                    ca_cert_pem = caPair?.CertPem,
+                    ca_key_pem = caPair?.KeyPem,
+                },
                 auth = new
                 {
                     ipv4_subnet = string.IsNullOrWhiteSpace(settings.Ipv4Subnet) ? null : settings.Ipv4Subnet,
@@ -596,7 +787,32 @@ namespace Mendako.Repositories
                 "socks5" => "socks5",
                 "kestrel" => "kestrel",
                 "drop" => "drop",
+                "terminate" => "terminate",
                 _ => "direct",
+            };
+
+        private static string NormalizeMitmKeyAlgorithm(string? alg) =>
+            alg?.Trim().ToLowerInvariant() switch
+            {
+                "ecdsa_p384" => "ecdsa_p384",
+                "rsa_2048" => "rsa_2048",
+                _ => "ecdsa_p256",
+            };
+
+        private static string NormalizeMitmMinTlsVersion(string? version) =>
+            version?.Trim().ToLowerInvariant() switch
+            {
+                "tls13" => "tls13",
+                _ => "tls12",
+            };
+
+        private static string NormalizeMitmBrowserProfile(string? profile) =>
+            profile?.Trim().ToLowerInvariant() switch
+            {
+                "chrome" => "chrome",
+                "firefox" => "firefox",
+                "safari" => "safari",
+                _ => "default",
             };
 
         private static string NormalizeProxyProtocol(string? pp) =>

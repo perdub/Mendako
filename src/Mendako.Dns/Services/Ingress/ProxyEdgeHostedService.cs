@@ -486,6 +486,17 @@ namespace Mendako.Services.Ingress
             return ProxyEdgeNative.AllowClient(handle, ip.ToString(), string.IsNullOrWhiteSpace(sni) ? null : sni, ttl) == 0;
         }
 
+        public int ClearCertCache()
+        {
+            var handle = Volatile.Read(ref _engineHandle);
+            if (!_nativeAvailable || handle == 0)
+            {
+                return 0;
+            }
+
+            return ProxyEdgeNative.ClearCertCache(handle);
+        }
+
         public IPAddress? TryComputeIpv6Token(string? sni, long? unixTs = null)
         {
             var handle = Volatile.Read(ref _engineHandle);

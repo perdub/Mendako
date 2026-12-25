@@ -244,5 +244,147 @@ namespace tests.Services
             var narrowed = Mendako.Services.Ingress.ProxyEdgeHostedService.ComputeNarrowedAnyIpPrefix(settings);
             Assert.Equal("2a12:bec4:1de0:408:6700::/72", narrowed);
         }
+
+        [Fact]
+        public async Task IngressRepository_MitmSettingsAndCaReissueWorkAndSerializeSchemaV2()
+        {
+            var dbPath = Path.Combine(Path.GetTempPath(), $"mendako-ingress-mitm-{Guid.NewGuid():N}.db");
+            try
+            {
+                var services = new ServiceCollection();
+                services.AddLogging();
+                services.AddDbContext<AppContext>(o => o.UseSqlite($"Data Source={dbPath}"));
+                services.AddScoped<SettingsRepository>();
+                services.AddScoped<IngressRepository>();
+
+                using var sp = services.BuildServiceProvider();
+                await using var scope = sp.CreateAsyncScope();
+                var db = scope.ServiceProvider.GetRequiredService<AppContext>();
+                await db.Database.MigrateAsync();
+
+                var repo = scope.ServiceProvider.GetRequiredService<IngressRepository>();
+
+                // Safe defaults
+                var defaults = await repo.GetSettingsAsync();
+                Assert.False(defaults.MitmEnabled);
+                Assert.Equal("ecdsa_p256", defaults.MitmLeafKeyAlgorithm);
+                Assert.Equal("tls12", defaults.MitmMinTlsVersion);
+                Assert.True(defaults.MitmEnablePostQuantumKex);
+                Assert.Equal("default", defaults.MitmEgressBrowserProfile);
+                Assert.Equal(14, defaults.MitmLeafTtlDays);
+                Assert.Equal(4096, defaults.MitmLeafCacheCapacity);
+                Assert.Null(defaults.MitmMirrorDomainSuffix);
+
+                var initialCa = await repo.GetCaInfoAsync();
+                Assert.False(initialCa.HasCa);
+                Assert.Null(await repo.GetCaPemPairAsync());
+
+                // Update with clamping / normalization
+                var updated = await repo.UpdateSettingsAsync(new UpdateIngressSettingsRequest(
+                    Enabled: true,
+                    HttpListen: "[::]:80",
+                    TlsListen: "[::]:443",
+                    QuicListen: "[::]:443",
+                    EmptySniAction: "kestrel",
+                    EmptySniTarget: null,
+                    DefaultPolicy: "kestrel",
+                    DefaultTarget: null,
+                    ResolverMode: "cloudflare_dot",
+                    ResolverServers: null,
+                    ResolverIpv6: true,
+                    MitmEnabled: true,
+                    MitmLeafKeyAlgorithm: "rsa_2048",
+                    MitmMinTlsVersion: "tls13",
+                    MitmEnablePostQuantumKex: false,
+                    MitmEgressBrowserProfile: "firefox",
+                    MitmLeafTtlDays: 99,
+                    MitmLeafCacheCapacity: 10,
+                    MitmMirrorDomainSuffix: ".mirror.example"));
+
+                Assert.True(updated.MitmEnabled);
+                Assert.Equal("rsa_2048", updated.MitmLeafKeyAlgorithm);
+                Assert.Equal("tls13", updated.MitmMinTlsVersion);
+                Assert.False(updated.MitmEnablePostQuantumKex);
+                Assert.Equal("firefox", updated.MitmEgressBrowserProfile);
+                Assert.Equal(30, updated.MitmLeafTtlDays);
+                Assert.Equal(64, updated.MitmLeafCacheCapacity);
+                Assert.Equal(".mirror.example", updated.MitmMirrorDomainSuffix);
+
+                // Route with terminate mode
+                var route = await repo.CreateRouteAsync(new UpsertSniRouteRequest(
+                    Name: "MITM Route",
+                    Enabled: true,
+                    Priority: 5,
+                    Pattern: "example.com",
+                    Protocols: ["tls"],
+                    Target: "127.0.0.1:8443",
+                    Mode: "terminate",
+                    ProxyProtocol: "none",
+                    OutboundBind: null));
+                Assert.Equal("terminate", route.Mode);
+
+                // Native config before CA generated omits ca_cert_pem/ca_key_pem
+                var jsonBefore = await repo.BuildNativeConfigJsonAsync("127.0.0.1:5080", "127.0.0.1:5443", null, false);
+                using (var doc = JsonDocument.Parse(jsonBefore))
+                {
+                    var root = doc.RootElement;
+                    Assert.Equal(2, root.GetProperty("schema_version").GetInt32());
+                    var mitm = root.GetProperty("mitm");
+                    Assert.True(mitm.GetProperty("enabled").GetBoolean());
+                    Assert.Equal("rsa_2048", mitm.GetProperty("leaf_key_algorithm").GetString());
+                    Assert.Equal("tls13", mitm.GetProperty("min_tls_version").GetString());
+                    Assert.False(mitm.GetProperty("enable_post_quantum_kex").GetBoolean());
+                    Assert.Equal("firefox", mitm.GetProperty("egress_browser_profile").GetString());
+                    Assert.Equal(30, mitm.GetProperty("leaf_ttl_days").GetInt32());
+                    Assert.Equal(64, mitm.GetProperty("leaf_cache_capacity").GetInt32());
+                    Assert.Equal(".mirror.example", mitm.GetProperty("mirror_domain_suffix").GetString());
+                    Assert.False(mitm.TryGetProperty("ca_cert_pem", out _));
+                    Assert.False(mitm.TryGetProperty("ca_key_pem", out _));
+                }
+
+                // Reissue CA for all supported algorithms
+                foreach (var alg in new[] { "ecdsa_p256", "ecdsa_p384", "rsa_2048" })
+                {
+                    var info = await repo.ReissueCaAsync(alg, $"Mendako Test CA {alg}", 365);
+                    Assert.True(info.HasCa);
+                    Assert.Equal(alg, info.Algorithm);
+                    Assert.Contains($"Mendako Test CA {alg}", info.Subject);
+                    Assert.False(string.IsNullOrWhiteSpace(info.FingerprintSha256));
+                    Assert.NotNull(info.NotBeforeUtc);
+                    Assert.NotNull(info.NotAfterUtc);
+
+                    var pair = await repo.GetCaPemPairAsync();
+                    Assert.NotNull(pair);
+                    Assert.Contains("BEGIN CERTIFICATE", pair.Value.CertPem);
+                    Assert.Contains("BEGIN PRIVATE KEY", pair.Value.KeyPem);
+
+                    using var loaded = System.Security.Cryptography.X509Certificates.X509Certificate2.CreateFromPem(pair.Value.CertPem);
+                    var bc = loaded.Extensions.OfType<System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension>().Single();
+                    Assert.True(bc.CertificateAuthority);
+                    Assert.True(bc.HasPathLengthConstraint);
+                    Assert.Equal(0, bc.PathLengthConstraint);
+                    var ku = loaded.Extensions.OfType<System.Security.Cryptography.X509Certificates.X509KeyUsageExtension>().Single();
+                    Assert.True(ku.KeyUsages.HasFlag(System.Security.Cryptography.X509Certificates.X509KeyUsageFlags.KeyCertSign));
+                    Assert.True(ku.KeyUsages.HasFlag(System.Security.Cryptography.X509Certificates.X509KeyUsageFlags.CrlSign));
+                }
+
+                // Native config after CA generated includes PEM pair
+                var jsonAfter = await repo.BuildNativeConfigJsonAsync("127.0.0.1:5080", "127.0.0.1:5443", null, false);
+                using (var doc = JsonDocument.Parse(jsonAfter))
+                {
+                    var mitm = doc.RootElement.GetProperty("mitm");
+                    Assert.Contains("BEGIN CERTIFICATE", mitm.GetProperty("ca_cert_pem").GetString());
+                    Assert.Contains("BEGIN PRIVATE KEY", mitm.GetProperty("ca_key_pem").GetString());
+                }
+            }
+            finally
+            {
+                SqliteConnection.ClearAllPools();
+                if (File.Exists(dbPath))
+                {
+                    File.Delete(dbPath);
+                }
+            }
+        }
     }
 }
