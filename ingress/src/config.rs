@@ -77,6 +77,8 @@ pub struct MitmConfig {
     pub leaf_ttl_days: u32,
     pub leaf_cache_capacity: usize,
     pub mirror_domain_suffix: Option<String>,
+    pub ca_cert_pem: Option<String>,
+    pub ca_key_pem: Option<String>,
 }
 
 impl Default for MitmConfig {
@@ -90,6 +92,8 @@ impl Default for MitmConfig {
             leaf_ttl_days: 14,
             leaf_cache_capacity: 4096,
             mirror_domain_suffix: None,
+            ca_cert_pem: None,
+            ca_key_pem: None,
         }
     }
 }

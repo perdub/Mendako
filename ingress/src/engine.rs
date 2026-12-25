@@ -8,6 +8,7 @@ use tokio_util::task::TaskTracker;
 use tracing::{error, info};
 
 use crate::auth::ClientAuthStore;
+use crate::certs::LeafCertStore;
 use crate::config::{DnsResolverConfig, EdgeConfig, EdgeProtocol, ListenersConfig, RouterTable};
 use crate::handlers::raw_tunnel::TunnelManager;
 use crate::handlers::tcp_proxy::spawn_tcp_listener;
@@ -29,6 +30,7 @@ pub struct EdgeEngine {
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
+    certs: LeafCertStore,
     last_dns_cfg: Mutex<DnsResolverConfig>,
     primary_guard: Mutex<Option<PrimaryListenersGuard>>,
     tunnels: Mutex<TunnelManager>,
@@ -109,6 +111,10 @@ impl EdgeEngine {
         let resolver = Arc::new(ArcSwap::from_pointee(initial_resolver));
         let router = Arc::new(ArcSwap::from_pointee(table));
         let auth = Arc::new(ClientAuthStore::new(&config.auth, &config.listeners));
+        let certs = LeafCertStore::new();
+        if let Err(err) = certs.configure(&config.mitm) {
+            error!(error = %err, "Failed configuring MITM Intermediate CA");
+        }
 
         // Background auth whitelist expiration sweeper (30s)
         {
@@ -139,6 +145,7 @@ impl EdgeEngine {
             router,
             resolver,
             auth,
+            certs,
             last_dns_cfg: Mutex::new(dns_cfg),
             primary_guard: Mutex::new(None),
             tunnels: Mutex::new(TunnelManager::default()),
@@ -162,6 +169,9 @@ impl EdgeEngine {
 
         self.apply_listeners_and_tunnels(&config)?;
         self.auth.update(&config.auth, &config.listeners);
+        if let Err(err) = self.certs.configure(&config.mitm) {
+            error!(error = %err, "Failed reconfiguring MITM Intermediate CA");
+        }
         self.router.store(Arc::new(table));
 
         info!(
@@ -176,13 +186,17 @@ impl EdgeEngine {
         &self.auth
     }
 
+    pub fn cert_store(&self) -> &LeafCertStore {
+        &self.certs
+    }
+
     pub fn stats_snapshot(&self) -> EdgeStatsSnapshot {
         self.telemetry.counters.snapshot()
     }
 
     pub fn clear_cert_cache(&self) -> i32 {
-        // Wired to leaf certificate cache in Stage 2.
-        info!("Leaf certificate cache clear requested");
+        let cleared = self.certs.clear();
+        info!(cleared, "Leaf certificate cache cleared via FFI");
         0
     }
 
