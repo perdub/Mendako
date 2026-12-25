@@ -550,6 +550,20 @@ export interface UpsertRotoScriptRequest {
   lastCompileError?: string | null;
 }
 
+export interface ActiveConnectionDto {
+  id: number;
+  protocol: string;
+  client: string;
+  server_name?: string | null;
+  rule: string;
+  target: string;
+  bytes_tx: number;
+  bytes_rx: number;
+  started_unix_ms: number;
+  duration_ms: number;
+  throttled: boolean;
+}
+
 export interface IngressSettingsDto {
   enabled: boolean;
   httpListen: string;
@@ -1370,6 +1384,21 @@ export const api = {
     }
     if (!response.ok) {
       throw new Error(`HTTP ${response.status} on DELETE /api/ingress/roto-scripts/${id}`);
+    }
+  },
+  getRotoCompileErrors: () =>
+    requestJson<Record<string, string>>('/api/ingress/roto-scripts/errors'),
+  getActiveConnections: () =>
+    requestJson<ActiveConnectionDto[]>('/api/ingress/connections'),
+  killActiveConnection: async (connId: number): Promise<void> => {
+    const response = await fetch(`/api/ingress/connections/${encodeURIComponent(connId)}`, {
+      method: 'DELETE',
+    });
+    if (response.status === 401) {
+      window.dispatchEvent(new Event('mendako:unauthorized'));
+    }
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on DELETE /api/ingress/connections/${connId}`);
     }
   },
   getDnsClients: () => requestJson<DnsClientDto[]>('/api/clients'),

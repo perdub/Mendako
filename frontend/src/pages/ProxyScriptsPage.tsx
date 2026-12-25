@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
+  Ban,
   CheckCircle2,
   Code2,
   FileCode2,
@@ -13,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  type ActiveConnectionDto,
   type ProxyJsAssetDto,
   type ProxyRuleAction,
   type ProxyRuleDto,
@@ -23,7 +26,25 @@ import {
 } from '../api/client';
 import { TwoStepDeleteButton } from '../components/TwoStepDeleteButton';
 
-type ProxyScriptsTab = 'rules' | 'js_assets' | 'roto_scripts';
+type ProxyScriptsTab = 'rules' | 'js_assets' | 'roto_scripts' | 'connections';
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const value = bytes / Math.pow(1024, idx);
+  return `${value >= 100 || idx === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[idx]}`;
+}
+
+function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '0 ms';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  const secs = ms / 1000;
+  if (secs < 60) return `${secs.toFixed(1)} s`;
+  const mins = Math.floor(secs / 60);
+  const remSecs = Math.floor(secs % 60);
+  return `${mins}m ${remSecs}s`;
+}
 
 const ACTION_OPTIONS: { value: ProxyRuleAction; label: string; badge: string }[] = [
   { value: 'modify', label: 'Modify', badge: 'border-sky-500/40 bg-sky-950/40 text-sky-300' },
@@ -90,6 +111,11 @@ export function ProxyScriptsPage() {
   const [rules, setRules] = useState<ProxyRuleDto[]>([]);
   const [jsAssets, setJsAssets] = useState<ProxyJsAssetDto[]>([]);
   const [rotoScripts, setRotoScripts] = useState<RotoScriptDto[]>([]);
+  const [rotoCompileErrors, setRotoCompileErrors] = useState<Record<string, string>>({});
+  const [connections, setConnections] = useState<ActiveConnectionDto[]>([]);
+  const [connectionsLoading, setConnectionsLoading] = useState(false);
+  const [autoRefreshConns, setAutoRefreshConns] = useState(true);
+  const [killingConnId, setKillingConnId] = useState<number | null>(null);
 
   // Search filters
   const [ruleSearch, setRuleSearch] = useState('');
@@ -143,16 +169,18 @@ export function ProxyScriptsPage() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [rulesData, assetsData, scriptsData] = await Promise.all([
+      const [rulesData, assetsData, scriptsData, compileErrorsData] = await Promise.all([
         api.getProxyRules(),
         api.getJsAssets(),
         api.getRotoScripts(),
+        api.getRotoCompileErrors().catch(() => ({}) as Record<string, string>),
       ]);
       setRules([...rulesData].sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name)));
       setJsAssets([...assetsData].sort((a, b) => a.slug.localeCompare(b.slug)));
       setRotoScripts(
         [...scriptsData].sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name)),
       );
+      setRotoCompileErrors(compileErrorsData ?? {});
     } catch (err) {
       setFeedback({
         ok: false,
@@ -163,9 +191,52 @@ export function ProxyScriptsPage() {
     }
   }, []);
 
+  const loadConnections = useCallback(async (quiet = false) => {
+    if (!quiet) setConnectionsLoading(true);
+    try {
+      const data = await api.getActiveConnections();
+      setConnections(data);
+    } catch (err) {
+      if (!quiet) {
+        setFeedback({
+          ok: false,
+          text: err instanceof Error ? err.message : 'Failed to load live connections.',
+        });
+      }
+    } finally {
+      if (!quiet) setConnectionsLoading(false);
+    }
+  }, []);
+
+  const handleKillConnection = async (connId: number) => {
+    setKillingConnId(connId);
+    try {
+      await api.killActiveConnection(connId);
+      setConnections((prev) => prev.filter((c) => c.id !== connId));
+      setFeedback({ ok: true, text: `Terminated connection #${connId}.` });
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : `Failed to kill connection #${connId}.`,
+      });
+    } finally {
+      setKillingConnId(null);
+    }
+  };
+
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (activeTab !== 'connections') return;
+    void loadConnections();
+    if (!autoRefreshConns) return;
+    const timer = window.setInterval(() => {
+      void loadConnections(true);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [activeTab, autoRefreshConns, loadConnections]);
 
   // --- Rule helpers ---
   const resetRuleForm = () => {
@@ -455,7 +526,13 @@ export function ProxyScriptsPage() {
         ? await api.updateRotoScript(selectedScriptId, payload)
         : await api.createRotoScript(payload);
       await loadAll();
+      const liveErrors = await api.getRotoCompileErrors().catch(() => ({}) as Record<string, string>);
+      setRotoCompileErrors(liveErrors ?? {});
       selectScript(saved);
+      const liveErr = liveErrors[saved.id] ?? liveErrors[saved.name] ?? null;
+      if (liveErr) {
+        setScriptCompileError(liveErr);
+      }
       setFeedback({ ok: true, text: `Saved Roto script "${saved.name}".` });
     } catch (err) {
       setFeedback({
@@ -517,6 +594,20 @@ export function ProxyScriptsPage() {
     );
   }, [rotoScripts, scriptSearch]);
 
+  const getScriptCompileError = useCallback(
+    (script: RotoScriptDto): string | null =>
+      rotoCompileErrors[script.id] ??
+      rotoCompileErrors[script.name] ??
+      script.lastCompileError ??
+      null,
+    [rotoCompileErrors],
+  );
+
+  const activeScriptCompileError =
+    (selectedScriptId ? rotoCompileErrors[selectedScriptId] : undefined) ??
+    (scriptName.trim() ? rotoCompileErrors[scriptName.trim()] : undefined) ??
+    scriptCompileError;
+
   const previewSlug = assetSlug.trim() || 'my-script';
 
   return (
@@ -569,6 +660,22 @@ export function ProxyScriptsPage() {
             Roto Scripts
             <span className="ml-0.5 rounded bg-black/25 px-1.5 py-0.5 text-[10px]">
               {rotoScripts.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('connections')}
+            className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition ${
+              activeTab === 'connections'
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                : 'text-zinc-400 hover:bg-[#2a2d2e] hover:text-white'
+            }`}
+          >
+            <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+            Live Connections
+            <span className="ml-0.5 rounded bg-black/25 px-1.5 py-0.5 text-[10px]">
+              {connections.length}
             </span>
           </button>
         </div>
@@ -1289,43 +1396,51 @@ export function ProxyScriptsPage() {
                   {rotoScripts.length === 0 ? 'No Roto scripts yet.' : 'No matching scripts.'}
                 </div>
               ) : (
-                filteredScripts.map((script) => (
-                  <button
-                    key={script.id}
-                    type="button"
-                    onClick={() => selectScript(script)}
-                    className={`w-full rounded border px-2.5 py-2 text-left transition ${
-                      selectedScriptId === script.id
-                        ? 'border-[var(--accent)] bg-[#252826]'
-                        : 'border-transparent bg-[#1f1f1f] hover:border-[#3c3c3c] hover:bg-[#242424]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`truncate text-xs font-medium ${
-                          script.enabled ? 'text-white' : 'text-zinc-500 line-through'
-                        }`}
-                      >
-                        {script.name}
-                      </span>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {script.lastCompileError && (
-                          <AlertCircle
-                            className="h-3.5 w-3.5 text-red-400"
-                            aria-label="Compile error"
-                          />
-                        )}
-                        <span className="rounded border border-[#333] bg-[#141414] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                          #{script.priority}
+                filteredScripts.map((script) => {
+                  const rowError = getScriptCompileError(script);
+                  return (
+                    <button
+                      key={script.id}
+                      type="button"
+                      onClick={() => selectScript(script)}
+                      className={`w-full rounded border px-2.5 py-2 text-left transition ${
+                        selectedScriptId === script.id
+                          ? 'border-[var(--accent)] bg-[#252826]'
+                          : 'border-transparent bg-[#1f1f1f] hover:border-[#3c3c3c] hover:bg-[#242424]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`truncate text-xs font-medium ${
+                            script.enabled ? 'text-white' : 'text-zinc-500 line-through'
+                          }`}
+                        >
+                          {script.name}
                         </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {rowError && (
+                            <AlertCircle
+                              className="h-3.5 w-3.5 text-red-400"
+                              aria-label="Compile error"
+                            />
+                          )}
+                          <span className="rounded border border-[#333] bg-[#141414] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+                            #{script.priority}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                    <div className="mt-0.5 truncate font-mono text-[10px] text-zinc-400">
-                      {script.hostPattern}
-                      {script.pathPattern ? ` ${script.pathPattern}` : ''}
-                    </div>
-                  </button>
-                ))
+                      <div className="mt-0.5 truncate font-mono text-[10px] text-zinc-400">
+                        {script.hostPattern}
+                        {script.pathPattern ? ` ${script.pathPattern}` : ''}
+                      </div>
+                      {rowError && (
+                        <div className="mt-1 truncate rounded border border-red-800/50 bg-red-950/40 px-1.5 py-0.5 font-mono text-[10px] text-red-300">
+                          {rowError}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })
               )}
             </div>
           </aside>
@@ -1364,13 +1479,13 @@ export function ProxyScriptsPage() {
                 </div>
               </div>
 
-              {scriptCompileError && (
+              {activeScriptCompileError && (
                 <div className="flex items-start gap-2 rounded border border-red-700/60 bg-red-950/35 px-3.5 py-2.5 text-xs text-red-200">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
                   <div className="min-w-0 space-y-1">
-                    <div className="font-semibold text-red-300">Last Compile Error</div>
+                    <div className="font-semibold text-red-300">Cranelift JIT Compile Error</div>
                     <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-red-200">
-                      {scriptCompileError}
+                      {activeScriptCompileError}
                     </pre>
                   </div>
                 </div>
@@ -1452,6 +1567,113 @@ export function ProxyScriptsPage() {
                   className="ui-input min-h-[300px] flex-1 resize-y font-mono text-xs leading-5"
                 />
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* TAB 4: LIVE CONNECTIONS */}
+      {activeTab === 'connections' && (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-4 lg:p-6">
+          <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2b2b2b] pb-3">
+              <div>
+                <h2 className="text-sm font-semibold text-white">Live Connections</h2>
+                <p className="text-[11px] text-zinc-400">
+                  Active TCP/UDP/QUIC proxy sessions reported by the Rust ingress engine.
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                <label className="flex items-center gap-1.5 text-xs text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={autoRefreshConns}
+                    onChange={(e) => setAutoRefreshConns(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-[#3c3c3c] bg-[#141414] accent-[var(--accent)]"
+                  />
+                  <span>Auto-refresh (2s)</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void loadConnections()}
+                  disabled={connectionsLoading}
+                  className="btn-secondary"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${connectionsLoading ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  Refresh
+                </button>
+              </div>
+            </div>
+
+            <div className="ui-card min-h-0 flex-1 overflow-auto">
+              {connections.length === 0 ? (
+                <div className="px-4 py-12 text-center text-xs text-zinc-500">
+                  {connectionsLoading ? 'Loading active connections...' : 'No active connections.'}
+                </div>
+              ) : (
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="sticky top-0 border-b border-[#2b2b2b] bg-[#181818] text-[11px] font-medium text-zinc-400">
+                    <tr>
+                      <th className="px-3 py-2">ID</th>
+                      <th className="px-3 py-2">Protocol</th>
+                      <th className="px-3 py-2">Client</th>
+                      <th className="px-3 py-2">Server Name</th>
+                      <th className="px-3 py-2">Rule</th>
+                      <th className="px-3 py-2">Target</th>
+                      <th className="px-3 py-2">TX / RX</th>
+                      <th className="px-3 py-2">Duration</th>
+                      <th className="px-3 py-2 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#252525]">
+                    {connections.map((conn) => (
+                      <tr key={conn.id} className="hover:bg-[#232323]">
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-zinc-400">
+                          {conn.id}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2">
+                          <span className="rounded border border-[#333] bg-[#141414] px-1.5 py-0.5 font-mono text-[10px] uppercase text-zinc-300">
+                            {conn.protocol}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-zinc-200">
+                          {conn.client}
+                        </td>
+                        <td className="max-w-[200px] truncate px-3 py-2 font-mono text-sky-300">
+                          {conn.server_name || '—'}
+                        </td>
+                        <td className="max-w-[160px] truncate px-3 py-2 text-zinc-300">
+                          {conn.rule}
+                        </td>
+                        <td className="max-w-[200px] truncate px-3 py-2 font-mono text-zinc-300">
+                          {conn.target}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-zinc-300">
+                          <span className="text-emerald-300">{formatBytes(conn.bytes_tx)}</span>
+                          {' / '}
+                          <span className="text-sky-300">{formatBytes(conn.bytes_rx)}</span>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-zinc-400">
+                          {formatDuration(conn.duration_ms)}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() => void handleKillConnection(conn.id)}
+                            disabled={killingConnId === conn.id}
+                            className="inline-flex items-center gap-1 rounded border border-red-800/60 bg-red-950/40 px-2 py-1 text-[11px] font-medium text-red-300 transition hover:bg-red-900/50 hover:text-red-200 disabled:opacity-50"
+                          >
+                            <Ban className="h-3 w-3" aria-hidden="true" />
+                            {killingConnId === conn.id ? 'Killing...' : 'Kill'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
           </div>
         </div>
