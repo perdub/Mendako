@@ -180,6 +180,23 @@ impl EdgeEngine {
         self.telemetry.counters.snapshot()
     }
 
+    pub fn clear_cert_cache(&self) -> i32 {
+        // Wired to leaf certificate cache in Stage 2.
+        info!("Leaf certificate cache clear requested");
+        0
+    }
+
+    pub fn list_connections_json(&self) -> String {
+        // Wired to live connection registry in Stage 6.
+        "[]".to_string()
+    }
+
+    pub fn kill_connection(&self, conn_id: u64) -> i32 {
+        // Wired to live connection registry in Stage 6. Returns 1 (not found).
+        info!(conn_id, "Connection kill requested (registry not enabled yet)");
+        1
+    }
+
     pub fn stop(self) {
         info!("Stopping proxy_edge engine...");
         self.runtime.block_on(async {

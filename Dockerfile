@@ -59,10 +59,17 @@ COPY frontend/ ./
 RUN npm run build
 
 # Stage 1b: Build Rust ingress native shared library (mendako_ingress)
-FROM rust:1.88-bookworm AS rust-build
+FROM rust:1.101-bookworm AS rust-build
 WORKDIR /ingress
 
-COPY ingress/Cargo.toml ingress/Cargo.lock ingress/build.rs ./
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        cmake \
+        clang \
+        libclang-dev \
+        pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY ingress/Cargo.toml ingress/Cargo.lock ingress/build.rs ingress/exports.map ./
 COPY ingress/.cargo ./.cargo
 COPY ingress/src ./src
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

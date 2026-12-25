@@ -33,9 +33,69 @@ pub enum EdgeProtocol {
 pub enum RouteTargetMode {
     #[default]
     Direct,
+    Terminate,
     Socks5,
     Kestrel,
     Drop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TlsAlgorithm {
+    #[default]
+    EcdsaP256,
+    EcdsaP384,
+    Rsa2048,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MinTlsVersion {
+    #[default]
+    Tls12,
+    Tls13,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserProfile {
+    #[default]
+    Default,
+    Chrome,
+    Firefox,
+    Safari,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MitmConfig {
+    pub enabled: bool,
+    pub leaf_key_algorithm: TlsAlgorithm,
+    pub min_tls_version: MinTlsVersion,
+    pub enable_post_quantum_kex: bool,
+    pub egress_browser_profile: BrowserProfile,
+    pub leaf_ttl_days: u32,
+    pub leaf_cache_capacity: usize,
+    pub mirror_domain_suffix: Option<String>,
+}
+
+impl Default for MitmConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            leaf_key_algorithm: TlsAlgorithm::EcdsaP256,
+            min_tls_version: MinTlsVersion::Tls12,
+            enable_post_quantum_kex: true,
+            egress_browser_profile: BrowserProfile::Default,
+            leaf_ttl_days: 14,
+            leaf_cache_capacity: 4096,
+            mirror_domain_suffix: None,
+        }
+    }
+}
+
+pub fn default_schema_version() -> u32 {
+    2
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -281,9 +341,12 @@ impl Default for LimitsConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EdgeConfig {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     pub log_level: String,
     pub listeners: ListenersConfig,
     pub auth: AuthConfig,
+    pub mitm: MitmConfig,
     pub default_dynamic_require_auth: bool,
     pub sni_routes: Vec<SniRouteConfig>,
     pub domain_lists: HashMap<String, DomainListRulesConfig>,
@@ -300,9 +363,11 @@ pub struct EdgeConfig {
 impl Default for EdgeConfig {
     fn default() -> Self {
         Self {
+            schema_version: default_schema_version(),
             log_level: "info".to_string(),
             listeners: ListenersConfig::default(),
             auth: AuthConfig::default(),
+            mitm: MitmConfig::default(),
             default_dynamic_require_auth: true,
             sni_routes: Vec::new(),
             domain_lists: HashMap::new(),
@@ -322,6 +387,16 @@ impl Default for EdgeConfig {
 pub enum RouteDecision {
     Kestrel,
     Drop,
+    Terminate {
+        rule_name: String,
+        target: Option<String>,
+        host: String,
+        port: u16,
+        outbound_bind: Option<String>,
+        connect_timeout_secs: u64,
+        idle_timeout_secs: u64,
+        require_auth: bool,
+    },
     Upstream {
         rule_name: String,
         target: String,
@@ -619,6 +694,24 @@ impl RouterTable {
         match rule.mode {
             RouteTargetMode::Drop => RouteDecision::Drop,
             RouteTargetMode::Kestrel => RouteDecision::Kestrel,
+            RouteTargetMode::Terminate => {
+                let target_opt = rule
+                    .target
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                RouteDecision::Terminate {
+                    rule_name,
+                    target: target_opt,
+                    host: sni.to_string(),
+                    port: default_port,
+                    outbound_bind: rule.outbound_bind.clone(),
+                    connect_timeout_secs: rule.connect_timeout_secs.max(1),
+                    idle_timeout_secs: rule.idle_timeout_secs.max(5),
+                    require_auth: rule.require_auth,
+                }
+            }
             RouteTargetMode::Socks5 | RouteTargetMode::Direct => {
                 let target_opt = rule
                     .target

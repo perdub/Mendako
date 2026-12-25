@@ -1,0 +1,16 @@
+{
+    global:
+        edge_start;
+        edge_reload_config;
+        edge_allow_client;
+        edge_compute_ipv6_token;
+        edge_compute_ipv4_target;
+        edge_get_stats_json;
+        edge_clear_cert_cache;
+        edge_list_connections_json;
+        edge_kill_connection;
+        edge_stop;
+        edge_free_string;
+    local:
+        *;
+};

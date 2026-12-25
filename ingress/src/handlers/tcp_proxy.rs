@@ -280,6 +280,26 @@ async fn handle_tcp_connection(
                 status: "dropped",
             });
         }
+        RouteDecision::Terminate {
+            rule_name,
+            target,
+            host,
+            port,
+            ..
+        } => {
+            // Rama MITM pipeline is wired in Stage 3; drop explicitly rather than silently bypassing.
+            warn!(%peer_addr, sni = ?server_name, rule = %rule_name, "Terminate route matched before rama MITM pipeline is enabled");
+            telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+            telemetry.record_event(TrafficEvent {
+                protocol: protocol_label(protocol),
+                client: peer_addr.to_string(),
+                server_name,
+                has_ech,
+                target: target.unwrap_or_else(|| format!("{host}:{port}")),
+                rule: rule_name,
+                status: "terminate_unavailable",
+            });
+        }
         RouteDecision::Kestrel => {
             let listeners = &table.config.listeners;
             let target_str = if protocol == EdgeProtocol::Http {

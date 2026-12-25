@@ -343,6 +343,26 @@ async fn handle_client_quic_handshake(
             });
             return;
         }
+        RouteDecision::Terminate {
+            rule_name,
+            target,
+            host,
+            port,
+            ..
+        } => {
+            // QUIC/HTTP3 MITM is wired in Stage 7; drop QUIC so clients fall back to TCP/H2.
+            telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+            telemetry.record_event(TrafficEvent {
+                protocol: "quic",
+                client: client_addr.to_string(),
+                server_name,
+                has_ech,
+                target: target.unwrap_or_else(|| format!("{host}:{port}")),
+                rule: rule_name,
+                status: "terminate_unavailable",
+            });
+            return;
+        }
         RouteDecision::Kestrel => {
             // Kestrel behind ingress serves HTTP/1.1+HTTP/2 on TCP; drop QUIC UDP so browser uses TCP :443 cleanly
             telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
