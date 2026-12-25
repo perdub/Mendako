@@ -6,8 +6,12 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use rama::{
     Layer, Service, ServiceInput,
+    error::BoxError,
     graceful::Scope,
     http::{
+        Body, HeaderName, HeaderValue, Request, Response, StatusCode, Uri,
+        body::util::BodyExt,
+        header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HOST, LOCATION},
         layer::{
             compression::{MirrorDecompressed, stream::StreamCompressionLayer},
             decompression::DecompressionLayer,
@@ -34,7 +38,10 @@ use tokio::net::TcpStream;
 use tracing::{info, warn};
 
 use crate::config::MitmConfig;
-use crate::rules::CompiledRulesEngine;
+use crate::rules::{
+    CompiledProxyRule, CompiledRulesEngine, InjectPosition, ProxyRuleAction,
+    inject_scripts_into_html,
+};
 
 type MitmBridge = BridgeIo<ServiceInput<TcpStream>, ServiceInput<TcpStream>>;
 type MitmBoxService = BoxService<MitmBridge, (), Infallible>;
@@ -50,6 +57,7 @@ struct ActiveMitm {
 
 /// Manages the in-memory `rama` BoringSSL TLS/HTTP MITM relay pipeline.
 /// Rebuilds atomically whenever the Intermediate CA, cache config, or clear request arrives.
+/// Rules and JS assets hot-reload lock-free via `ArcSwap<CompiledRulesEngine>`.
 pub struct MitmRuntime {
     active: ArcSwap<Option<ActiveMitm>>,
     rules: Arc<ArcSwap<CompiledRulesEngine>>,
@@ -122,7 +130,13 @@ impl MitmRuntime {
             return Ok(());
         }
 
-        let built = build_active_mitm(cert_pem, key_pem, cache_capacity, leaf_ttl_days)?;
+        let built = build_active_mitm(
+            cert_pem,
+            key_pem,
+            cache_capacity,
+            leaf_ttl_days,
+            Arc::clone(&self.rules),
+        )?;
         self.active.store(Arc::new(Some(built)));
         info!(
             cache_capacity,
@@ -148,6 +162,7 @@ impl MitmRuntime {
                 key_pem,
                 cfg.leaf_cache_capacity.clamp(64, 65_536),
                 cfg.leaf_ttl_days.clamp(1, 30),
+                Arc::clone(&self.rules),
             )?;
             self.active.store(Arc::new(Some(built)));
             info!("Rebuilt rama MITM relay to clear issuer & acceptor caches");
@@ -155,16 +170,11 @@ impl MitmRuntime {
         Ok(())
     }
 
-    pub async fn relay_tcp(
-        &self,
-        client: TcpStream,
-        upstream: TcpStream,
-    ) -> Result<(), String> {
+    pub async fn relay_tcp(&self, client: TcpStream, upstream: TcpStream) -> Result<(), String> {
         let guard = self.active.load_full();
-        let active = guard
-            .as_ref()
-            .as_ref()
-            .ok_or_else(|| "MITM relay is not ready (enable MITM and issue Intermediate CA)".to_string())?;
+        let active = guard.as_ref().as_ref().ok_or_else(|| {
+            "MITM relay is not ready (enable MITM and issue Intermediate CA)".to_string()
+        })?;
 
         let bridge = BridgeIo::io(ServiceInput::new(client), ServiceInput::new(upstream));
         let _ = active.service.serve(bridge).await;
@@ -172,11 +182,254 @@ impl MitmRuntime {
     }
 }
 
+#[derive(Clone)]
+struct RulesMiddlewareLayer {
+    rules: Arc<ArcSwap<CompiledRulesEngine>>,
+}
+
+impl<S> Layer<S> for RulesMiddlewareLayer {
+    type Service = RulesMiddlewareService<S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        RulesMiddlewareService {
+            inner,
+            rules: Arc::clone(&self.rules),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct RulesMiddlewareService<S> {
+    inner: S,
+    rules: Arc<ArcSwap<CompiledRulesEngine>>,
+}
+
+impl<S> Service<Request> for RulesMiddlewareService<S>
+where
+    S: Service<Request, Output = Response, Error = BoxError> + Clone + Send + Sync + 'static,
+{
+    type Output = Response;
+    type Error = BoxError;
+
+    async fn serve(&self, mut req: Request) -> Result<Self::Output, Self::Error> {
+        let engine = self.rules.load_full();
+        let host = extract_request_host(&req);
+        let path = req
+            .uri()
+            .path_and_query()
+            .map(|pq| pq.as_str().to_string())
+            .unwrap_or_else(|| req.uri().path().to_string());
+
+        // 1. Virtual JS asset hosting: https://<slug>.internal-proxy/... or /__mendako/js/<slug>.js
+        if let Some(asset) = engine.resolve_js_asset(&host, req.uri().path()) {
+            let ct = asset
+                .content_type
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("application/javascript; charset=utf-8");
+            let cc = asset
+                .cache_control
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("public, max-age=300");
+            return Ok(Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, ct)
+                .header(CACHE_CONTROL, cc)
+                .body(Body::from(asset.content.clone()))
+                .map_err(BoxError::from)?);
+        }
+
+        let matched: Vec<Arc<CompiledProxyRule>> = engine.match_rules(&host, &path);
+        if matched.is_empty() {
+            return self.inner.serve(req).await;
+        }
+
+        // 2. Pre-upstream actions: block, redirect, request header mutations, path rewrite
+        let mut need_strip_csp = false;
+        let mut inject_slugs: Vec<String> = Vec::new();
+        let mut inject_pos = InjectPosition::HeadStart;
+        let mut body_replacements: Vec<(String, String)> = Vec::new();
+
+        for rule in &matched {
+            let cfg = &rule.cfg;
+            match cfg.action {
+                ProxyRuleAction::Block => {
+                    let status = StatusCode::from_u16(cfg.block_status.unwrap_or(403))
+                        .unwrap_or(StatusCode::FORBIDDEN);
+                    let body = cfg.block_body.clone().unwrap_or_default();
+                    return Ok(Response::builder()
+                        .status(status)
+                        .header(CONTENT_TYPE, "text/plain; charset=utf-8")
+                        .body(Body::from(body))
+                        .map_err(BoxError::from)?);
+                }
+                ProxyRuleAction::Redirect => {
+                    let status = StatusCode::from_u16(cfg.redirect_status.unwrap_or(302))
+                        .unwrap_or(StatusCode::FOUND);
+                    let loc = cfg.redirect_url.as_deref().unwrap_or("/");
+                    return Ok(Response::builder()
+                        .status(status)
+                        .header(LOCATION, loc)
+                        .body(Body::empty())
+                        .map_err(BoxError::from)?);
+                }
+                ProxyRuleAction::Modify | ProxyRuleAction::InjectJs => {
+                    if let (Some(from), Some(to)) = (
+                        cfg.rewrite_path_from.as_deref().filter(|s| !s.is_empty()),
+                        cfg.rewrite_path_to.as_deref(),
+                    ) {
+                        let current_pq = req
+                            .uri()
+                            .path_and_query()
+                            .map(|pq| pq.as_str())
+                            .unwrap_or(req.uri().path());
+                        if let Some(updated_pq) = current_pq.strip_prefix(from).map(|r| format!("{to}{r}"))
+                            && let Ok(new_uri) = updated_pq.parse::<Uri>()
+                        {
+                            *req.uri_mut() = new_uri;
+                        }
+                    }
+
+                    if let Some(remove_list) = &cfg.remove_request_headers {
+                        for name in remove_list {
+                            if let Ok(hn) = HeaderName::from_bytes(name.trim().as_bytes()) {
+                                req.headers_mut().remove(hn);
+                            }
+                        }
+                    }
+                    if let Some(set_map) = &cfg.set_request_headers {
+                        for (k, v) in set_map {
+                            if let (Ok(hn), Ok(hv)) = (
+                                HeaderName::from_bytes(k.trim().as_bytes()),
+                                HeaderValue::from_str(v),
+                            ) {
+                                req.headers_mut().insert(hn, hv);
+                            }
+                        }
+                    }
+
+                    if cfg.strip_csp {
+                        need_strip_csp = true;
+                    }
+                    if let Some(slugs) = &cfg.inject_js_slugs {
+                        for s in slugs {
+                            let clean = s.trim();
+                            if !clean.is_empty() {
+                                inject_slugs.push(clean.to_string());
+                            }
+                        }
+                        if let Some(pos) = cfg.inject_position {
+                            inject_pos = pos;
+                        }
+                    }
+                    if cfg.replace_body_enabled
+                        && let (Some(find), Some(with)) = (
+                            cfg.replace_body_find.as_deref().filter(|s| !s.is_empty()),
+                            cfg.replace_body_with.as_deref(),
+                        )
+                    {
+                        body_replacements.push((find.to_string(), with.to_string()));
+                    }
+                }
+            }
+        }
+
+        // 3. Forward request upstream
+        let mut resp = self.inner.serve(req).await?;
+
+        // 4. Response header mutations
+        for rule in &matched {
+            let cfg = &rule.cfg;
+            if let Some(remove_list) = &cfg.remove_response_headers {
+                for name in remove_list {
+                    if let Ok(hn) = HeaderName::from_bytes(name.trim().as_bytes()) {
+                        resp.headers_mut().remove(hn);
+                    }
+                }
+            }
+            if let Some(set_map) = &cfg.set_response_headers {
+                for (k, v) in set_map {
+                    if let (Ok(hn), Ok(hv)) = (
+                        HeaderName::from_bytes(k.trim().as_bytes()),
+                        HeaderValue::from_str(v),
+                    ) {
+                        resp.headers_mut().insert(hn, hv);
+                    }
+                }
+            }
+        }
+        if need_strip_csp {
+            resp.headers_mut().remove("content-security-policy");
+            resp.headers_mut()
+                .remove("content-security-policy-report-only");
+        }
+
+        // 5. Optional body mutation (zero-copy streaming whenever neither flag applies)
+        let is_html = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|ct| ct.to_ascii_lowercase().contains("text/html"))
+            .unwrap_or(false);
+        let should_inject_html = is_html && !inject_slugs.is_empty();
+        let should_replace_body = !body_replacements.is_empty();
+
+        if !should_inject_html && !should_replace_body {
+            return Ok(resp);
+        }
+
+        let (mut parts, body) = resp.into_parts();
+        let collected = body.collect().await.map_err(BoxError::from)?;
+        let mut bytes = collected.to_bytes().to_vec();
+
+        if should_replace_body
+            && let Ok(mut text) = String::from_utf8(bytes.clone())
+        {
+            for (find, with) in &body_replacements {
+                text = text.replace(find, with);
+            }
+            bytes = text.into_bytes();
+        }
+        if should_inject_html {
+            bytes = inject_scripts_into_html(&bytes, &inject_slugs, inject_pos);
+        }
+
+        parts.headers.remove(CONTENT_LENGTH);
+        if let Ok(len_val) = HeaderValue::from_str(&bytes.len().to_string()) {
+            parts.headers.insert(CONTENT_LENGTH, len_val);
+        }
+        Ok(Response::from_parts(parts, Body::from(bytes)))
+    }
+}
+
+fn extract_request_host(req: &Request) -> String {
+    if let Some(h) = req
+        .headers()
+        .get(HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return h
+            .split(':')
+            .next()
+            .unwrap_or(h)
+            .trim()
+            .to_ascii_lowercase();
+    }
+    req.uri()
+        .host()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
 fn build_active_mitm(
     cert_pem: &str,
     key_pem: &str,
     cache_capacity: usize,
     leaf_ttl_days: u32,
+    rules: Arc<ArcSwap<CompiledRulesEngine>>,
 ) -> Result<ActiveMitm, String> {
     let ca_cert = X509::from_pem(cert_pem.as_bytes())
         .map_err(|e| format!("Failed parsing MITM CA certificate PEM for BoringSSL: {e}"))?;
@@ -192,6 +445,7 @@ fn build_active_mitm(
         StreamCompressionLayer::new()
             .with_compress_predicate(MirrorDecompressed::new())
             .with_enforce_not_acceptable(false),
+        RulesMiddlewareLayer { rules },
         DecompressionLayer::new()
             .with_insert_accept_encoding_header(false)
             .with_tolerate_decode_errors(true),

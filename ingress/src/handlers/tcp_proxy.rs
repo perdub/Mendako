@@ -21,6 +21,7 @@ use crate::auth::ClientAuthStore;
 use crate::config::{
     EdgeProtocol, ProxyProtocolMode, RouteDecision, RouteTargetMode, RouterTable,
 };
+use crate::connections::ConnectionRegistry;
 use crate::handlers::proxy_proto::encode_proxy_protocol_header;
 use crate::handlers::socks5::socks5_connect_domain;
 use crate::mirror::{build_mirror_redirect_response, parse_mirror_host};
@@ -38,6 +39,7 @@ pub fn spawn_tcp_listener(
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
     mitm: Arc<MitmRuntime>,
+    connections: Arc<ConnectionRegistry>,
     telemetry: TelemetryHub,
     accept_tracker: TaskTracker,
     accept_cancel: CancellationToken,
@@ -62,6 +64,7 @@ pub fn spawn_tcp_listener(
                             let resolver = Arc::clone(&resolver);
                             let auth = Arc::clone(&auth);
                             let mitm = Arc::clone(&mitm);
+                            let connections = Arc::clone(&connections);
                             let telemetry = telemetry.clone();
                             let active_cancel = conn_cancel.clone();
                             conn_tracker.spawn(async move {
@@ -73,6 +76,7 @@ pub fn spawn_tcp_listener(
                                     resolver,
                                     auth,
                                     mitm,
+                                    connections,
                                     telemetry,
                                     active_cancel,
                                 ).await;
@@ -242,6 +246,7 @@ async fn handle_tcp_connection(
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
     mitm: Arc<MitmRuntime>,
+    connections: Arc<ConnectionRegistry>,
     telemetry: TelemetryHub,
     cancel: CancellationToken,
 ) {
@@ -380,19 +385,34 @@ async fn handle_tcp_connection(
                 Err(e) => Err(io::Error::other(e.to_string())),
             };
 
+            let conn_entry = connections.register(
+                protocol_label(protocol),
+                peer_addr.to_string(),
+                server_name.clone(),
+                rule_name.clone(),
+                target_str.clone(),
+                &cancel,
+            );
             let status = match connect_res {
-                Ok(upstream) => match mitm.relay_tcp(client, upstream).await {
-                    Ok(()) => "mitm_ok",
-                    Err(err) => {
-                        warn!(%peer_addr, sni = ?server_name, rule = %rule_name, error = %err, "rama MITM relay failed");
-                        "mitm_error"
+                Ok(upstream) => {
+                    let relay_res = tokio::select! {
+                        res = mitm.relay_tcp(client, upstream) => res,
+                        _ = conn_entry.cancel.cancelled() => Err("killed by operator".to_string()),
+                    };
+                    match relay_res {
+                        Ok(()) => "mitm_ok",
+                        Err(err) => {
+                            warn!(%peer_addr, sni = ?server_name, rule = %rule_name, error = %err, "rama MITM relay ended");
+                            "mitm_error"
+                        }
                     }
-                },
+                }
                 Err(err) => {
                     warn!(%peer_addr, sni = ?server_name, %target_str, error = %err, "Terminate upstream connect failed");
                     "error"
                 }
             };
+            connections.unregister(conn_entry.id);
 
             telemetry.record_event(TrafficEvent {
                 protocol: protocol_label(protocol),
