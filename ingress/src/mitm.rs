@@ -9,7 +9,7 @@ use rama::{
     error::BoxError,
     graceful::Scope,
     http::{
-        Body, HeaderName, HeaderValue, Request, Response, StatusCode, Uri,
+        Body, HeaderName, HeaderValue, Request, Response, StatusCode,
         body::util::BodyExt,
         header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HOST, LOCATION},
         layer::{
@@ -21,7 +21,7 @@ use rama::{
     },
     io::BridgeIo,
     layer::{ArcLayer, ConsumeErrLayer, MapOutputLayer},
-    net::{http::server::HttpPeekRouter, proxy::IoForwardService},
+    net::{http::server::HttpPeekRouter, proxy::IoForwardService, uri::Uri},
     service::BoxService,
     tls::{
         boring::{
@@ -214,14 +214,11 @@ where
     async fn serve(&self, mut req: Request) -> Result<Self::Output, Self::Error> {
         let engine = self.rules.load_full();
         let host = extract_request_host(&req);
-        let path = req
-            .uri()
-            .path_and_query()
-            .map(|pq| pq.as_str().to_string())
-            .unwrap_or_else(|| req.uri().path().to_string());
+        let path_only = uri_path_str(req.uri()).to_string();
+        let path = uri_path_and_query(req.uri());
 
         // 1. Virtual JS asset hosting: https://<slug>.internal-proxy/... or /__mendako/js/<slug>.js
-        if let Some(asset) = engine.resolve_js_asset(&host, req.uri().path()) {
+        if let Some(asset) = engine.resolve_js_asset(&host, &path_only) {
             let ct = asset
                 .content_type
                 .as_deref()
@@ -279,11 +276,7 @@ where
                         cfg.rewrite_path_from.as_deref().filter(|s| !s.is_empty()),
                         cfg.rewrite_path_to.as_deref(),
                     ) {
-                        let current_pq = req
-                            .uri()
-                            .path_and_query()
-                            .map(|pq| pq.as_str())
-                            .unwrap_or(req.uri().path());
+                        let current_pq = uri_path_and_query(req.uri());
                         if let Some(updated_pq) = current_pq.strip_prefix(from).map(|r| format!("{to}{r}"))
                             && let Ok(new_uri) = updated_pq.parse::<Uri>()
                         {
@@ -403,6 +396,18 @@ where
     }
 }
 
+fn uri_path_str(uri: &Uri) -> &str {
+    uri.path().map(|p| p.as_str()).unwrap_or("/")
+}
+
+fn uri_path_and_query(uri: &Uri) -> String {
+    let p = uri_path_str(uri);
+    match uri.query() {
+        Some(q) => format!("{p}?{}", q.as_str()),
+        None => p.to_string(),
+    }
+}
+
 fn extract_request_host(req: &Request) -> String {
     if let Some(h) = req
         .headers()
@@ -420,7 +425,7 @@ fn extract_request_host(req: &Request) -> String {
     }
     req.uri()
         .host()
-        .map(|h| h.trim().to_ascii_lowercase())
+        .map(|h| h.to_string().to_ascii_lowercase())
         .unwrap_or_default()
 }
 
