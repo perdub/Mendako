@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { EChartsCoreOption } from 'echarts/core';
-import { AlertTriangle, Pencil, Plus, RefreshCw, Save, Search, X } from 'lucide-react';
+import { AlertTriangle, Download, KeyRound, Pencil, Plus, RefreshCw, Save, Search, ShieldCheck, X } from 'lucide-react';
 import {
   api,
   type DomainListDto,
+  type IngressCaInfo,
   type IngressSettingsDto,
   type IngressStatusDto,
   type MetricsOverviewDto,
@@ -29,6 +30,11 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
   const [activeTab, setActiveTab] = useState<SniProxyTab>('rules');
   const [status, setStatus] = useState<IngressStatusDto | null>(null);
   const [settings, setSettings] = useState<IngressSettingsDto | null>(null);
+  const [caInfo, setCaInfo] = useState<IngressCaInfo | null>(null);
+  const [caAlgorithm, setCaAlgorithm] = useState<'ecdsa_p256' | 'ecdsa_p384' | 'rsa_2048'>('ecdsa_p256');
+  const [reissuingCa, setReissuingCa] = useState(false);
+  const [confirmReissueOpen, setConfirmReissueOpen] = useState(false);
+  const [downloadingCa, setDownloadingCa] = useState(false);
   const [routes, setRoutes] = useState<SniRouteDto[]>([]);
   const [domainLists, setDomainLists] = useState<DomainListDto[]>([]);
   const [metrics, setMetrics] = useState<MetricsOverviewDto | null>(null);
@@ -126,16 +132,21 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [st, cfg, list, lists] = await Promise.all([
+      const [st, cfg, list, lists, ca] = await Promise.all([
         api.getIngressStatus(),
         api.getIngressSettings(),
         api.getSniRoutes(),
         api.getDomainLists(),
+        api.getIngressCa().catch(() => null),
       ]);
       setStatus(st);
       setSettings(cfg);
       setRoutes(list);
       setDomainLists(lists);
+      setCaInfo(ca);
+      if (ca?.algorithm === 'ecdsa_p256' || ca?.algorithm === 'ecdsa_p384' || ca?.algorithm === 'rsa_2048') {
+        setCaAlgorithm(ca.algorithm);
+      }
     } catch (err) {
       setFeedback({
         ok: false,
@@ -335,6 +346,45 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
     } finally {
       setSavingSettings(false);
     }
+  };
+
+  const handleReissueCa = async () => {
+    setReissuingCa(true);
+    setFeedback(null);
+    try {
+      const updated = await api.reissueIngressCa({ algorithm: caAlgorithm });
+      setCaInfo(updated);
+      setConfirmReissueOpen(false);
+      setFeedback({ ok: true, text: 'Intermediate CA reissued successfully.' });
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to reissue Intermediate CA.',
+      });
+    } finally {
+      setReissuingCa(false);
+    }
+  };
+
+  const handleDownloadCa = async () => {
+    setDownloadingCa(true);
+    setFeedback(null);
+    try {
+      await api.downloadIngressCaCert();
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to download CA certificate.',
+      });
+    } finally {
+      setDownloadingCa(false);
+    }
+  };
+
+  const formatCaDate = (iso: string | null | undefined) => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? iso : d.toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
   };
 
   const filteredRoutes = useMemo(() => {
@@ -1089,6 +1139,253 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                   </button>
                 </div>
               </div>
+
+              {/* MITM, Intermediate CA & TLS Profile */}
+              <div className="ui-card space-y-4 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#2b2b2b] pb-3">
+                  <div className="flex items-start gap-2.5">
+                    <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+                    <div>
+                      <h3 className="text-xs font-semibold text-white">
+                        MITM, Intermediate CA &amp; TLS Profile
+                      </h3>
+                      <p className="mt-0.5 text-[11px] text-zinc-400">
+                        Manage the local Intermediate CA used for <span className="font-mono text-zinc-200">Terminate (MITM)</span> routes,
+                        leaf certificate issuance, and outbound TLS fingerprint settings.
+                      </p>
+                    </div>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs text-zinc-200">
+                    <input
+                      type="checkbox"
+                      checked={settings.mitmEnabled ?? false}
+                      onChange={(e) => setSettings({ ...settings, mitmEnabled: e.target.checked })}
+                      className="h-3.5 w-3.5 accent-[var(--accent)]"
+                    />
+                    <span>MITM Enabled</span>
+                  </label>
+                </div>
+
+                {/* Intermediate CA Status & Actions */}
+                <div className="rounded border border-[#2b2b2b] bg-[#141414] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <KeyRound className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                      <span className="text-xs font-medium text-white">Intermediate CA</span>
+                      {caInfo?.hasCa ? (
+                        <span className="rounded border border-emerald-700/60 bg-emerald-950/40 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                          Active
+                        </span>
+                      ) : (
+                        <span className="rounded border border-amber-700/60 bg-amber-950/40 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                          Not Issued
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label="Intermediate CA algorithm"
+                        value={caAlgorithm}
+                        onChange={(e) =>
+                          setCaAlgorithm(e.target.value as 'ecdsa_p256' | 'ecdsa_p384' | 'rsa_2048')
+                        }
+                        className="ui-input w-auto py-1 font-mono text-[11px]"
+                      >
+                        <option value="ecdsa_p256">ECDSA P-256</option>
+                        <option value="ecdsa_p384">ECDSA P-384</option>
+                        <option value="rsa_2048">RSA 2048</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmReissueOpen(true)}
+                        disabled={reissuingCa}
+                        className="btn-secondary"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${reissuingCa ? 'animate-spin' : ''}`} aria-hidden="true" />
+                        Reissue Intermediate CA
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadCa()}
+                        disabled={!caInfo?.hasCa || downloadingCa}
+                        className="btn-secondary"
+                      >
+                        <Download className="h-3 w-3" aria-hidden="true" />
+                        {downloadingCa ? 'Downloading...' : 'Download CA (.pem)'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {caInfo?.hasCa ? (
+                    <dl className="mt-3 grid gap-x-4 gap-y-2 border-t border-[#252526] pt-3 font-mono text-[11px] sm:grid-cols-2 lg:grid-cols-4">
+                      <div>
+                        <dt className="font-sans text-[10px] uppercase tracking-wider text-zinc-500">Subject</dt>
+                        <dd className="mt-0.5 break-all text-zinc-200">{caInfo.subject || '—'}</dd>
+                      </div>
+                      <div>
+                        <dt className="font-sans text-[10px] uppercase tracking-wider text-zinc-500">Algorithm</dt>
+                        <dd className="mt-0.5 text-zinc-200">{caInfo.algorithm || '—'}</dd>
+                      </div>
+                      <div>
+                        <dt className="font-sans text-[10px] uppercase tracking-wider text-zinc-500">Valid From</dt>
+                        <dd className="mt-0.5 text-zinc-300">{formatCaDate(caInfo.notBeforeUtc)}</dd>
+                      </div>
+                      <div>
+                        <dt className="font-sans text-[10px] uppercase tracking-wider text-zinc-500">Valid Until</dt>
+                        <dd className="mt-0.5 text-zinc-300">{formatCaDate(caInfo.notAfterUtc)}</dd>
+                      </div>
+                      <div className="sm:col-span-2 lg:col-span-4">
+                        <dt className="font-sans text-[10px] uppercase tracking-wider text-zinc-500">
+                          SHA-256 Fingerprint
+                        </dt>
+                        <dd className="mt-0.5 break-all text-zinc-300">{caInfo.fingerprintSha256 || '—'}</dd>
+                      </div>
+                    </dl>
+                  ) : (
+                    <p className="mt-2.5 text-[11px] text-zinc-400">
+                      No Intermediate CA certificate is currently issued. Select an algorithm and click{' '}
+                      <span className="text-zinc-200">Reissue Intermediate CA</span> to generate one.
+                    </p>
+                  )}
+                </div>
+
+                {/* TLS & Leaf Issuance Controls */}
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label htmlFor="mitm-leaf-alg" className="block text-[11px] text-zinc-400">
+                      Leaf Key Algorithm
+                    </label>
+                    <select
+                      id="mitm-leaf-alg"
+                      value={settings.mitmLeafKeyAlgorithm ?? 'ecdsa_p256'}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          mitmLeafKeyAlgorithm: e.target.value as 'ecdsa_p256' | 'ecdsa_p384' | 'rsa_2048',
+                        })
+                      }
+                      className="ui-input mt-1 font-mono"
+                    >
+                      <option value="ecdsa_p256">ECDSA P-256</option>
+                      <option value="ecdsa_p384">ECDSA P-384</option>
+                      <option value="rsa_2048">RSA 2048</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="mitm-min-tls" className="block text-[11px] text-zinc-400">
+                      Min TLS Version
+                    </label>
+                    <select
+                      id="mitm-min-tls"
+                      value={settings.mitmMinTlsVersion ?? 'tls12'}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          mitmMinTlsVersion: e.target.value as 'tls12' | 'tls13',
+                        })
+                      }
+                      className="ui-input mt-1 font-mono"
+                    >
+                      <option value="tls12">TLS 1.2</option>
+                      <option value="tls13">TLS 1.3</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="mitm-egress-profile" className="block text-[11px] text-zinc-400">
+                      Egress Browser Profile
+                    </label>
+                    <select
+                      id="mitm-egress-profile"
+                      value={settings.mitmEgressBrowserProfile ?? 'default'}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          mitmEgressBrowserProfile: e.target.value as 'default' | 'chrome' | 'firefox' | 'safari',
+                        })
+                      }
+                      className="ui-input mt-1 font-mono"
+                    >
+                      <option value="default">default</option>
+                      <option value="chrome">chrome</option>
+                      <option value="firefox">firefox</option>
+                      <option value="safari">safari</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label htmlFor="mitm-leaf-ttl" className="block text-[11px] text-zinc-400">
+                      Leaf TTL (days)
+                    </label>
+                    <input
+                      id="mitm-leaf-ttl"
+                      type="number"
+                      min={1}
+                      max={825}
+                      value={settings.mitmLeafTtlDays ?? 30}
+                      onChange={(e) =>
+                        setSettings({ ...settings, mitmLeafTtlDays: Number(e.target.value) })
+                      }
+                      className="ui-input mt-1 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="mitm-leaf-cache" className="block text-[11px] text-zinc-400">
+                      Leaf Cache Capacity
+                    </label>
+                    <input
+                      id="mitm-leaf-cache"
+                      type="number"
+                      min={64}
+                      max={100000}
+                      value={settings.mitmLeafCacheCapacity ?? 4096}
+                      onChange={(e) =>
+                        setSettings({ ...settings, mitmLeafCacheCapacity: Number(e.target.value) })
+                      }
+                      className="ui-input mt-1 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="mitm-mirror-suffix" className="block text-[11px] text-zinc-400">
+                      Mirror Domain Suffix
+                    </label>
+                    <input
+                      id="mitm-mirror-suffix"
+                      type="text"
+                      value={settings.mitmMirrorDomainSuffix ?? ''}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          mitmMirrorDomainSuffix: e.target.value.trim() === '' ? null : e.target.value,
+                        })
+                      }
+                      placeholder=".mirror.local (optional)"
+                      className="ui-input mt-1 font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#2b2b2b] pt-3">
+                  <label className="inline-flex items-center gap-2 text-xs text-zinc-200">
+                    <input
+                      type="checkbox"
+                      checked={settings.mitmEnablePostQuantumKex ?? false}
+                      onChange={(e) =>
+                        setSettings({ ...settings, mitmEnablePostQuantumKex: e.target.checked })
+                      }
+                      className="h-3.5 w-3.5 accent-[var(--accent)]"
+                    />
+                    <span>Post-Quantum KEX (X25519MLKEM768)</span>
+                  </label>
+
+                  <button type="submit" disabled={savingSettings} className="btn-primary">
+                    <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                    {savingSettings ? 'Saving...' : 'Save Settings'}
+                  </button>
+                </div>
+              </div>
             </form>
           )}
         </section>
@@ -1253,6 +1550,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                 <option value="direct">direct (or dynamic SNI)</option>
                 <option value="socks5">socks5 (Tor / I2P)</option>
                 <option value="kestrel">kestrel (Admin / DoH)</option>
+                <option value="terminate">Terminate (MITM)</option>
                 <option value="drop">drop</option>
               </select>
             </div>
@@ -1364,6 +1662,51 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
           </div>
         </form>
       </SlideOverDrawer>
+
+      {/* Confirmation Dialog: Reissue Intermediate CA */}
+      {confirmReissueOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reissue-ca-title"
+        >
+          <div className="ui-card-elevated w-full max-w-md space-y-4 p-5">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" aria-hidden="true" />
+              <div>
+                <h3 id="reissue-ca-title" className="text-sm font-semibold text-white">
+                  Reissue Intermediate CA?
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">
+                  This will generate a new Intermediate CA using{' '}
+                  <span className="font-mono text-white">{caAlgorithm}</span> and replace the current
+                  certificate. Cached leaf certificates will be invalidated, and clients will need to
+                  trust the new <span className="font-mono text-white">mendako-ca.pem</span>.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-[#2b2b2b] pt-3">
+              <button
+                type="button"
+                onClick={() => setConfirmReissueOpen(false)}
+                disabled={reissuingCa}
+                className="btn-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleReissueCa()}
+                disabled={reissuingCa}
+                className="rounded border border-amber-600/80 bg-amber-600/20 px-3 py-1.5 text-xs font-medium text-amber-200 transition hover:bg-amber-600/30 disabled:opacity-50"
+              >
+                {reissuingCa ? 'Reissuing...' : 'Confirm Reissue'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

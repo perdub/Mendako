@@ -483,6 +483,29 @@ export interface IngressSettingsDto {
   slidingExtendSecs?: number;
   maxAllowedEntries?: number;
   altPortGrantsAuth?: boolean;
+  mitmEnabled: boolean;
+  mitmLeafKeyAlgorithm: 'ecdsa_p256' | 'ecdsa_p384' | 'rsa_2048';
+  mitmMinTlsVersion: 'tls12' | 'tls13';
+  mitmEnablePostQuantumKex: boolean;
+  mitmEgressBrowserProfile: 'default' | 'chrome' | 'firefox' | 'safari';
+  mitmLeafTtlDays: number;
+  mitmLeafCacheCapacity: number;
+  mitmMirrorDomainSuffix: string | null;
+}
+
+export interface IngressCaInfo {
+  hasCa: boolean;
+  subject: string | null;
+  algorithm: string | null;
+  fingerprintSha256: string | null;
+  notBeforeUtc: string | null;
+  notAfterUtc: string | null;
+}
+
+export interface ReissueIngressCaRequest {
+  algorithm?: 'ecdsa_p256' | 'ecdsa_p384' | 'rsa_2048';
+  commonName?: string;
+  validityDays?: number;
 }
 
 export interface IngressStatusDto {
@@ -1117,6 +1140,28 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  getIngressCa: () => requestJson<IngressCaInfo>('/api/ingress/ca'),
+  reissueIngressCa: (payload: ReissueIngressCaRequest) =>
+    requestJson<IngressCaInfo>('/api/ingress/ca/reissue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  downloadIngressCaCert: async (): Promise<void> => {
+    const response = await fetch('/api/ingress/ca/cert');
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on GET /api/ingress/ca/cert`);
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'mendako-ca.pem';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  },
   getSniRoutes: () => requestJson<SniRouteDto[]>('/api/ingress/routes'),
   createSniRoute: (payload: UpsertSniRouteRequest) =>
     requestJson<SniRouteDto>('/api/ingress/routes', {
