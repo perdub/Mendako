@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import Editor, { type BeforeMount } from '@monaco-editor/react';
 import {
   Activity,
   AlertCircle,
@@ -100,6 +101,130 @@ function parseCsvList(raw: string): string[] | null {
   if (items.length === 0) return null;
   return Array.from(new Set(items));
 }
+
+const CODE_EDITOR_OPTIONS = {
+  fontSize: 13,
+  fontFamily: '"JetBrains Mono", Consolas, "Courier New", monospace',
+  lineNumbers: 'on',
+  minimap: { enabled: false },
+  scrollBeyondLastLine: false,
+  automaticLayout: true,
+  tabSize: 2,
+  padding: { top: 10 },
+  bracketPairColorization: { enabled: true },
+} as const;
+
+const registerRotoLanguage: BeforeMount = (monaco) => {
+  if (monaco.languages.getLanguages().some((lang: { id: string }) => lang.id === 'roto')) {
+    return;
+  }
+
+  monaco.languages.register({ id: 'roto' });
+
+  monaco.languages.setLanguageConfiguration('roto', {
+    comments: {
+      lineComment: '//',
+      blockComment: ['/*', '*/'],
+    },
+    brackets: [
+      ['{', '}'],
+      ['[', ']'],
+      ['(', ')'],
+    ],
+    autoClosingPairs: [
+      { open: '{', close: '}' },
+      { open: '[', close: ']' },
+      { open: '(', close: ')' },
+      { open: '"', close: '"', notIn: ['string'] },
+    ],
+    surroundingPairs: [
+      { open: '{', close: '}' },
+      { open: '[', close: ']' },
+      { open: '(', close: ')' },
+      { open: '"', close: '"' },
+    ],
+  });
+
+  monaco.languages.setMonarchTokensProvider('roto', {
+    keywords: [
+      'fn',
+      'let',
+      'const',
+      'if',
+      'else',
+      'match',
+      'return',
+      'import',
+      'record',
+      'enum',
+      'filtermap',
+      'filter',
+      'accept',
+      'reject',
+      'true',
+      'false',
+      'in',
+    ],
+    typeKeywords: [
+      'String',
+      'bool',
+      'u8',
+      'u16',
+      'u32',
+      'u64',
+      'i32',
+      'i64',
+      'IpAddr',
+      'Prefix',
+      'Option',
+      'Result',
+      'List',
+    ],
+    operators: ['=', '>', '<', '!', '==', '<=', '>=', '!=', '&&', '||', '+', '-', '*', '/', '%', '->', '=>'],
+    symbols: /[=><!~?:&|+\-*/^%]+/,
+    escapes: /\\(?:[abfnrtv\\"']|x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f]+\})/,
+    tokenizer: {
+      root: [
+        [
+          /[a-zA-Z_][\w$]*/,
+          {
+            cases: {
+              '@keywords': 'keyword',
+              '@typeKeywords': 'type.identifier',
+              '@default': 'identifier',
+            },
+          },
+        ],
+        { include: '@whitespace' },
+        [/[{}()\[\]]/, '@brackets'],
+        [/@symbols/, { cases: { '@operators': 'operator', '@default': '' } }],
+        [/0[xX][0-9a-fA-F_]+/, 'number.hex'],
+        [/0[bB][01_]+/, 'number.binary'],
+        [/\d[\d_]*(\.\d[\d_]*)?/, 'number'],
+        [/[;,.]/, 'delimiter'],
+        [/"([^"\\]|\\.)*$/, 'string.invalid'],
+        [/"/, { token: 'string.quote', bracket: '@open', next: '@string' }],
+      ],
+      comment: [
+        [/[^/*]+/, 'comment'],
+        [/\/\*/, 'comment', '@push'],
+        [/\*\//, 'comment', '@pop'],
+        [/[/*]/, 'comment'],
+      ],
+      string: [
+        [/[^\\"]+/, 'string'],
+        [/@escapes/, 'string.escape'],
+        [/\\./, 'string.escape.invalid'],
+        [/"/, { token: 'string.quote', bracket: '@close', next: '@pop' }],
+      ],
+      whitespace: [
+        [/[ \t\r\n]+/, 'white'],
+        [/\/\*/, 'comment', '@comment'],
+        [/\/\/.*$/, 'comment'],
+      ],
+    },
+  });
+};
 
 export function ProxyScriptsPage() {
   const [activeTab, setActiveTab] = useState<ProxyScriptsTab>('rules');
@@ -1352,14 +1477,16 @@ export function ProxyScriptsPage() {
                     {assetContent.split(/\r?\n/).length} lines · {assetContent.length} bytes
                   </span>
                 </div>
-                <textarea
-                  value={assetContent}
-                  onChange={(e) => setAssetContent(e.target.value)}
-                  spellCheck={false}
-                  rows={18}
-                  placeholder="// Write JavaScript to serve or inject..."
-                  className="ui-input min-h-[280px] flex-1 resize-y font-mono text-xs leading-5"
-                />
+                <div className="overflow-hidden rounded border border-[#2f2f2f] bg-[#1e1e1e]">
+                  <Editor
+                    height="360px"
+                    language="javascript"
+                    theme="vs-dark"
+                    value={assetContent}
+                    onChange={(value) => setAssetContent(value ?? '')}
+                    options={CODE_EDITOR_OPTIONS}
+                  />
+                </div>
               </div>
             </div>
           </div>
@@ -1558,14 +1685,17 @@ export function ProxyScriptsPage() {
                     {scriptSource.split(/\r?\n/).length} lines · {scriptSource.length} bytes
                   </span>
                 </div>
-                <textarea
-                  value={scriptSource}
-                  onChange={(e) => setScriptSource(e.target.value)}
-                  spellCheck={false}
-                  rows={20}
-                  placeholder="// Write Roto script source..."
-                  className="ui-input min-h-[300px] flex-1 resize-y font-mono text-xs leading-5"
-                />
+                <div className="overflow-hidden rounded border border-[#2f2f2f] bg-[#1e1e1e]">
+                  <Editor
+                    height="360px"
+                    language="roto"
+                    theme="vs-dark"
+                    beforeMount={registerRotoLanguage}
+                    value={scriptSource}
+                    onChange={(value) => setScriptSource(value ?? '')}
+                    options={CODE_EDITOR_OPTIONS}
+                  />
+                </div>
               </div>
             </div>
           </div>
