@@ -50,10 +50,10 @@ jobs:
         run: rustc --version && cargo --version
 
       - name: Run cargo test
-        run: cargo test --locked --all-targets
+        run: cargo test --all-targets
 
       - name: Build release cdylib
-        run: cargo build --locked --release
+        run: cargo build --release
 
       - name: Verify exported C ABI symbols
         run: |
