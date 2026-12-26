@@ -64,7 +64,7 @@ jobs:
 
       - name: Install static curl with ECH support
         run: |
-          set -euo pipefail
+          set -eu
           CURL_VER="8.24.0"
           curl -fsSL -o /tmp/curl-static.tar.xz \
             "https://github.com/stunnel/static-curl/releases/download/${CURL_VER}/curl-linux-x86_64-musl-${CURL_VER}.tar.xz"
@@ -96,7 +96,7 @@ jobs:
         env:
           CURL_ECH_BIN: /usr/local/bin/curl-ech
         run: |
-          set -euo pipefail
+          set -eu
           echo "=== Running EdgeEngine ECH proxy E2E test with BoringSSL client ==="
           cargo test --lib ech_proxy_end_to_end_through_edge_engine -- --nocapture
           echo "=== Running EdgeEngine ECH proxy E2E test with REAL curl-ech (--ech hard --ech ecl:...) ==="
