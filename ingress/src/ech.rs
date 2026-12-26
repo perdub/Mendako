@@ -1,10 +1,7 @@
 use std::sync::Arc;
 
 use rama::tls::boring::{
-    core::{
-        pkey::{Id, PKey},
-        rand::rand_bytes,
-    },
+    core::{pkey::PKey, rand::rand_bytes},
     server::{EchServerKey, EchServerKeys},
 };
 use serde::{Deserialize, Serialize};
@@ -39,7 +36,14 @@ pub fn generate_ech_key(public_name: &str, config_id: u8) -> Result<GeneratedEch
     rand_bytes(&mut priv_key)
         .map_err(|e| format!("BoringSSL rand_bytes failed: {e}"))?;
 
-    let pkey = PKey::private_key_from_raw_bytes(&priv_key, Id::X25519)
+    // RFC 8410 PKCS#8 wrapper for a raw 32-byte X25519 private key.
+    let mut pkcs8 = Vec::with_capacity(48);
+    pkcs8.extend_from_slice(&[
+        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x04, 0x22, 0x04,
+        0x20,
+    ]);
+    pkcs8.extend_from_slice(&priv_key);
+    let pkey = PKey::private_key_from_der(&pkcs8)
         .map_err(|e| format!("Failed creating X25519 private key: {e}"))?;
     let pub_key = pkey
         .raw_public_key()
