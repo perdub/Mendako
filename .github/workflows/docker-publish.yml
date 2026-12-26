@@ -261,7 +261,7 @@ jobs:
 
           SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
           BRANCH_SLUG=$(echo "${{ github.ref_name }}" | tr '/_' '-' | tr -cd 'a-zA-Z0-9.-')
-          IMG="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
+          IMG=$(echo "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}" | tr '[:upper:]' '[:lower:]')
           TAGS="${IMG}:latest-${BRANCH_SLUG}
           ${IMG}:latest-${BRANCH_SLUG}-debug
           ${IMG}:sha-${SHORT_SHA}
