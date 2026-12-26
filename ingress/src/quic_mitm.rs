@@ -427,10 +427,10 @@ mod tests {
         let rules = Arc::new(ArcSwap::from_pointee(CompiledRulesEngine::default()));
         let roto = RotoEngine::new();
         let router = Arc::new(ArcSwap::from_pointee(
-            RouterTable::from_config(crate::config::EdgeConfig::default()).unwrap(),
+            RouterTable::compile(crate::config::EdgeConfig::default()).unwrap(),
         ));
         let resolver = Arc::new(ArcSwap::from_pointee(
-            EdgeResolver::from_config(&crate::config::DnsResolverConfig::default()).unwrap(),
+            EdgeResolver::new(&crate::config::DnsResolverConfig::default()).unwrap(),
         ));
 
         let (ca_cert, ca_key) = make_ca_pem();
