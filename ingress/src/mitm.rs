@@ -588,3 +588,189 @@ fn build_active_mitm(
         leaf_ttl_days,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use rama::tls::boring::core::ssl::{SslAcceptor, SslConnector, SslMethod, SslVerifyMode};
+    use rama::tls::boring::core::tokio::{accept as boring_accept, connect as boring_connect};
+    use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256};
+
+    fn make_ca_pem() -> (String, String) {
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, "Mendako E2E Test CA");
+        params.distinguished_name = dn;
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        (cert.pem(), key.serialize_pem())
+    }
+
+    fn make_origin_pem(host: &str) -> (String, String) {
+        let params = CertificateParams::new(vec![host.to_string()]).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        (cert.pem(), key.serialize_pem())
+    }
+
+    #[tokio::test]
+    async fn prefixed_tcp_stream_replays_prefix_before_socket_reads() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            sock.write_all(b"world").await.unwrap();
+            let mut got = [0u8; 4];
+            sock.read_exact(&mut got).await.unwrap();
+            got
+        });
+
+        let client = TcpStream::connect(addr).await.unwrap();
+        let mut prefixed = PrefixedTcpStream::new(b"hello ".to_vec(), client);
+
+        let mut out = [0u8; 11];
+        prefixed.read_exact(&mut out).await.unwrap();
+        assert_eq!(&out, b"hello world");
+
+        prefixed.write_all(b"ping").await.unwrap();
+        assert_eq!(&server.await.unwrap(), b"ping");
+    }
+
+    #[tokio::test]
+    async fn mitm_relay_replays_client_hello_signs_leaf_and_applies_rules() {
+        use crate::rules::{ProxyJsAssetConfig, ProxyRuleConfig};
+
+        let (ca_cert_pem, ca_key_pem) = make_ca_pem();
+        let (orig_cert_pem, orig_key_pem) = make_origin_pem("example.test");
+
+        // 1. Start local TLS origin server serving simple HTML + CSP header
+        let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin_listener.local_addr().unwrap();
+        let mut acceptor_builder = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+        acceptor_builder
+            .set_certificate(&X509::from_pem(orig_cert_pem.as_bytes()).unwrap())
+            .unwrap();
+        acceptor_builder
+            .set_private_key(&PKey::private_key_from_pem(orig_key_pem.as_bytes()).unwrap())
+            .unwrap();
+        let origin_acceptor = acceptor_builder.build();
+
+        let origin_task = tokio::spawn(async move {
+            let (tcp, _) = origin_listener.accept().await.unwrap();
+            let mut tls = boring_accept(&origin_acceptor, tcp).await.unwrap();
+            let mut req_buf = [0u8; 2048];
+            let _ = tls.read(&mut req_buf).await.unwrap();
+            let body = "<html><head><title>t</title></head><body>ok</body></html>";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            tls.write_all(resp.as_bytes()).await.unwrap();
+            let _ = tls.shutdown().await;
+        });
+
+        // 2. Configure MitmRuntime with CA, header rule, strip_csp, and inject_js
+        let runtime = Arc::new(MitmRuntime::new());
+        let mut set_resp = HashMap::new();
+        set_resp.insert("x-mendako-mitm".to_string(), "1".to_string());
+        runtime.update_rules(CompiledRulesEngine::compile(
+            &[ProxyRuleConfig {
+                id: "r1".into(),
+                name: "test-inject".into(),
+                enabled: true,
+                priority: 1,
+                host_pattern: r"example\.test$".into(),
+                set_response_headers: Some(set_resp),
+                strip_csp: true,
+                inject_js_slugs: Some(vec!["probe".into()]),
+                ..Default::default()
+            }],
+            &[ProxyJsAssetConfig {
+                id: "j1".into(),
+                slug: "probe".into(),
+                name: "Probe".into(),
+                enabled: true,
+                content: "console.log('ok');".into(),
+                ..Default::default()
+            }],
+        ));
+        runtime
+            .configure(&MitmConfig {
+                enabled: true,
+                ca_cert_pem: Some(ca_cert_pem),
+                ca_key_pem: Some(ca_key_pem),
+                leaf_ttl_days: 7,
+                leaf_cache_capacity: 64,
+                ..MitmConfig::default()
+            })
+            .unwrap();
+
+        // 3. Start proxy listener that READS part of ClientHello (just like tcp_proxy.rs!)
+        //    and replays it into MitmRuntime::relay_tcp.
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let rt_clone = Arc::clone(&runtime);
+        let proxy_task = tokio::spawn(async move {
+            let (mut client, _) = proxy_listener.accept().await.unwrap();
+            let mut consumed = vec![0u8; 64];
+            let n = client.read(&mut consumed).await.unwrap();
+            consumed.truncate(n);
+            let upstream = TcpStream::connect(origin_addr).await.unwrap();
+            rt_clone.relay_tcp(client, consumed, upstream).await.unwrap();
+        });
+
+        // 4. Connect with BoringSSL TLS client and send HTTP/1.1 GET
+        let mut conn_builder = SslConnector::builder(SslMethod::tls()).unwrap();
+        conn_builder.set_verify(SslVerifyMode::NONE);
+        let connector = conn_builder.build();
+        let client_cfg = connector
+            .configure()
+            .unwrap()
+            .verify_hostname(false);
+
+        let tcp = TcpStream::connect(proxy_addr).await.unwrap();
+        let mut tls = tokio::time::timeout(
+            Duration::from_secs(10),
+            boring_connect(client_cfg, "example.test", tcp),
+        )
+        .await
+        .expect("MITM TLS handshake timed out")
+        .expect("MITM TLS handshake failed");
+
+        let issuer_text = format!("{:?}", tls.ssl().peer_certificate().unwrap().issuer_name());
+        assert!(
+            issuer_text.contains("Mendako E2E Test CA"),
+            "Expected leaf cert issued by test CA, got: {issuer_text}"
+        );
+
+        tls.write_all(b"GET / HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = String::new();
+        let _ = tls.read_to_string(&mut response).await;
+
+        assert!(response.contains("200 OK"), "Unexpected response: {response}");
+        assert!(
+            response.to_ascii_lowercase().contains("x-mendako-mitm: 1"),
+            "Missing injected header: {response}"
+        );
+        assert!(
+            !response.to_ascii_lowercase().contains("content-security-policy:"),
+            "CSP header should have been stripped: {response}"
+        );
+        assert!(
+            response.contains("/__mendako/js/probe.js"),
+            "Missing injected JS tag: {response}"
+        );
+
+        origin_task.await.unwrap();
+        proxy_task.await.unwrap();
+    }
+}
