@@ -11,7 +11,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use crate::config::{LimitsConfig, RawTunnelConfig, TunnelProtocol};
 use crate::handlers::proxy_proto::encode_proxy_protocol_header;

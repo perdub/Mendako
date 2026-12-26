@@ -41,11 +41,13 @@ use tokio::net::TcpStream;
 use tracing::{info, warn};
 
 use crate::config::MitmConfig;
+use crate::ech::build_ech_server_keys_from_config;
 use crate::roto_engine::{RotoDecision, RotoEngine};
 use crate::rules::{
     CompiledProxyRule, CompiledRulesEngine, InjectPosition, ProxyRuleAction,
     inject_scripts_into_html,
 };
+use rama::tls::boring::server::EchServerKeys;
 
 type MitmBridge = BridgeIo<ServiceInput<PrefixedTcpStream>, ServiceInput<TcpStream>>;
 type MitmBoxService = BoxService<MitmBridge, (), BoxError>;
@@ -117,6 +119,7 @@ struct ActiveMitm {
 /// Rules and JS assets hot-reload lock-free via `ArcSwap<CompiledRulesEngine>`.
 pub struct MitmRuntime {
     active: ArcSwap<Option<ActiveMitm>>,
+    ech_keys: ArcSwap<Option<Arc<EchServerKeys>>>,
     rules: Arc<ArcSwap<CompiledRulesEngine>>,
     roto: RotoEngine,
     last_cfg: std::sync::Mutex<Option<MitmConfig>>,
@@ -132,10 +135,19 @@ impl MitmRuntime {
     pub fn new() -> Self {
         Self {
             active: ArcSwap::from_pointee(None),
+            ech_keys: ArcSwap::from_pointee(None),
             rules: Arc::new(ArcSwap::from_pointee(CompiledRulesEngine::default())),
             roto: RotoEngine::new(),
             last_cfg: std::sync::Mutex::new(None),
         }
+    }
+
+    pub fn has_ech_keys(&self) -> bool {
+        self.ech_keys.load().is_some()
+    }
+
+    pub fn ech_keys(&self) -> Option<Arc<EchServerKeys>> {
+        self.ech_keys.load_full().as_ref().clone()
     }
 
     pub fn roto_engine(&self) -> &RotoEngine {
@@ -157,6 +169,24 @@ impl MitmRuntime {
     pub fn configure(&self, cfg: &MitmConfig) -> Result<(), String> {
         if let Ok(mut g) = self.last_cfg.lock() {
             *g = Some(cfg.clone());
+        }
+
+        // Load & validate server-side ECH keys into RAM regardless of whether MITM CA changed.
+        match build_ech_server_keys_from_config(cfg) {
+            Ok(Some(keys)) => {
+                self.ech_keys.store(Arc::new(Some(keys)));
+                info!(
+                    public_name = ?cfg.ech_public_name,
+                    "Loaded validated BoringSSL ECH server keys into RAM"
+                );
+            }
+            Ok(None) => {
+                self.ech_keys.store(Arc::new(None));
+            }
+            Err(err) => {
+                self.ech_keys.store(Arc::new(None));
+                warn!(error = %err, "Failed loading ECH server keys into BoringSSL");
+            }
         }
 
         if !cfg.enabled {

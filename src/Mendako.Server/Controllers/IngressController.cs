@@ -423,7 +423,31 @@ namespace Mendako.Controllers
 
                 var configId = request?.ConfigId ?? (byte)Random.Shared.Next(1, 255);
                 var json = edgeService.GenerateEchKeyJson(publicName, configId);
-                return Content(json, "application/json");
+                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                var root = doc.RootElement;
+                if (root.TryGetProperty("error", out var errProp))
+                {
+                    return BadRequest(new ApiErrorDto(errProp.GetString() ?? "ECH key generation failed."));
+                }
+
+                var echConfigB64 = root.GetProperty("ech_config_base64").GetString() ?? string.Empty;
+                var echConfigListB64 = root.GetProperty("ech_config_list_base64").GetString() ?? string.Empty;
+                var privKeyB64 = root.GetProperty("private_key_base64").GetString() ?? string.Empty;
+                var returnedPublicName = root.GetProperty("public_name").GetString() ?? publicName;
+                var returnedConfigId = root.GetProperty("config_id").GetByte();
+
+                await repository
+                    .SaveEchKeyPairAsync(returnedPublicName, echConfigB64, echConfigListB64, privKeyB64, cancellationToken)
+                    .ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+
+                return Ok(new
+                {
+                    config_id = returnedConfigId,
+                    public_name = returnedPublicName,
+                    ech_config_base64 = echConfigB64,
+                    ech_config_list_base64 = echConfigListB64,
+                });
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {

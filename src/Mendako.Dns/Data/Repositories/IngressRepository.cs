@@ -56,7 +56,9 @@ namespace Mendako.Repositories
         public const string MitmMirrorDomainSuffixKey = "ingress_mitm_mirror_suffix";
         public const string MitmEchEnabledKey = "ingress_mitm_ech_enabled";
         public const string MitmEchPublicNameKey = "ingress_mitm_ech_public_name";
+        public const string MitmEchConfigBase64Key = "ingress_mitm_ech_config_b64";
         public const string MitmEchConfigListBase64Key = "ingress_mitm_ech_config_list_b64";
+        public const string MitmEchPrivateKeyBase64Key = "ingress_mitm_ech_private_key_b64";
         public const string MitmEchClientEnabledKey = "ingress_mitm_ech_client_enabled";
         public const string MitmEchFallbackAddressKey = "ingress_mitm_ech_fallback_addr";
         public const string MitmCaCertPemKey = "ingress_mitm_ca_cert_pem";
@@ -363,6 +365,29 @@ namespace Mendako.Repositories
             return await GetSettingsAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        public async Task SaveEchKeyPairAsync(
+            string publicName,
+            string echConfigBase64,
+            string echConfigListBase64,
+            string privateKeyBase64,
+            CancellationToken cancellationToken = default)
+        {
+            await settingsRepository.Write(MitmEchPublicNameKey, publicName.Trim()).ConfigureAwait(false);
+            await settingsRepository.Write(MitmEchConfigBase64Key, echConfigBase64.Trim()).ConfigureAwait(false);
+            await settingsRepository.Write(MitmEchConfigListBase64Key, echConfigListBase64.Trim()).ConfigureAwait(false);
+            await settingsRepository.Write(MitmEchPrivateKeyBase64Key, privateKeyBase64.Trim()).ConfigureAwait(false);
+        }
+
+        private async Task<(string? ConfigBase64, string? PrivateKeyBase64)> GetEchKeyMaterialAsync(
+            CancellationToken cancellationToken = default)
+        {
+            var all = await settingsRepository.ReadAll(cancellationToken).ConfigureAwait(false);
+            var map = all.ToDictionary(s => s.Key, s => s.Value, StringComparer.OrdinalIgnoreCase);
+            var cfg = map.TryGetValue(MitmEchConfigBase64Key, out var c) && !string.IsNullOrWhiteSpace(c) ? c.Trim() : null;
+            var priv = map.TryGetValue(MitmEchPrivateKeyBase64Key, out var p) && !string.IsNullOrWhiteSpace(p) ? p.Trim() : null;
+            return (cfg, priv);
+        }
+
         public async Task<IngressCaInfoDto> GetCaInfoAsync(CancellationToken cancellationToken = default)
         {
             var all = await settingsRepository.ReadAll(cancellationToken).ConfigureAwait(false);
@@ -517,6 +542,7 @@ namespace Mendako.Repositories
             var routes = await GetRoutesAsync(cancellationToken).ConfigureAwait(false);
             var tunnels = await GetTunnelsAsync(cancellationToken).ConfigureAwait(false);
             var caPair = await GetCaPemPairAsync(cancellationToken).ConfigureAwait(false);
+            var (echConfigBase64, echPrivateKeyBase64) = await GetEchKeyMaterialAsync(cancellationToken).ConfigureAwait(false);
             var proxyRules = await GetProxyRulesAsync(cancellationToken).ConfigureAwait(false);
             var jsAssets = await GetJsAssetsAsync(cancellationToken).ConfigureAwait(false);
             var rotoScripts = await GetRotoScriptsAsync(cancellationToken).ConfigureAwait(false);
@@ -552,7 +578,9 @@ namespace Mendako.Repositories
                     mirror_domain_suffix = string.IsNullOrWhiteSpace(settings.MitmMirrorDomainSuffix) ? null : settings.MitmMirrorDomainSuffix,
                     ech_enabled = settings.MitmEchEnabled,
                     ech_public_name = string.IsNullOrWhiteSpace(settings.MitmEchPublicName) ? null : settings.MitmEchPublicName,
+                    ech_config_base64 = echConfigBase64,
                     ech_config_list_base64 = string.IsNullOrWhiteSpace(settings.MitmEchConfigListBase64) ? null : settings.MitmEchConfigListBase64,
+                    ech_private_key_base64 = echPrivateKeyBase64,
                     ech_client_enabled = settings.MitmEchClientEnabled,
                     ech_fallback_address = string.IsNullOrWhiteSpace(settings.MitmEchFallbackAddress) ? null : settings.MitmEchFallbackAddress,
                     ca_cert_pem = caPair?.CertPem,

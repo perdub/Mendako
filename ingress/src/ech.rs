@@ -45,8 +45,9 @@ pub fn generate_ech_key(public_name: &str, config_id: u8) -> Result<GeneratedEch
     pkcs8.extend_from_slice(&priv_key);
     let pkey = PKey::private_key_from_der(&pkcs8)
         .map_err(|e| format!("Failed creating X25519 private key: {e}"))?;
+    let mut pub_key_buf = [0u8; 32];
     let pub_key = pkey
-        .raw_public_key()
+        .raw_public_key(&mut pub_key_buf)
         .map_err(|e| format!("Failed deriving X25519 public key: {e}"))?;
 
     // Encode single ECHConfig (version 0xfe0d):
@@ -101,6 +102,104 @@ pub fn build_ech_server_keys(
 ) -> Result<Arc<EchServerKeys>, String> {
     EchServerKeys::new([EchServerKey::new(single_config, private_key, true)])
         .map_err(|e| format!("BoringSSL ECH key validation failed: {e}"))
+}
+
+/// Build validated `EchServerKeys` from `MitmConfig` (in-RAM base64 fields).
+/// Accepts either `ech_config_base64` (single `ECHConfig`) or extracts the first entry
+/// from `ech_config_list_base64` (2-byte length-prefixed `ECHConfigList`).
+pub fn build_ech_server_keys_from_config(
+    cfg: &MitmConfig,
+) -> Result<Option<Arc<EchServerKeys>>, String> {
+    if !cfg.ech_enabled {
+        return Ok(None);
+    }
+    let Some(priv_b64) = cfg
+        .ech_private_key_base64
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    let priv_key = base64_decode(priv_b64)
+        .map_err(|e| format!("Invalid ech_private_key_base64: {e}"))?;
+
+    let single_config = if let Some(cfg_b64) = cfg
+        .ech_config_base64
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        base64_decode(cfg_b64).map_err(|e| format!("Invalid ech_config_base64: {e}"))?
+    } else if let Some(list_b64) = cfg
+        .ech_config_list_base64
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let list = base64_decode(list_b64)
+            .map_err(|e| format!("Invalid ech_config_list_base64: {e}"))?;
+        extract_first_ech_config(&list)
+            .ok_or_else(|| "ech_config_list_base64 does not contain a valid ECHConfig".to_string())?
+            .to_vec()
+    } else {
+        return Ok(None);
+    };
+
+    build_ech_server_keys(&single_config, &priv_key).map(Some)
+}
+
+fn extract_first_ech_config(config_list: &[u8]) -> Option<&[u8]> {
+    if config_list.len() < 6 {
+        return None;
+    }
+    let list_len = u16::from_be_bytes([config_list[0], config_list[1]]) as usize;
+    let body = config_list.get(2..(2 + list_len).min(config_list.len()))?;
+    if body.len() < 4 {
+        return None;
+    }
+    let entry_len = u16::from_be_bytes([body[2], body[3]]) as usize;
+    body.get(0..4 + entry_len)
+}
+
+pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    if cleaned.len() % 4 != 0 {
+        return Err("base64 length must be a multiple of 4".to_string());
+    }
+
+    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
+    for chunk in cleaned.chunks_exact(4) {
+        let a = val(chunk[0]).ok_or_else(|| "invalid base64 character".to_string())?;
+        let b = val(chunk[1]).ok_or_else(|| "invalid base64 character".to_string())?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2]).ok_or_else(|| "invalid base64 character".to_string())?;
+            out.push(((b & 0x0f) << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3]).ok_or_else(|| "invalid base64 character".to_string())?;
+                out.push(((c & 0x03) << 6) | d);
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn base64_encode(input: &[u8]) -> String {
@@ -349,5 +448,102 @@ mod tests {
         assert!(!key.ech_config_base64.is_empty());
         assert!(!key.ech_config_list_base64.is_empty());
         assert!(!key.private_key_base64.is_empty());
+
+        let cfg = MitmConfig {
+            ech_enabled: true,
+            ech_config_base64: Some(key.ech_config_base64.clone()),
+            ech_config_list_base64: Some(key.ech_config_list_base64.clone()),
+            ech_private_key_base64: Some(key.private_key_base64.clone()),
+            ech_public_name: Some(key.public_name.clone()),
+            ..MitmConfig::default()
+        };
+        assert!(build_ech_server_keys_from_config(&cfg).unwrap().is_some());
+
+        // Also works when only ech_config_list_base64 + private key are present.
+        let cfg_list_only = MitmConfig {
+            ech_config_base64: None,
+            ..cfg
+        };
+        assert!(
+            build_ech_server_keys_from_config(&cfg_list_only)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn ech_server_keys_decrypt_client_hello_inner_sni() {
+        use rama::tls::boring::core::{
+            ssl::{NameType, SslAcceptor, SslConnector, SslMethod, SslVerifyMode, SslVersion},
+            tokio::{accept as boring_accept, connect as boring_connect},
+            x509::X509,
+        };
+        use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
+        use tokio::net::{TcpListener, TcpStream};
+
+        let generated = generate_ech_key("ech.cover.test", 0x55).unwrap();
+        let cfg = MitmConfig {
+            ech_enabled: true,
+            ech_config_base64: Some(generated.ech_config_base64.clone()),
+            ech_config_list_base64: Some(generated.ech_config_list_base64.clone()),
+            ech_private_key_base64: Some(generated.private_key_base64.clone()),
+            ech_public_name: Some(generated.public_name.clone()),
+            ..MitmConfig::default()
+        };
+        let ech_keys = build_ech_server_keys_from_config(&cfg).unwrap().unwrap();
+        let ech_config_list = base64_decode(&generated.ech_config_list_base64).unwrap();
+
+        let params = CertificateParams::new(vec!["secret.inner.test".to_string()]).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+
+        let mut acceptor_builder = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+        acceptor_builder
+            .set_min_proto_version(Some(SslVersion::TLS1_3))
+            .unwrap();
+        acceptor_builder
+            .set_certificate(&X509::from_pem(cert.pem().as_bytes()).unwrap())
+            .unwrap();
+        acceptor_builder
+            .set_private_key(&PKey::private_key_from_pem(key.serialize_pem().as_bytes()).unwrap())
+            .unwrap();
+        let acceptor = acceptor_builder.build();
+        ech_keys.install(acceptor.context()).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let tls = boring_accept(&acceptor, tcp).await.unwrap();
+            let accepted = tls.ssl().ech_accepted();
+            let sni = tls
+                .ssl()
+                .servername(NameType::HOST_NAME)
+                .map(|s| s.to_string());
+            (accepted, sni)
+        });
+
+        let mut conn_builder = SslConnector::builder(SslMethod::tls()).unwrap();
+        conn_builder.set_verify(SslVerifyMode::NONE);
+        conn_builder
+            .set_min_proto_version(Some(SslVersion::TLS1_3))
+            .unwrap();
+        let connector = conn_builder.build();
+        let mut client_cfg = connector.configure().unwrap().verify_hostname(false);
+        client_cfg.set_ech_config_list(&ech_config_list).unwrap();
+
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let _client_tls = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            boring_connect(client_cfg, Some("secret.inner.test"), tcp),
+        )
+        .await
+        .expect("ECH TLS handshake timed out")
+        .expect("ECH TLS handshake failed");
+
+        let (ech_accepted, inner_sni) = server_task.await.unwrap();
+        assert!(ech_accepted, "Expected BoringSSL server to accept ECH");
+        assert_eq!(inner_sni.as_deref(), Some("secret.inner.test"));
     }
 }
