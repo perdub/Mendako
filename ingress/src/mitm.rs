@@ -275,7 +275,7 @@ impl<S> Layer<S> for RulesMiddlewareLayer {
 }
 
 #[derive(Clone)]
-struct RulesMiddlewareService<S> {
+pub(crate) struct RulesMiddlewareService<S> {
     inner: S,
     rules: Arc<ArcSwap<CompiledRulesEngine>>,
     roto: RotoEngine,
