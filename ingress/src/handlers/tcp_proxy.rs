@@ -396,7 +396,7 @@ async fn handle_tcp_connection(
             let status = match connect_res {
                 Ok(upstream) => {
                     let relay_res = tokio::select! {
-                        res = mitm.relay_tcp(client, upstream) => res,
+                        res = mitm.relay_tcp(client, peek_buf.to_vec(), upstream) => res,
                         _ = conn_entry.cancel.cancelled() => Err("killed by operator".to_string()),
                     };
                     match relay_res {

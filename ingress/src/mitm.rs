@@ -1,8 +1,12 @@
+use std::io;
 use std::num::NonZeroU64;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use rama::{
     Layer, Service, ServiceInput,
     error::BoxError,
@@ -43,8 +47,61 @@ use crate::rules::{
     inject_scripts_into_html,
 };
 
-type MitmBridge = BridgeIo<ServiceInput<TcpStream>, ServiceInput<TcpStream>>;
+type MitmBridge = BridgeIo<ServiceInput<PrefixedTcpStream>, ServiceInput<TcpStream>>;
 type MitmBoxService = BoxService<MitmBridge, (), BoxError>;
+
+/// Replays bytes already consumed by `peek_protocol_header` (e.g. TLS ClientHello)
+/// before delegating subsequent reads to the underlying `TcpStream`.
+pub struct PrefixedTcpStream {
+    prefix: Vec<u8>,
+    offset: usize,
+    inner: TcpStream,
+}
+
+impl PrefixedTcpStream {
+    pub fn new(prefix: Vec<u8>, inner: TcpStream) -> Self {
+        Self {
+            prefix,
+            offset: 0,
+            inner,
+        }
+    }
+}
+
+impl AsyncRead for PrefixedTcpStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.offset < self.prefix.len() {
+            let remaining = &self.prefix[self.offset..];
+            let to_copy = remaining.len().min(buf.remaining());
+            buf.put_slice(&remaining[..to_copy]);
+            self.offset += to_copy;
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for PrefixedTcpStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
 
 struct ActiveMitm {
     _scope: Scope,
@@ -178,13 +235,19 @@ impl MitmRuntime {
         Ok(())
     }
 
-    pub async fn relay_tcp(&self, client: TcpStream, upstream: TcpStream) -> Result<(), String> {
+    pub async fn relay_tcp(
+        &self,
+        client: TcpStream,
+        initial_bytes: Vec<u8>,
+        upstream: TcpStream,
+    ) -> Result<(), String> {
         let guard = self.active.load_full();
         let active = guard.as_ref().as_ref().ok_or_else(|| {
             "MITM relay is not ready (enable MITM and issue Intermediate CA)".to_string()
         })?;
 
-        let bridge = BridgeIo::io(ServiceInput::new(client), ServiceInput::new(upstream));
+        let prefixed_client = PrefixedTcpStream::new(initial_bytes, client);
+        let bridge = BridgeIo::io(ServiceInput::new(prefixed_client), ServiceInput::new(upstream));
         active
             .service
             .serve(bridge)
