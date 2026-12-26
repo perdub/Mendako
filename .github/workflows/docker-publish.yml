@@ -92,7 +92,7 @@ jobs:
       - name: Run cargo test
         run: cargo test --all-targets
 
-      - name: ECH Proxy E2E Test (real curl-ech)
+      - name: ECH & HTTP/3 Proxy E2E Tests (real curl-ech)
         env:
           CURL_ECH_BIN: /usr/local/bin/curl-ech
         run: |
@@ -101,6 +101,8 @@ jobs:
           cargo test --lib ech_proxy_end_to_end_through_edge_engine -- --nocapture
           echo "=== Running EdgeEngine ECH proxy E2E test with REAL curl-ech (--ech hard --ech ecl:...) ==="
           cargo test --lib ech_proxy_with_real_curl_ech -- --ignored --nocapture
+          echo "=== Running QuicMitmRuntime HTTP/3 MITM E2E test with REAL curl-ech (--http3-only --cacert) ==="
+          cargo test --lib http3_mitm_with_real_curl_h3 -- --ignored --nocapture
 
       - name: Build fast-dev cdylib
         run: cargo build --profile fast-dev

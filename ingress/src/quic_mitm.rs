@@ -168,6 +168,25 @@ impl QuicMitmRuntime {
         router: Arc<ArcSwap<RouterTable>>,
         resolver: Arc<ArcSwap<EdgeResolver>>,
     ) -> Result<Option<Self>, String> {
+        Self::start_with_egress_tls(
+            cfg,
+            rules,
+            roto,
+            router,
+            resolver,
+            TlsClientConfig::default_http(),
+        )
+        .await
+    }
+
+    pub(crate) async fn start_with_egress_tls(
+        cfg: &MitmConfig,
+        rules: Arc<ArcSwap<CompiledRulesEngine>>,
+        roto: RotoEngine,
+        router: Arc<ArcSwap<RouterTable>>,
+        resolver: Arc<ArcSwap<EdgeResolver>>,
+        egress_tls: TlsClientConfig,
+    ) -> Result<Option<Self>, String> {
         if !cfg.enabled {
             return Ok(None);
         }
@@ -220,7 +239,6 @@ impl QuicMitmRuntime {
             },
         );
 
-        let egress_tls = TlsClientConfig::default_http();
         let terminate = Arc::new(
             QuicMitmRelay::new(
                 cached_issuer,
@@ -450,5 +468,201 @@ mod tests {
         let addr = rt.local_addr.expect("expected bound loopback UDP addr");
         assert!(addr.ip().is_loopback());
         assert_ne!(addr.port(), 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "Requires CURL_ECH_BIN with HTTP/3 support (runs in CI rust-check)"]
+    async fn http3_mitm_with_real_curl_h3() {
+        use std::collections::HashMap;
+        use std::convert::Infallible;
+        use std::process::Command;
+
+        use rama::crypto::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use rama::graceful::WeakScope;
+        use rama::http::{Body, Request, Response, StatusCode, server::HttpServer};
+        use rama::quic::{Endpoint, ServerConfig, TransportConfig, tls::TlsOptions};
+        use rama::tls::server::{ServerAuthData, TlsServerConfig};
+
+        use crate::rules::ProxyRuleConfig;
+
+        let curl_bin = std::env::var("CURL_ECH_BIN")
+            .unwrap_or_else(|_| "/usr/local/bin/curl-ech".to_string());
+        assert!(
+            std::path::Path::new(&curl_bin).exists(),
+            "CURL_ECH_BIN '{curl_bin}' does not exist"
+        );
+
+        // 1. Generate MITM Intermediate CA + origin cert for h3.mitm.test
+        let (ca_cert_pem, ca_key_pem) = make_ca_pem();
+        let ca_path = std::env::temp_dir().join(format!(
+            "mendako-h3-mitm-ca-{}.pem",
+            std::process::id()
+        ));
+        std::fs::write(&ca_path, &ca_cert_pem).expect("write temp H3 CA cert");
+
+        let origin_params = CertificateParams::new(vec!["h3.mitm.test".to_string()]).unwrap();
+        let origin_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let origin_cert = origin_params.self_signed(&origin_key).unwrap();
+        let origin_cert_der = CertificateDer::from(origin_cert.der().to_vec());
+        let origin_key_der =
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(origin_key.serialize_der()));
+
+        // 2. Start a real HTTP/3 upstream server using rama
+        let h3_scope = Scope::new().with_grace(Duration::from_secs(5));
+        let h3_weak = h3_scope.clone_weak();
+        let auth = ServerAuthData {
+            cert_chain: vec![origin_cert_der.clone()],
+            private_key: origin_key_der,
+            ocsp: None,
+        };
+        let tls = TlsServerConfig::new()
+            .with_server_auth(auth)
+            .with_alpn([ApplicationProtocol::HTTP_3].into_iter().collect());
+        let h3_server = HttpServer::new_http3(h3_weak.clone());
+        let mut transport = TransportConfig::default();
+        h3_server.http3().configure_transport(&mut transport).unwrap();
+        let mut server_cfg =
+            ServerConfig::try_from_rama_tls(&tls, TlsOptions::default()).unwrap();
+        server_cfg.set_transport_config(Arc::new(transport));
+        let endpoint = Endpoint::build(WeakScope::detached())
+            .with_server_config(server_cfg)
+            .bind_address(SocketAddress::from(SocketAddr::from(([127, 0, 0, 1], 0))))
+            .await
+            .expect("bind HTTP/3 upstream endpoint");
+        let upstream_port = SocketAddr::from(endpoint.local_addr().unwrap()).port();
+
+        let svc = h3_server.service(service_fn(|_req: Request| async move {
+            Ok::<_, Infallible>(
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/plain")
+                    .body(Body::from("H3_UPSTREAM_OK"))
+                    .unwrap(),
+            )
+        }));
+        h3_scope.spawn_task(async move {
+            while let Some(incoming) = endpoint.accept().await {
+                let svc = svc.clone();
+                tokio::spawn(async move {
+                    if let Ok(conn) = incoming.await {
+                        let _ = svc.serve(conn).await;
+                    }
+                });
+            }
+        });
+
+        // 3. Configure QuicMitmRuntime with a rule injecting x-mendako-h3-mitm: 1
+        let mut set_resp = HashMap::new();
+        set_resp.insert("x-mendako-h3-mitm".to_string(), "1".to_string());
+        let rules = Arc::new(ArcSwap::from_pointee(CompiledRulesEngine::compile(
+            &[ProxyRuleConfig {
+                id: "r-h3".into(),
+                name: "h3-mitm-header".into(),
+                enabled: true,
+                priority: 1,
+                host_pattern: r"h3\.mitm\.test$".into(),
+                set_response_headers: Some(set_resp),
+                ..Default::default()
+            }],
+            &[],
+        )));
+        let roto = RotoEngine::new();
+        let edge_cfg: crate::config::EdgeConfig = serde_json::from_value(serde_json::json!({
+            "schema_version": 2,
+            "sni_routes": [{
+                "id": "r-h3-term",
+                "name": "H3 Terminate",
+                "enabled": true,
+                "pattern": ".mitm.test",
+                "protocols": ["quic"],
+                "target": format!("127.0.0.1:{upstream_port}"),
+                "mode": "terminate"
+            }]
+        }))
+        .unwrap();
+        let router = Arc::new(ArcSwap::from_pointee(RouterTable::compile(edge_cfg).unwrap()));
+        let resolver = Arc::new(ArcSwap::from_pointee(
+            EdgeResolver::new(&crate::config::DnsResolverConfig::default()).unwrap(),
+        ));
+
+        let egress_tls = TlsClientConfig::new()
+            .try_with_server_trust_anchors(vec![origin_cert_der])
+            .expect("configure H3 upstream trust anchor");
+        let mitm_cfg = MitmConfig {
+            enabled: true,
+            ca_cert_pem: Some(ca_cert_pem),
+            ca_key_pem: Some(ca_key_pem),
+            leaf_ttl_days: 7,
+            leaf_cache_capacity: 64,
+            ..MitmConfig::default()
+        };
+
+        let quic_rt = QuicMitmRuntime::start_with_egress_tls(
+            &mitm_cfg,
+            Arc::clone(&rules),
+            roto.clone(),
+            Arc::clone(&router),
+            Arc::clone(&resolver),
+            egress_tls,
+        )
+        .await
+        .expect("start QuicMitmRuntime")
+        .expect("expected Some(QuicMitmRuntime)");
+        let quic_mitm_addr = quic_rt.local_addr.expect("loopback QUIC MITM addr");
+
+        // 4. Hit QuicMitmRuntime directly with real curl --http3-only --cacert (no -k!)
+        let resolve = format!("h3.mitm.test:{}:127.0.0.1", quic_mitm_addr.port());
+        let url = format!("https://h3.mitm.test:{}/", quic_mitm_addr.port());
+        let out = tokio::task::spawn_blocking(move || {
+            Command::new(&curl_bin)
+                .args([
+                    "-v",
+                    "-i",
+                    "-sS",
+                    "--noproxy",
+                    "*",
+                    "--max-time",
+                    "10",
+                    "--http3-only",
+                    "--cacert",
+                    ca_path.to_str().unwrap(),
+                    "--resolve",
+                    &resolve,
+                    &url,
+                ])
+                .output()
+                .expect("failed to execute curl-ech --http3-only")
+        })
+        .await
+        .unwrap();
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        println!("=== curl-ech HTTP/3 MITM stdout ===\n{stdout}");
+        println!("=== curl-ech HTTP/3 MITM stderr ===\n{stderr}");
+
+        assert!(
+            out.status.success(),
+            "curl-ech --http3-only failed (exit {:?}):\n{stderr}",
+            out.status.code()
+        );
+        assert!(
+            stdout.contains("HTTP/3 200"),
+            "Expected HTTP/3 200 response, got:\n{stdout}"
+        );
+        assert!(
+            stdout.to_ascii_lowercase().contains("x-mendako-h3-mitm: 1"),
+            "Expected MITM-injected header x-mendako-h3-mitm: 1, got:\n{stdout}"
+        );
+        assert!(
+            stdout.contains("H3_UPSTREAM_OK"),
+            "Expected H3_UPSTREAM_OK body, got:\n{stdout}"
+        );
+
+        let _ = std::fs::remove_file(
+            std::env::temp_dir().join(format!("mendako-h3-mitm-ca-{}.pem", std::process::id())),
+        );
+        drop(quic_rt);
+        drop(h3_scope);
     }
 }
