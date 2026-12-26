@@ -22,6 +22,7 @@ use crate::config::{
     EdgeProtocol, ProxyProtocolMode, RouteDecision, RouteTargetMode, RouterTable,
 };
 use crate::connections::ConnectionRegistry;
+use crate::ech::{ech_cover_fallback_target, parse_ech_extension};
 use crate::handlers::proxy_proto::encode_proxy_protocol_header;
 use crate::handlers::socks5::socks5_connect_domain;
 use crate::mirror::{build_mirror_redirect_response, parse_mirror_host};
@@ -273,6 +274,48 @@ async fn handle_tcp_connection(
             return;
         }
     };
+
+    // Transparent L4 fallback (REALITY-style) for plain probes hitting our ECH public_name:
+    // forward raw ClientHello directly to the real cover origin so it presents its real cert & signature.
+    if protocol == EdgeProtocol::Tls && !is_acme_challenge {
+        let ech_info = parse_ech_extension(&peek_buf);
+        if let Some(cover_target) =
+            ech_cover_fallback_target(&table.config.mitm, server_name.as_deref(), ech_info.as_ref())
+        {
+            let local_addr = client.local_addr().unwrap_or(peer_addr);
+            let res = forward_to_target(
+                &mut client,
+                &peek_buf,
+                peer_addr,
+                local_addr,
+                cover_target,
+                RouteTargetMode::Direct,
+                ProxyProtocolMode::None,
+                None,
+                server_name.as_deref(),
+                443,
+                Duration::from_secs(5),
+                Duration::from_secs(300),
+                false,
+                &HashSet::new(),
+                &resolver,
+                &telemetry,
+                &cancel,
+            )
+            .await;
+            telemetry.record_event(TrafficEvent {
+                protocol: protocol_label(protocol),
+                client: peer_addr.to_string(),
+                server_name,
+                has_ech,
+                target: cover_target.to_string(),
+                rule: "ech_cover_fallback".to_string(),
+                status: if res.is_ok() { "ok" } else { "error" },
+            });
+            telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+            return;
+        }
+    }
 
     // Fast-path HTTP 301 redirect for multi-label mirror shortcuts:
     // http://x.com.main.mirror.dns.kursovaya.cv/path -> https://x-com--main.dns.kursovaya.cv/path

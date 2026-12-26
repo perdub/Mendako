@@ -257,9 +257,9 @@ impl MitmRuntime {
 }
 
 #[derive(Clone)]
-struct RulesMiddlewareLayer {
-    rules: Arc<ArcSwap<CompiledRulesEngine>>,
-    roto: RotoEngine,
+pub(crate) struct RulesMiddlewareLayer {
+    pub(crate) rules: Arc<ArcSwap<CompiledRulesEngine>>,
+    pub(crate) roto: RotoEngine,
 }
 
 impl<S> Layer<S> for RulesMiddlewareLayer {

@@ -28,6 +28,7 @@ use rama::{
 use tracing::info;
 
 use crate::config::MitmConfig;
+use crate::mitm::RulesMiddlewareLayer;
 use crate::roto_engine::RotoEngine;
 use crate::rules::CompiledRulesEngine;
 
@@ -44,8 +45,8 @@ pub struct QuicMitmRuntime {
 impl QuicMitmRuntime {
     pub fn build(
         cfg: &MitmConfig,
-        _rules: Arc<ArcSwap<CompiledRulesEngine>>,
-        _roto: RotoEngine,
+        rules: Arc<ArcSwap<CompiledRulesEngine>>,
+        roto: RotoEngine,
     ) -> Result<Option<Self>, String> {
         if !cfg.enabled {
             return Ok(None);
@@ -85,6 +86,7 @@ impl QuicMitmRuntime {
 
         let h3_relay = Http3MitmRelay::new(weak_scope.clone()).with_http_middleware((
             ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
+            RulesMiddlewareLayer { rules, roto },
             ArcLayer::new(),
         ));
 
@@ -113,7 +115,7 @@ impl QuicMitmRuntime {
 
         info!(
             ech_enabled = cfg.ech_enabled,
-            "Initialized rama QUIC/HTTP3 MITM relay"
+            "Initialized rama QUIC/HTTP3 MITM relay with shared rules & Roto middleware"
         );
 
         Ok(Some(Self {
@@ -121,5 +123,49 @@ impl QuicMitmRuntime {
             ingress,
             has_issuer: true,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rcgen::{
+        BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
+        KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
+    };
+
+    fn make_ca_pem() -> (String, String) {
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, "Mendako QUIC Test CA");
+        params.distinguished_name = dn;
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        (cert.pem(), key.serialize_pem())
+    }
+
+    #[test]
+    fn builds_quic_mitm_runtime_with_shared_rules_and_roto() {
+        let rules = Arc::new(ArcSwap::from_pointee(CompiledRulesEngine::default()));
+        let roto = RotoEngine::new();
+
+        // Disabled config returns None cleanly
+        assert!(QuicMitmRuntime::build(&MitmConfig::default(), Arc::clone(&rules), roto.clone()).unwrap().is_none());
+
+        let (ca_cert, ca_key) = make_ca_pem();
+        let cfg = MitmConfig {
+            enabled: true,
+            ca_cert_pem: Some(ca_cert),
+            ca_key_pem: Some(ca_key),
+            leaf_ttl_days: 7,
+            leaf_cache_capacity: 64,
+            ..MitmConfig::default()
+        };
+        let rt = QuicMitmRuntime::build(&cfg, rules, roto)
+            .expect("QUIC MITM build failed")
+            .expect("expected Some(QuicMitmRuntime)");
+        assert!(rt.has_issuer);
     }
 }

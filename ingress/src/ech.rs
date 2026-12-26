@@ -1,0 +1,219 @@
+use crate::config::MitmConfig;
+
+const TLS_EXT_ENCRYPTED_CLIENT_HELLO: u16 = 0xfe0d;
+const ECH_CLIENT_HELLO_TYPE_OUTER: u8 = 0;
+
+/// Metadata extracted from a TLS `ClientHello` `encrypted_client_hello` (`0xfe0d`) extension.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EchExtensionInfo {
+    pub is_outer: bool,
+    pub config_id: u8,
+    pub kdf_id: u16,
+    pub aead_id: u16,
+    pub enc_len: usize,
+    pub payload_len: usize,
+}
+
+/// Parse the `encrypted_client_hello` (`0xfe0d`) extension from a raw TLS ClientHello record.
+/// Accepts either a full TLS record (starting with 0x16 0x03 ..) or raw handshake bytes.
+pub fn parse_ech_extension(raw: &[u8]) -> Option<EchExtensionInfo> {
+    let hs = if raw.len() >= 5 && raw[0] == 0x16 && raw[1] == 0x03 {
+        let rec_len = u16::from_be_bytes([raw[3], raw[4]]) as usize;
+        raw.get(5..(5 + rec_len).min(raw.len()))?
+    } else {
+        raw
+    };
+
+    // Handshake header: msg_type (1) == ClientHello (1), length (3)
+    if hs.len() < 4 + 2 + 32 + 1 || hs[0] != 0x01 {
+        return None;
+    }
+    let mut pos = 4 + 2 + 32; // type+len + legacy_version + random
+
+    // legacy_session_id
+    let sid_len = *hs.get(pos)? as usize;
+    pos = pos.checked_add(1 + sid_len)?;
+
+    // cipher_suites
+    if hs.len() < pos + 2 {
+        return None;
+    }
+    let cs_len = u16::from_be_bytes([hs[pos], hs[pos + 1]]) as usize;
+    pos = pos.checked_add(2 + cs_len)?;
+
+    // legacy_compression_methods
+    let comp_len = *hs.get(pos)? as usize;
+    pos = pos.checked_add(1 + comp_len)?;
+
+    // extensions length
+    if hs.len() < pos + 2 {
+        return None;
+    }
+    let exts_len = u16::from_be_bytes([hs[pos], hs[pos + 1]]) as usize;
+    pos += 2;
+    let exts_end = (pos + exts_len).min(hs.len());
+
+    while pos + 4 <= exts_end {
+        let ext_type = u16::from_be_bytes([hs[pos], hs[pos + 1]]);
+        let ext_len = u16::from_be_bytes([hs[pos + 2], hs[pos + 3]]) as usize;
+        pos += 4;
+        if pos + ext_len > exts_end {
+            break;
+        }
+        let body = &hs[pos..pos + ext_len];
+        pos += ext_len;
+
+        if ext_type == TLS_EXT_ENCRYPTED_CLIENT_HELLO {
+            return parse_ech_body(body);
+        }
+    }
+
+    None
+}
+
+fn parse_ech_body(body: &[u8]) -> Option<EchExtensionInfo> {
+    if body.is_empty() {
+        return None;
+    }
+    let ech_type = body[0];
+    if ech_type != ECH_CLIENT_HELLO_TYPE_OUTER {
+        return Some(EchExtensionInfo {
+            is_outer: false,
+            config_id: 0,
+            kdf_id: 0,
+            aead_id: 0,
+            enc_len: 0,
+            payload_len: body.len().saturating_sub(1),
+        });
+    }
+    // Outer ECHClientHello:
+    //   type (1) + kdf_id (2) + aead_id (2) + config_id (1) + enc (u16 len + bytes) + payload (u16 len + bytes)
+    if body.len() < 1 + 2 + 2 + 1 + 2 {
+        return None;
+    }
+    let kdf_id = u16::from_be_bytes([body[1], body[2]]);
+    let aead_id = u16::from_be_bytes([body[3], body[4]]);
+    let config_id = body[5];
+    let enc_len = u16::from_be_bytes([body[6], body[7]]) as usize;
+    let payload_offset = 8 + enc_len;
+    let payload_len = if body.len() >= payload_offset + 2 {
+        u16::from_be_bytes([body[payload_offset], body[payload_offset + 1]]) as usize
+    } else {
+        0
+    };
+    Some(EchExtensionInfo {
+        is_outer: true,
+        config_id,
+        kdf_id,
+        aead_id,
+        enc_len,
+        payload_len,
+    })
+}
+
+/// Decides whether an incoming ClientHello with `sni` matches the configured ECH
+/// `public_name` and should transparently fall back over L4 TCP to the real cover origin
+/// when HPKE decryption is not applicable (e.g. active probe, GREASE, or stale key).
+pub fn ech_cover_fallback_target<'a>(
+    mitm_cfg: &'a MitmConfig,
+    sni: Option<&str>,
+    ech_info: Option<&EchExtensionInfo>,
+) -> Option<&'a str> {
+    if !mitm_cfg.ech_enabled {
+        return None;
+    }
+    let public_name = mitm_cfg
+        .ech_public_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let fallback = mitm_cfg
+        .ech_fallback_address
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+
+    let incoming_sni = sni?.trim().trim_end_matches('.');
+    if !incoming_sni.eq_ignore_ascii_case(public_name.trim_end_matches('.')) {
+        return None;
+    }
+
+    // If it carries no outer ECH extension (plain probe to public_name), always forward to real cover site.
+    match ech_info {
+        Some(info) if info.is_outer => None,
+        _ => Some(fallback),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_synthetic_client_hello(ech_ext_body: Option<&[u8]>) -> Vec<u8> {
+        let mut exts = Vec::new();
+        if let Some(body) = ech_ext_body {
+            exts.extend_from_slice(&TLS_EXT_ENCRYPTED_CLIENT_HELLO.to_be_bytes());
+            exts.extend_from_slice(&(body.len() as u16).to_be_bytes());
+            exts.extend_from_slice(body);
+        }
+
+        let mut hs = Vec::new();
+        hs.push(0x01); // ClientHello
+        hs.extend_from_slice(&[0x00, 0x00, 0x00]); // length placeholder
+        hs.extend_from_slice(&[0x03, 0x03]); // TLS 1.2 legacy version
+        hs.extend_from_slice(&[0xaa; 32]); // random
+        hs.push(0x00); // session_id_len = 0
+        hs.extend_from_slice(&[0x00, 0x02, 0x13, 0x01]); // cipher_suites
+        hs.extend_from_slice(&[0x01, 0x00]); // compression
+        hs.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+        hs.extend_from_slice(&exts);
+
+        let hs_len = hs.len() - 4;
+        hs[1] = ((hs_len >> 16) & 0xff) as u8;
+        hs[2] = ((hs_len >> 8) & 0xff) as u8;
+        hs[3] = (hs_len & 0xff) as u8;
+
+        let mut rec = Vec::new();
+        rec.extend_from_slice(&[0x16, 0x03, 0x01]);
+        rec.extend_from_slice(&(hs.len() as u16).to_be_bytes());
+        rec.extend_from_slice(&hs);
+        rec
+    }
+
+    #[test]
+    fn parses_outer_ech_extension_from_client_hello() {
+        let mut body = vec![0x00, 0x00, 0x01, 0x00, 0x01, 0x42]; // outer, HKDF-SHA256, AES-128-GCM, config_id=0x42
+        body.extend_from_slice(&[0x00, 0x04, 1, 2, 3, 4]); // enc (4 bytes)
+        body.extend_from_slice(&[0x00, 0x03, 9, 8, 7]); // payload (3 bytes)
+        let ch = build_synthetic_client_hello(Some(&body));
+
+        let info = parse_ech_extension(&ch).expect("expected ECH extension");
+        assert!(info.is_outer);
+        assert_eq!(info.config_id, 0x42);
+        assert_eq!(info.kdf_id, 0x0001);
+        assert_eq!(info.aead_id, 0x0001);
+        assert_eq!(info.enc_len, 4);
+        assert_eq!(info.payload_len, 3);
+    }
+
+    #[test]
+    fn returns_none_without_ech_and_routes_plain_probe_to_cover() {
+        let ch = build_synthetic_client_hello(None);
+        assert!(parse_ech_extension(&ch).is_none());
+
+        let cfg = MitmConfig {
+            ech_enabled: true,
+            ech_public_name: Some("ech.dns.kursovaya.cv".into()),
+            ech_fallback_address: Some("142.250.185.14:443".into()),
+            ..MitmConfig::default()
+        };
+        assert_eq!(
+            ech_cover_fallback_target(&cfg, Some("ech.dns.kursovaya.cv"), None),
+            Some("142.250.185.14:443")
+        );
+        assert_eq!(
+            ech_cover_fallback_target(&cfg, Some("chatgpt.com"), None),
+            None
+        );
+    }
+}
