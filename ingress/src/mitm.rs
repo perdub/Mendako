@@ -773,4 +773,269 @@ mod tests {
         origin_task.await.unwrap();
         proxy_task.await.unwrap();
     }
+
+    fn make_ca_pem_p384() -> (String, String) {
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, "Mendako E2E P384 CA");
+        params.distinguished_name = dn;
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        (cert.pem(), key.serialize_pem())
+    }
+
+    fn make_ca_pem_rsa2048() -> (String, String) {
+        use rama::tls::boring::core::asn1::Asn1Time;
+        use rama::tls::boring::core::bn::{BigNum, MsbOption};
+        use rama::tls::boring::core::hash::MessageDigest;
+        use rama::tls::boring::core::rsa::Rsa;
+        use rama::tls::boring::core::x509::extension::{BasicConstraints as BoringBc, KeyUsage};
+        use rama::tls::boring::core::x509::{X509Builder, X509NameBuilder};
+
+        let rsa = Rsa::generate(2048).unwrap();
+        let pkey = PKey::from_rsa(rsa).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "Mendako E2E RSA2048 CA").unwrap();
+        let name = name.build();
+
+        let mut builder = X509Builder::new().unwrap();
+        builder.set_version(2).unwrap();
+        let mut serial = BigNum::new().unwrap();
+        serial.rand(128, MsbOption::MAYBE_ZERO, false).unwrap();
+        builder.set_serial_number(&serial.to_asn1_integer().unwrap()).unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder.set_pubkey(&pkey).unwrap();
+        builder.set_not_before(&Asn1Time::days_from_now(0).unwrap()).unwrap();
+        builder.set_not_after(&Asn1Time::days_from_now(30).unwrap()).unwrap();
+        let bc = BoringBc::new().critical().ca().build().unwrap();
+        builder.append_extension(bc).unwrap();
+        let ku = KeyUsage::new().critical().key_cert_sign().crl_sign().build().unwrap();
+        builder.append_extension(ku).unwrap();
+        builder.sign(&pkey, MessageDigest::sha256()).unwrap();
+
+        let cert = builder.build();
+        (
+            String::from_utf8(cert.to_pem().unwrap()).unwrap(),
+            String::from_utf8(pkey.private_key_to_pem_pkcs8().unwrap()).unwrap(),
+        )
+    }
+
+    async fn run_tls_mitm_http1(
+        ca_cert_pem: String,
+        ca_key_pem: String,
+        expected_issuer: &str,
+        max_tls: Option<rama::tls::boring::core::ssl::SslVersion>,
+        alpn_wire: Option<&[u8]>,
+        rules: CompiledRulesEngine,
+        roto_scripts: Vec<crate::rules::RotoScriptConfig>,
+        host: &str,
+        req_path: &str,
+    ) -> (Option<String>, String) {
+        let (orig_cert_pem, orig_key_pem) = make_origin_pem(host);
+        let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin_listener.local_addr().unwrap();
+        let mut acceptor_builder = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+        acceptor_builder
+            .set_certificate(&X509::from_pem(orig_cert_pem.as_bytes()).unwrap())
+            .unwrap();
+        acceptor_builder
+            .set_private_key(&PKey::private_key_from_pem(orig_key_pem.as_bytes()).unwrap())
+            .unwrap();
+        if let Some(proto) = max_tls {
+            acceptor_builder.set_max_proto_version(Some(proto)).unwrap();
+        }
+        let origin_acceptor = acceptor_builder.build();
+
+        let origin_task = tokio::spawn(async move {
+            let Ok(Ok((tcp, _))) =
+                tokio::time::timeout(Duration::from_secs(5), origin_listener.accept()).await
+            else {
+                return;
+            };
+            let Ok(mut tls) = boring_accept(&origin_acceptor, tcp).await else {
+                return;
+            };
+            let mut req_buf = [0u8; 2048];
+            let _ = tls.read(&mut req_buf).await;
+            let body = "<html><head></head><body>origin-ok</body></html>";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = tls.write_all(resp.as_bytes()).await;
+            let _ = tls.shutdown().await;
+        });
+
+        let runtime = Arc::new(MitmRuntime::new());
+        runtime.update_rules(rules);
+        runtime.roto_engine().reload(&roto_scripts);
+        runtime
+            .configure(&MitmConfig {
+                enabled: true,
+                ca_cert_pem: Some(ca_cert_pem),
+                ca_key_pem: Some(ca_key_pem),
+                leaf_ttl_days: 7,
+                leaf_cache_capacity: 64,
+                ..MitmConfig::default()
+            })
+            .unwrap();
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let rt_clone = Arc::clone(&runtime);
+        let proxy_task = tokio::spawn(async move {
+            let (mut client, _) = proxy_listener.accept().await.unwrap();
+            let mut consumed = vec![0u8; 128];
+            let n = client.read(&mut consumed).await.unwrap();
+            consumed.truncate(n);
+            let upstream = TcpStream::connect(origin_addr).await.unwrap();
+            let _ = rt_clone.relay_tcp(client, consumed, upstream).await;
+        });
+
+        let mut conn_builder = SslConnector::builder(SslMethod::tls()).unwrap();
+        conn_builder.set_verify(SslVerifyMode::NONE);
+        if let Some(proto) = max_tls {
+            conn_builder.set_max_proto_version(Some(proto)).unwrap();
+        }
+        if let Some(alpn) = alpn_wire {
+            conn_builder.set_alpn_protos(alpn).unwrap();
+        }
+        let connector = conn_builder.build();
+        let client_cfg = connector.configure().unwrap().verify_hostname(false);
+
+        let tcp = TcpStream::connect(proxy_addr).await.unwrap();
+        let mut tls = tokio::time::timeout(
+            Duration::from_secs(10),
+            boring_connect(client_cfg, host, tcp),
+        )
+        .await
+        .expect("MITM TLS handshake timed out")
+        .expect("MITM TLS handshake failed");
+
+        let issuer_text = format!("{:?}", tls.ssl().peer_certificate().unwrap().issuer_name());
+        assert!(
+            issuer_text.contains(expected_issuer),
+            "Expected issuer containing '{expected_issuer}', got: {issuer_text}"
+        );
+        let negotiated_alpn = tls
+            .ssl()
+            .selected_alpn_protocol()
+            .map(|b| String::from_utf8_lossy(b).into_owned());
+
+        let req = format!("GET {req_path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        tls.write_all(req.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        let _ = tls.read_to_string(&mut response).await;
+
+        let _ = proxy_task.await;
+        let _ = origin_task.await;
+        (negotiated_alpn, response)
+    }
+
+    #[tokio::test]
+    async fn mitm_relay_works_with_ecdsa_p384_ca_and_tls12() {
+        use rama::tls::boring::core::ssl::SslVersion;
+        let (ca_cert, ca_key) = make_ca_pem_p384();
+        let (_, resp) = run_tls_mitm_http1(
+            ca_cert,
+            ca_key,
+            "Mendako E2E P384 CA",
+            Some(SslVersion::TLS1_2),
+            Some(b"\x08http/1.1"),
+            CompiledRulesEngine::default(),
+            vec![],
+            "p384.test",
+            "/",
+        )
+        .await;
+        assert!(resp.contains("200 OK"), "TLS 1.2 P-384 failed: {resp}");
+        assert!(resp.contains("origin-ok"), "Missing body: {resp}");
+    }
+
+    #[tokio::test]
+    async fn mitm_relay_works_with_rsa2048_ca_and_tls13() {
+        let (ca_cert, ca_key) = make_ca_pem_rsa2048();
+        let (alpn, resp) = run_tls_mitm_http1(
+            ca_cert,
+            ca_key,
+            "Mendako E2E RSA2048 CA",
+            None,
+            Some(b"\x08http/1.1"),
+            CompiledRulesEngine::default(),
+            vec![],
+            "rsa.test",
+            "/",
+        )
+        .await;
+        assert_eq!(alpn.as_deref(), Some("http/1.1"));
+        assert!(resp.contains("200 OK"), "TLS 1.3 RSA-2048 failed: {resp}");
+        assert!(resp.contains("origin-ok"), "Missing body: {resp}");
+    }
+
+    #[tokio::test]
+    async fn mitm_relay_serves_internal_proxy_js_asset_from_ram() {
+        use crate::rules::ProxyJsAssetConfig;
+        let (ca_cert, ca_key) = make_ca_pem();
+        let rules = CompiledRulesEngine::compile(
+            &[],
+            &[ProxyJsAssetConfig {
+                id: "js1".into(),
+                slug: "hello".into(),
+                name: "Hello".into(),
+                enabled: true,
+                content: "window.__MENDAKO_OK=true;".into(),
+                ..Default::default()
+            }],
+        );
+        let (_, resp) = run_tls_mitm_http1(
+            ca_cert,
+            ca_key,
+            "Mendako E2E Test CA",
+            None,
+            Some(b"\x08http/1.1"),
+            rules,
+            vec![],
+            "hello.internal-proxy",
+            "/",
+        )
+        .await;
+        assert!(resp.contains("200 OK"), "JS asset response failed: {resp}");
+        assert!(
+            resp.contains("window.__MENDAKO_OK=true;"),
+            "Missing JS asset body: {resp}"
+        );
+    }
+
+    #[tokio::test]
+    async fn mitm_relay_blocks_request_via_roto_jit_script() {
+        use crate::rules::RotoScriptConfig;
+        let (ca_cert, ca_key) = make_ca_pem();
+        let scripts = vec![RotoScriptConfig {
+            id: "r1".into(),
+            name: "deny-secret".into(),
+            enabled: true,
+            priority: 1,
+            host_pattern: r"roto\.test$".into(),
+            path_pattern: None,
+            source: "fn allow(url: String) -> bool { !url.contains(\"/secret\") }".into(),
+        }];
+        let (_, resp) = run_tls_mitm_http1(
+            ca_cert,
+            ca_key,
+            "Mendako E2E Test CA",
+            None,
+            Some(b"\x08http/1.1"),
+            CompiledRulesEngine::default(),
+            scripts,
+            "roto.test",
+            "/secret",
+        )
+        .await;
+        assert!(resp.contains("403"), "Expected Roto 403 block, got: {resp}");
+        assert!(resp.contains("deny-secret"), "Missing Roto script name: {resp}");
+    }
 }
