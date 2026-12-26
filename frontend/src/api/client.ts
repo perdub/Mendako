@@ -454,6 +454,116 @@ export interface UpsertNetworkTunnelRequest {
   tcpKeepAlive: boolean;
 }
 
+export type ProxyRuleAction = 'block' | 'redirect' | 'modify' | 'inject_js';
+
+export interface ProxyRuleDto {
+  id: string;
+  name: string;
+  enabled: boolean;
+  priority: number;
+  hostPattern: string;
+  pathPattern?: string | null;
+  action: ProxyRuleAction | string;
+  blockStatus?: number | null;
+  blockBody?: string | null;
+  redirectUrl?: string | null;
+  redirectStatus?: number | null;
+  rewritePathFrom?: string | null;
+  rewritePathTo?: string | null;
+  setRequestHeaders?: Record<string, string> | null;
+  removeRequestHeaders?: string[] | null;
+  setResponseHeaders?: Record<string, string> | null;
+  removeResponseHeaders?: string[] | null;
+  injectJsSlugs?: string[] | null;
+  injectPosition?: string | null;
+  stripCsp: boolean;
+  replaceBodyFind?: string | null;
+  replaceBodyWith?: string | null;
+  replaceBodyEnabled: boolean;
+  updatedAtUtc: string;
+}
+
+export interface UpsertProxyRuleRequest {
+  name: string;
+  enabled: boolean;
+  priority: number;
+  hostPattern: string;
+  pathPattern?: string | null;
+  action: ProxyRuleAction | string;
+  blockStatus?: number | null;
+  blockBody?: string | null;
+  redirectUrl?: string | null;
+  redirectStatus?: number | null;
+  rewritePathFrom?: string | null;
+  rewritePathTo?: string | null;
+  setRequestHeaders?: Record<string, string> | null;
+  removeRequestHeaders?: string[] | null;
+  setResponseHeaders?: Record<string, string> | null;
+  removeResponseHeaders?: string[] | null;
+  injectJsSlugs?: string[] | null;
+  injectPosition?: string | null;
+  stripCsp: boolean;
+  replaceBodyFind?: string | null;
+  replaceBodyWith?: string | null;
+  replaceBodyEnabled: boolean;
+}
+
+export interface ProxyJsAssetDto {
+  id: string;
+  slug: string;
+  name: string;
+  enabled: boolean;
+  content: string;
+  contentType: string;
+  cacheControl: string;
+  updatedAtUtc: string;
+}
+
+export interface UpsertProxyJsAssetRequest {
+  slug: string;
+  name: string;
+  enabled: boolean;
+  content: string;
+  contentType: string;
+  cacheControl: string;
+}
+
+export interface RotoScriptDto {
+  id: string;
+  name: string;
+  enabled: boolean;
+  priority: number;
+  hostPattern: string;
+  pathPattern?: string | null;
+  source: string;
+  lastCompileError?: string | null;
+  updatedAtUtc: string;
+}
+
+export interface UpsertRotoScriptRequest {
+  name: string;
+  enabled: boolean;
+  priority: number;
+  hostPattern: string;
+  pathPattern?: string | null;
+  source: string;
+  lastCompileError?: string | null;
+}
+
+export interface ActiveConnectionDto {
+  id: number;
+  protocol: string;
+  client: string;
+  server_name?: string | null;
+  rule: string;
+  target: string;
+  bytes_tx: number;
+  bytes_rx: number;
+  started_unix_ms: number;
+  duration_ms: number;
+  throttled: boolean;
+}
+
 export interface IngressSettingsDto {
   enabled: boolean;
   httpListen: string;
@@ -483,6 +593,29 @@ export interface IngressSettingsDto {
   slidingExtendSecs?: number;
   maxAllowedEntries?: number;
   altPortGrantsAuth?: boolean;
+  mitmEnabled: boolean;
+  mitmLeafKeyAlgorithm: 'ecdsa_p256' | 'ecdsa_p384' | 'rsa_2048';
+  mitmMinTlsVersion: 'tls12' | 'tls13';
+  mitmEnablePostQuantumKex: boolean;
+  mitmEgressBrowserProfile: 'default' | 'chrome' | 'firefox' | 'safari';
+  mitmLeafTtlDays: number;
+  mitmLeafCacheCapacity: number;
+  mitmMirrorDomainSuffix: string | null;
+}
+
+export interface IngressCaInfo {
+  hasCa: boolean;
+  subject: string | null;
+  algorithm: string | null;
+  fingerprintSha256: string | null;
+  notBeforeUtc: string | null;
+  notAfterUtc: string | null;
+}
+
+export interface ReissueIngressCaRequest {
+  algorithm?: 'ecdsa_p256' | 'ecdsa_p384' | 'rsa_2048';
+  commonName?: string;
+  validityDays?: number;
 }
 
 export interface IngressStatusDto {
@@ -1117,6 +1250,28 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  getIngressCa: () => requestJson<IngressCaInfo>('/api/ingress/ca'),
+  reissueIngressCa: (payload: ReissueIngressCaRequest) =>
+    requestJson<IngressCaInfo>('/api/ingress/ca/reissue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  downloadIngressCaCert: async (): Promise<void> => {
+    const response = await fetch('/api/ingress/ca/cert');
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on GET /api/ingress/ca/cert`);
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'mendako-ca.pem';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  },
   getSniRoutes: () => requestJson<SniRouteDto[]>('/api/ingress/routes'),
   createSniRoute: (payload: UpsertSniRouteRequest) =>
     requestJson<SniRouteDto>('/api/ingress/routes', {
@@ -1157,6 +1312,93 @@ export const api = {
     });
     if (!response.ok) {
       throw new Error(`HTTP ${response.status} on DELETE /api/ingress/tunnels/${tunnelId}`);
+    }
+  },
+  getProxyRules: () => requestJson<ProxyRuleDto[]>('/api/ingress/rules'),
+  createProxyRule: (req: UpsertProxyRuleRequest) =>
+    requestJson<ProxyRuleDto>('/api/ingress/rules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    }),
+  updateProxyRule: (id: string, req: UpsertProxyRuleRequest) =>
+    requestJson<ProxyRuleDto>(`/api/ingress/rules/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    }),
+  deleteProxyRule: async (id: string): Promise<void> => {
+    const response = await fetch(`/api/ingress/rules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (response.status === 401) {
+      window.dispatchEvent(new Event('mendako:unauthorized'));
+    }
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on DELETE /api/ingress/rules/${id}`);
+    }
+  },
+  getJsAssets: () => requestJson<ProxyJsAssetDto[]>('/api/ingress/js-assets'),
+  createJsAsset: (req: UpsertProxyJsAssetRequest) =>
+    requestJson<ProxyJsAssetDto>('/api/ingress/js-assets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    }),
+  updateJsAsset: (id: string, req: UpsertProxyJsAssetRequest) =>
+    requestJson<ProxyJsAssetDto>(`/api/ingress/js-assets/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    }),
+  deleteJsAsset: async (id: string): Promise<void> => {
+    const response = await fetch(`/api/ingress/js-assets/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (response.status === 401) {
+      window.dispatchEvent(new Event('mendako:unauthorized'));
+    }
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on DELETE /api/ingress/js-assets/${id}`);
+    }
+  },
+  getRotoScripts: () => requestJson<RotoScriptDto[]>('/api/ingress/roto-scripts'),
+  createRotoScript: (req: UpsertRotoScriptRequest) =>
+    requestJson<RotoScriptDto>('/api/ingress/roto-scripts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    }),
+  updateRotoScript: (id: string, req: UpsertRotoScriptRequest) =>
+    requestJson<RotoScriptDto>(`/api/ingress/roto-scripts/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    }),
+  deleteRotoScript: async (id: string): Promise<void> => {
+    const response = await fetch(`/api/ingress/roto-scripts/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (response.status === 401) {
+      window.dispatchEvent(new Event('mendako:unauthorized'));
+    }
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on DELETE /api/ingress/roto-scripts/${id}`);
+    }
+  },
+  getRotoCompileErrors: () =>
+    requestJson<Record<string, string>>('/api/ingress/roto-scripts/errors'),
+  getActiveConnections: () =>
+    requestJson<ActiveConnectionDto[]>('/api/ingress/connections'),
+  killActiveConnection: async (connId: number): Promise<void> => {
+    const response = await fetch(`/api/ingress/connections/${encodeURIComponent(connId)}`, {
+      method: 'DELETE',
+    });
+    if (response.status === 401) {
+      window.dispatchEvent(new Event('mendako:unauthorized'));
+    }
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} on DELETE /api/ingress/connections/${connId}`);
     }
   },
   getDnsClients: () => requestJson<DnsClientDto[]>('/api/clients'),

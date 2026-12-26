@@ -1,9 +1,16 @@
 pub mod auth;
+pub mod certs;
 pub mod config;
+pub mod connections;
 pub mod engine;
 pub mod handlers;
+pub mod mirror;
+pub mod mitm;
 pub mod protocol;
+pub mod quic_mitm;
 pub mod resolver;
+pub mod roto_engine;
+pub mod rules;
 pub mod telemetry;
 
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -35,7 +42,9 @@ fn build_env_filter(level: &str) -> EnvFilter {
         "error" => "error",
         _ => "info",
     };
-    let spec = format!("mendako_ingress={normalized},hickory_resolver=warn,info");
+    let spec = format!(
+        "mendako_ingress={normalized},hickory_resolver=warn,cranelift_jit=warn,cranelift_codegen=warn,info"
+    );
     EnvFilter::try_new(spec).unwrap_or_else(|_| EnvFilter::new("info"))
 }
 
@@ -284,6 +293,60 @@ pub unsafe extern "C" fn edge_get_stats_json(handle: *mut EdgeHandle) -> *mut c_
     match res {
         Ok(Some(json)) => CString::new(json).map(CString::into_raw).unwrap_or(std::ptr::null_mut()),
         _ => std::ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn edge_clear_cert_cache(handle: *mut EdgeHandle) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let h = unsafe { &*handle };
+        h.engine.clear_cert_cache()
+    }));
+    res.unwrap_or(-2)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn edge_list_connections_json(handle: *mut EdgeHandle) -> *mut c_char {
+    if handle.is_null() {
+        return std::ptr::null_mut();
+    }
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let h = unsafe { &*handle };
+        h.engine.list_connections_json()
+    }));
+    match res {
+        Ok(json) => CString::new(json).map(CString::into_raw).unwrap_or(std::ptr::null_mut()),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn edge_kill_connection(handle: *mut EdgeHandle, conn_id: u64) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let h = unsafe { &*handle };
+        h.engine.kill_connection(conn_id)
+    }));
+    res.unwrap_or(-2)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn edge_get_roto_errors_json(handle: *mut EdgeHandle) -> *mut c_char {
+    if handle.is_null() {
+        return std::ptr::null_mut();
+    }
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let h = unsafe { &*handle };
+        h.engine.roto_errors_json()
+    }));
+    match res {
+        Ok(json) => CString::new(json).map(CString::into_raw).unwrap_or(std::ptr::null_mut()),
+        Err(_) => std::ptr::null_mut(),
     }
 }
 

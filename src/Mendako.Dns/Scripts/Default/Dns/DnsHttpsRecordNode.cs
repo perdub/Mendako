@@ -59,6 +59,9 @@ namespace Mendako.Scripts.Default.Dns
         [Property(Name = "Alt Port Override", Description = "Optional HTTPS port= override (0 = auto-use configured Alt-TLS / Alt-QUIC port).")]
         public int AltPortOverride { get; set; } = 0;
 
+        [Property(Name = "ECH Config (Base64)", Description = "Optional RFC 9460 ECHConfigList (base64) published as SvcParamKey 5 (ech=) in HTTPS/SVCB responses.")]
+        public string? EchConfigBase64 { get; set; }
+
         [Property(Name = "Manual IPv4 Hints", Description = "Explicit IPv4 addresses used instead of/when Ingress IPv4 subnet is unset.")]
         public string[] ManualIpv4Hints { get; set; } = [];
 
@@ -233,6 +236,24 @@ namespace Mendako.Scripts.Default.Dns
                 {
                     parameters[ServiceBindingParameterKey.IPv6Hint] =
                         new UnknownServiceBindingParameter(ServiceBindingParameterKey.IPv6Hint, EncodeIpHintsWireValue(ipv6s));
+                }
+
+                var echB64 = EchConfigBase64?.Trim();
+                if (!string.IsNullOrEmpty(echB64))
+                {
+                    try
+                    {
+                        var echBytes = Convert.FromBase64String(echB64);
+                        if (echBytes.Length > 0)
+                        {
+                            parameters[(ServiceBindingParameterKey)5] =
+                                new UnknownServiceBindingParameter((ServiceBindingParameterKey)5, echBytes);
+                        }
+                    }
+                    catch (FormatException)
+                    {
+                        // Ignore invalid base64 ECH config
+                    }
                 }
             }
 

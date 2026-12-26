@@ -21,8 +21,11 @@ use crate::auth::ClientAuthStore;
 use crate::config::{
     EdgeProtocol, ProxyProtocolMode, RouteDecision, RouteTargetMode, RouterTable,
 };
+use crate::connections::ConnectionRegistry;
 use crate::handlers::proxy_proto::encode_proxy_protocol_header;
 use crate::handlers::socks5::socks5_connect_domain;
+use crate::mirror::{build_mirror_redirect_response, parse_mirror_host};
+use crate::mitm::MitmRuntime;
 use crate::protocol::http::{parse_http_head, HttpHeadParseResult};
 use crate::protocol::tls::{parse_tls_record_client_hello, ClientHelloParseResult};
 use crate::resolver::EdgeResolver;
@@ -35,6 +38,8 @@ pub fn spawn_tcp_listener(
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
+    mitm: Arc<MitmRuntime>,
+    connections: Arc<ConnectionRegistry>,
     telemetry: TelemetryHub,
     accept_tracker: TaskTracker,
     accept_cancel: CancellationToken,
@@ -58,6 +63,8 @@ pub fn spawn_tcp_listener(
                             let router = Arc::clone(&router);
                             let resolver = Arc::clone(&resolver);
                             let auth = Arc::clone(&auth);
+                            let mitm = Arc::clone(&mitm);
+                            let connections = Arc::clone(&connections);
                             let telemetry = telemetry.clone();
                             let active_cancel = conn_cancel.clone();
                             conn_tracker.spawn(async move {
@@ -68,6 +75,8 @@ pub fn spawn_tcp_listener(
                                     router,
                                     resolver,
                                     auth,
+                                    mitm,
+                                    connections,
                                     telemetry,
                                     active_cancel,
                                 ).await;
@@ -236,6 +245,8 @@ async fn handle_tcp_connection(
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
+    mitm: Arc<MitmRuntime>,
+    connections: Arc<ConnectionRegistry>,
     telemetry: TelemetryHub,
     cancel: CancellationToken,
 ) {
@@ -263,6 +274,34 @@ async fn handle_tcp_connection(
         }
     };
 
+    // Fast-path HTTP 301 redirect for multi-label mirror shortcuts:
+    // http://x.com.main.mirror.dns.kursovaya.cv/path -> https://x-com--main.dns.kursovaya.cv/path
+    if protocol == EdgeProtocol::Http
+        && !is_acme_challenge
+        && let (Some(host), Some(suffix)) = (
+            server_name.as_deref(),
+            table.config.mitm.mirror_domain_suffix.as_deref(),
+        )
+        && let Some(mirror) = parse_mirror_host(host, suffix)
+        && mirror.needs_redirect
+    {
+        let path_and_query = extract_http_request_target(&peek_buf).unwrap_or("/");
+        let resp = build_mirror_redirect_response(&mirror.canonical_host, path_and_query);
+        let _ = client.write_all(&resp).await;
+        let _ = client.shutdown().await;
+        telemetry.record_event(TrafficEvent {
+            protocol: protocol_label(protocol),
+            client: peer_addr.to_string(),
+            server_name,
+            has_ech,
+            target: format!("https://{}{}", mirror.canonical_host, path_and_query),
+            rule: "mirror_redirect".to_string(),
+            status: "redirect_301",
+        });
+        telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+        return;
+    }
+
     let decision = table.resolve(protocol, server_name.as_deref(), is_acme_challenge);
     let local_addr = client.local_addr().unwrap_or(peer_addr);
     let empty_blocked: HashSet<IpAddr> = HashSet::new();
@@ -278,6 +317,111 @@ async fn handle_tcp_connection(
                 target: "drop".to_string(),
                 rule: "drop".to_string(),
                 status: "dropped",
+            });
+        }
+        RouteDecision::Terminate {
+            rule_name,
+            target,
+            host,
+            port,
+            outbound_bind,
+            connect_timeout_secs,
+            require_auth,
+            ..
+        } => {
+            let target_str = target.clone().unwrap_or_else(|| format!("{host}:{port}"));
+            if require_auth
+                && !auth.is_authorized(
+                    peer_addr.ip(),
+                    local_addr.ip(),
+                    local_addr.port(),
+                    server_name.as_deref(),
+                )
+            {
+                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+                telemetry.record_event(TrafficEvent {
+                    protocol: protocol_label(protocol),
+                    client: peer_addr.to_string(),
+                    server_name,
+                    has_ech,
+                    target: target_str,
+                    rule: rule_name,
+                    status: "unauthorized",
+                });
+                telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+                return;
+            }
+
+            if !mitm.is_ready() {
+                warn!(%peer_addr, sni = ?server_name, rule = %rule_name, "Terminate route matched but rama MITM relay is not ready");
+                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+                telemetry.record_event(TrafficEvent {
+                    protocol: protocol_label(protocol),
+                    client: peer_addr.to_string(),
+                    server_name,
+                    has_ech,
+                    target: target_str,
+                    rule: rule_name,
+                    status: "mitm_unavailable",
+                });
+                telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+                return;
+            }
+
+            let public_origin_only = target.is_none();
+            let current_resolver = resolver.load_full();
+            let connect_res = match current_resolver
+                .resolve_target(&target_str, port, public_origin_only, &empty_blocked)
+                .await
+            {
+                Ok(addrs) => {
+                    connect_tcp_happy_eyeballs(
+                        &addrs,
+                        outbound_bind.as_deref(),
+                        Duration::from_secs(connect_timeout_secs),
+                    )
+                    .await
+                }
+                Err(e) => Err(io::Error::other(e.to_string())),
+            };
+
+            let conn_entry = connections.register(
+                protocol_label(protocol),
+                peer_addr.to_string(),
+                server_name.clone(),
+                rule_name.clone(),
+                target_str.clone(),
+                &cancel,
+            );
+            let status = match connect_res {
+                Ok(upstream) => {
+                    let relay_res = tokio::select! {
+                        res = mitm.relay_tcp(client, peek_buf.to_vec(), upstream) => res,
+                        _ = conn_entry.cancel.cancelled() => Err("killed by operator".to_string()),
+                    };
+                    match relay_res {
+                        Ok(()) => "mitm_ok",
+                        Err(err) => {
+                            warn!(%peer_addr, sni = ?server_name, rule = %rule_name, error = %err, "rama MITM relay ended");
+                            "mitm_error"
+                        }
+                    }
+                }
+                Err(err) => {
+                    warn!(%peer_addr, sni = ?server_name, %target_str, error = %err, "Terminate upstream connect failed");
+                    "error"
+                }
+            };
+            connections.unregister(conn_entry.id);
+
+            telemetry.record_event(TrafficEvent {
+                protocol: protocol_label(protocol),
+                client: peer_addr.to_string(),
+                server_name,
+                has_ech,
+                target: target_str,
+                rule: rule_name,
+                status,
             });
         }
         RouteDecision::Kestrel => {
@@ -505,6 +649,14 @@ async fn peek_protocol_header(
             }
         }
     }
+}
+
+fn extract_http_request_target(buf: &[u8]) -> Option<&str> {
+    let end = buf.iter().position(|&b| b == b'\r' || b == b'\n').unwrap_or(buf.len());
+    let first_line = std::str::from_utf8(&buf[..end]).ok()?;
+    let mut parts = first_line.split_whitespace();
+    let _method = parts.next()?;
+    parts.next()
 }
 
 #[allow(clippy::too_many_arguments)]

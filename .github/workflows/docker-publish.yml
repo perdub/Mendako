@@ -1,4 +1,4 @@
-name: Build and Push Docker Image
+name: CI & Docker Publish
 
 on:
   push:
@@ -6,10 +6,12 @@ on:
       - master
       - main
       - dev
+      - feat/rama-ingress
   pull_request:
     branches:
       - main
       - master
+      - dev
   release:
     types:
       - published
@@ -20,6 +22,83 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  dotnet-tests:
+    runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/dotnet/sdk:11.0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install libmsquic for DoQ transport tests
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends wget ca-certificates
+          . /etc/os-release
+          wget -q "https://packages.microsoft.com/config/${ID}/${VERSION_ID}/packages-microsoft-prod.deb" -O /tmp/packages-microsoft-prod.deb
+          dpkg -i /tmp/packages-microsoft-prod.deb
+          rm -f /tmp/packages-microsoft-prod.deb
+          apt-get update
+          apt-get install -y --no-install-recommends libmsquic
+
+      - name: Restore dependencies
+        run: dotnet restore Mendako.slnx
+
+      - name: Build solution
+        run: dotnet build Mendako.slnx -c Release --no-restore
+
+      - name: Run unit tests
+        run: dotnet test tests/tests.csproj -c Release --no-build --verbosity normal
+
+  rust-check:
+    runs-on: ubuntu-latest
+    container:
+      image: rust:1-bookworm
+    defaults:
+      run:
+        working-directory: ingress
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends cmake clang libclang-dev pkg-config binutils
+          rm -rf /var/lib/apt/lists/*
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/cargo/registry
+            /usr/local/cargo/git
+            ingress/target
+          key: ${{ runner.os }}-cargo-1-${{ hashFiles('ingress/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-1-
+
+      - name: Show Rust toolchain version
+        run: rustc --version && cargo --version
+
+      - name: Run cargo test
+        run: cargo test --all-targets
+
+      - name: Build fast-dev cdylib
+        run: cargo build --profile fast-dev
+
+      - name: Verify exported C ABI symbols
+        run: |
+          echo "Exported global symbols:"
+          nm -D --defined-only target/fast-dev/libmendako_ingress.so | awk '$2 == "T" { print $3 }' | sort | tee /tmp/exports.txt
+          NON_EDGE=$(grep -v '^edge_' /tmp/exports.txt || true)
+          if [ -n "$NON_EDGE" ]; then
+            echo "::error::Unexpected non-edge_ exported symbols:"
+            echo "$NON_EDGE"
+            exit 1
+          fi
+          echo "All exported symbols are strictly edge_*."
+
   release:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
@@ -119,8 +198,8 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
   build-and-push:
-    needs: release
-    if: always() && (needs.release.result == 'success' || needs.release.result == 'skipped')
+    needs: [release, dotnet-tests, rust-check]
+    if: always() && (needs.release.result == 'success' || needs.release.result == 'skipped') && needs.dotnet-tests.result == 'success' && needs.rust-check.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -130,9 +209,11 @@ jobs:
       matrix:
         include:
           - configuration: Release
+            rust_profile: release
             suffix: ''
             cache_scope: build-release
           - configuration: Debug
+            rust_profile: fast-dev
             suffix: '-debug'
             cache_scope: build-debug
     outputs:
@@ -155,12 +236,18 @@ jobs:
             VERSION="${VERSION#v}"
           fi
           if [ -z "$VERSION" ]; then
-            TAG=$(git -c versionsort.suffix=- tag --list 'v*' --merged HEAD --sort=-v:refname | head -n 1 || true)
-            if [ -n "$TAG" ]; then
-              VERSION="${TAG#v}"
+            if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_name }}" != "master" ] && [ "${{ github.ref_name }}" != "main" ] && [ "${{ github.ref_name }}" != "dev" ]; then
+              BRANCH_SLUG=$(echo "${{ github.ref_name }}" | tr '/_' '-' | tr -cd 'a-zA-Z0-9.-')
+              SHORT_SHA=$(git rev-parse --short HEAD)
+              VERSION="${BRANCH_SLUG}-${SHORT_SHA}"
             else
-              COUNT=$(git rev-list --count HEAD)
-              VERSION="0.0.${COUNT}"
+              TAG=$(git -c versionsort.suffix=- tag --list 'v*' --merged HEAD --sort=-v:refname | head -n 1 || true)
+              if [ -n "$TAG" ]; then
+                VERSION="${TAG#v}"
+              else
+                COUNT=$(git rev-list --count HEAD)
+                VERSION="0.0.${COUNT}"
+              fi
             fi
           fi
           echo "Resolved APP_VERSION=${VERSION}"
@@ -212,6 +299,7 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           build-args: |
             BUILD_CONFIGURATION=${{ matrix.configuration }}
+            RUST_PROFILE=${{ matrix.rust_profile }}
             APP_VERSION=${{ steps.app_version.outputs.version }}
             GIT_COMMIT=${{ github.sha }}
           tags: ${{ steps.meta.outputs.tags }}
@@ -222,8 +310,8 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
 
   notify:
-    needs: [release, build-and-push]
-    if: always() && (needs.build-and-push.result == 'success' || needs.build-and-push.result == 'failure')
+    needs: [release, dotnet-tests, rust-check, build-and-push]
+    if: always() && (needs.build-and-push.result == 'success' || needs.build-and-push.result == 'failure' || needs.dotnet-tests.result == 'failure' || needs.rust-check.result == 'failure')
     runs-on: ubuntu-latest
     steps:
       - name: Send Telegram notification
@@ -249,14 +337,26 @@ jobs:
             ICON="❌"
           fi
 
+          SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+          BRANCH_SLUG=$(echo "${{ github.ref_name }}" | tr '/_' '-' | tr -cd 'a-zA-Z0-9.-')
+          IMG=$(echo "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}" | tr '[:upper:]' '[:lower:]')
+          TAGS="${IMG}:latest-${BRANCH_SLUG}
+          ${IMG}:latest-${BRANCH_SLUG}-debug
+          ${IMG}:sha-${SHORT_SHA}
+          ${IMG}:sha-${SHORT_SHA}-debug"
+          if [ "${{ github.ref }}" = "refs/heads/master" ] || [ "${{ github.ref }}" = "refs/heads/dev" ]; then
+            TAGS="${TAGS}
+          ${IMG}:${VERSION}
+          ${IMG}:${VERSION}-debug"
+          fi
+
           TEXT="${ICON} <b>${{ github.repository }}</b> (${{ github.ref_name }})
           Status: <code>${STATUS}</code>
           Version: <code>${VERSION:-unknown}</code>
           Commit: <code>${{ github.sha }}</code>
           Actor: ${{ github.actor }}
           Tags:
-          <pre>${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${VERSION:-latest}
-          ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${VERSION:-latest}-debug</pre>
+          <pre>${TAGS}</pre>
           Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
           HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${BASE_URL}/bot${TG_BOT_TOKEN}/sendMessage" \

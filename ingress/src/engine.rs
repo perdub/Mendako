@@ -8,11 +8,15 @@ use tokio_util::task::TaskTracker;
 use tracing::{error, info};
 
 use crate::auth::ClientAuthStore;
+use crate::certs::LeafCertStore;
 use crate::config::{DnsResolverConfig, EdgeConfig, EdgeProtocol, ListenersConfig, RouterTable};
+use crate::connections::ConnectionRegistry;
 use crate::handlers::raw_tunnel::TunnelManager;
 use crate::handlers::tcp_proxy::spawn_tcp_listener;
 use crate::handlers::udp_proxy::spawn_quic_listener;
+use crate::mitm::MitmRuntime;
 use crate::resolver::EdgeResolver;
+use crate::rules::CompiledRulesEngine;
 use crate::telemetry::{CallbackSink, EdgeStatsSnapshot, TelemetryHub, TrafficEvent};
 use crate::update_log_level;
 
@@ -29,6 +33,9 @@ pub struct EdgeEngine {
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
+    certs: LeafCertStore,
+    mitm: Arc<MitmRuntime>,
+    connections: Arc<ConnectionRegistry>,
     last_dns_cfg: Mutex<DnsResolverConfig>,
     primary_guard: Mutex<Option<PrimaryListenersGuard>>,
     tunnels: Mutex<TunnelManager>,
@@ -109,6 +116,17 @@ impl EdgeEngine {
         let resolver = Arc::new(ArcSwap::from_pointee(initial_resolver));
         let router = Arc::new(ArcSwap::from_pointee(table));
         let auth = Arc::new(ClientAuthStore::new(&config.auth, &config.listeners));
+        let certs = LeafCertStore::new();
+        if let Err(err) = certs.configure(&config.mitm) {
+            error!(error = %err, "Failed configuring MITM Intermediate CA");
+        }
+        let mitm = Arc::new(MitmRuntime::new());
+        mitm.update_rules(CompiledRulesEngine::compile(&config.proxy_rules, &config.js_assets));
+        mitm.roto_engine().reload(&config.roto_scripts);
+        if let Err(err) = mitm.configure(&config.mitm) {
+            error!(error = %err, "Failed initializing rama MITM relay");
+        }
+        let connections = Arc::new(ConnectionRegistry::new());
 
         // Background auth whitelist expiration sweeper (30s)
         {
@@ -139,6 +157,9 @@ impl EdgeEngine {
             router,
             resolver,
             auth,
+            certs,
+            mitm,
+            connections,
             last_dns_cfg: Mutex::new(dns_cfg),
             primary_guard: Mutex::new(None),
             tunnels: Mutex::new(TunnelManager::default()),
@@ -162,6 +183,14 @@ impl EdgeEngine {
 
         self.apply_listeners_and_tunnels(&config)?;
         self.auth.update(&config.auth, &config.listeners);
+        if let Err(err) = self.certs.configure(&config.mitm) {
+            error!(error = %err, "Failed reconfiguring MITM Intermediate CA");
+        }
+        self.mitm.update_rules(CompiledRulesEngine::compile(&config.proxy_rules, &config.js_assets));
+        self.mitm.roto_engine().reload(&config.roto_scripts);
+        if let Err(err) = self.mitm.configure(&config.mitm) {
+            error!(error = %err, "Failed reconfiguring rama MITM relay");
+        }
         self.router.store(Arc::new(table));
 
         info!(
@@ -176,8 +205,45 @@ impl EdgeEngine {
         &self.auth
     }
 
+    pub fn cert_store(&self) -> &LeafCertStore {
+        &self.certs
+    }
+
     pub fn stats_snapshot(&self) -> EdgeStatsSnapshot {
         self.telemetry.counters.snapshot()
+    }
+
+    pub fn clear_cert_cache(&self) -> i32 {
+        let cleared = self.certs.clear();
+        if let Err(err) = self.mitm.clear_cache() {
+            error!(error = %err, "Failed clearing rama MITM relay cache");
+            return -1;
+        }
+        info!(cleared, "Leaf certificate cache & rama MITM caches cleared via FFI");
+        0
+    }
+
+    pub fn list_connections_json(&self) -> String {
+        let items = self.connections.snapshot();
+        serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    pub fn kill_connection(&self, conn_id: u64) -> i32 {
+        if self.connections.kill(conn_id) {
+            info!(conn_id, "Killed active connection via FFI");
+            0
+        } else {
+            1
+        }
+    }
+
+    pub fn connection_registry(&self) -> &Arc<ConnectionRegistry> {
+        &self.connections
+    }
+
+    pub fn roto_errors_json(&self) -> String {
+        let errs = self.mitm.roto_engine().errors_snapshot();
+        serde_json::to_string(&errs).unwrap_or_else(|_| "{}".to_string())
     }
 
     pub fn stop(self) {
@@ -250,6 +316,8 @@ impl EdgeEngine {
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
+                            Arc::clone(&self.mitm),
+                            Arc::clone(&self.connections),
                             self.telemetry.clone(),
                             accept_tracker.clone(),
                             accept_cancel.clone(),
@@ -276,6 +344,8 @@ impl EdgeEngine {
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
+                            Arc::clone(&self.mitm),
+                            Arc::clone(&self.connections),
                             self.telemetry.clone(),
                             accept_tracker.clone(),
                             accept_cancel.clone(),
@@ -302,6 +372,8 @@ impl EdgeEngine {
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
+                            Arc::clone(&self.mitm),
+                            Arc::clone(&self.connections),
                             self.telemetry.clone(),
                             accept_tracker.clone(),
                             accept_cancel.clone(),

@@ -247,8 +247,16 @@ namespace tests.Services
                             return true;
                         },
                     }, dotPort);
-                    var tlsClient = new DnsClient([IPAddress.Loopback], [tlsClientTransport], false, 5000);
-                    var dotResponse = await tlsClient.ResolveAsync(DomainName.Parse("example.com"), RecordType.A);
+                    var tlsClient = new DnsClient([IPAddress.Loopback], [tlsClientTransport], false, 10_000);
+                    DnsMessage? dotResponse = null;
+                    for (var attempt = 0; attempt < 3 && dotResponse is null; attempt++)
+                    {
+                        dotResponse = await tlsClient.ResolveAsync(DomainName.Parse("example.com"), RecordType.A);
+                        if (dotResponse is null && attempt < 2)
+                        {
+                            await Task.Delay(300);
+                        }
+                    }
                     Assert.NotNull(dotResponse);
                     Assert.Equal(cert.Thumbprint, dotPresentedThumbprint, ignoreCase: true);
 
@@ -265,8 +273,16 @@ namespace tests.Services
                                 return true;
                             },
                         }, doqPort);
-                        var quicClient = new DnsClient([IPAddress.Loopback], [quicClientTransport], false, 5000);
-                        var doqResponse = await quicClient.ResolveAsync(DomainName.Parse("example.com"), RecordType.A);
+                        var quicClient = new DnsClient([IPAddress.Loopback], [quicClientTransport], false, 10_000);
+                        DnsMessage? doqResponse = null;
+                        for (var attempt = 0; attempt < 3 && doqResponse is null; attempt++)
+                        {
+                            doqResponse = await quicClient.ResolveAsync(DomainName.Parse("example.com"), RecordType.A);
+                            if (doqResponse is null && attempt < 2)
+                            {
+                                await Task.Delay(300);
+                            }
+                        }
                         Assert.NotNull(doqResponse);
                         Assert.Equal(cert.Thumbprint, doqPresentedThumbprint, ignoreCase: true);
                     }

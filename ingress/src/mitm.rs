@@ -1,0 +1,1041 @@
+use std::io;
+use std::num::NonZeroU64;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use arc_swap::ArcSwap;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use rama::{
+    Layer, Service, ServiceInput,
+    error::BoxError,
+    graceful::Scope,
+    http::{
+        Body, HeaderName, HeaderValue, Request, Response, StatusCode,
+        body::util::BodyExt,
+        header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HOST, LOCATION},
+        layer::{
+            compression::{MirrorDecompressed, stream::StreamCompressionLayer},
+            decompression::DecompressionLayer,
+            map_response_body::MapResponseBodyLayer,
+        },
+        proxy::mitm::{DefaultErrorResponse, HttpMitmRelay},
+    },
+    io::BridgeIo,
+    layer::{ArcLayer, ConsumeErrLayer, MapOutputLayer},
+    net::{http::server::HttpPeekRouter, proxy::IoForwardService, uri::Uri},
+    service::BoxService,
+    tls::{
+        boring::{
+            core::{pkey::PKey, x509::X509},
+            proxy::{
+                TlsMitmRelay,
+                cert_issuer::{BoringMitmCertIssuerCacheConfig, InMemoryBoringMitmCertIssuer},
+            },
+        },
+        server::PeekTlsClientHelloService,
+    },
+};
+use tokio::net::TcpStream;
+use tracing::{info, warn};
+
+use crate::config::MitmConfig;
+use crate::roto_engine::{RotoDecision, RotoEngine};
+use crate::rules::{
+    CompiledProxyRule, CompiledRulesEngine, InjectPosition, ProxyRuleAction,
+    inject_scripts_into_html,
+};
+
+type MitmBridge = BridgeIo<ServiceInput<PrefixedTcpStream>, ServiceInput<TcpStream>>;
+type MitmBoxService = BoxService<MitmBridge, (), BoxError>;
+
+/// Replays bytes already consumed by `peek_protocol_header` (e.g. TLS ClientHello)
+/// before delegating subsequent reads to the underlying `TcpStream`.
+pub struct PrefixedTcpStream {
+    prefix: Vec<u8>,
+    offset: usize,
+    inner: TcpStream,
+}
+
+impl PrefixedTcpStream {
+    pub fn new(prefix: Vec<u8>, inner: TcpStream) -> Self {
+        Self {
+            prefix,
+            offset: 0,
+            inner,
+        }
+    }
+}
+
+impl AsyncRead for PrefixedTcpStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.offset < self.prefix.len() {
+            let remaining = &self.prefix[self.offset..];
+            let to_copy = remaining.len().min(buf.remaining());
+            buf.put_slice(&remaining[..to_copy]);
+            self.offset += to_copy;
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for PrefixedTcpStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+struct ActiveMitm {
+    _scope: Scope,
+    service: MitmBoxService,
+    ca_cert_pem: String,
+    ca_key_pem: String,
+    cache_capacity: usize,
+    leaf_ttl_days: u32,
+}
+
+/// Manages the in-memory `rama` BoringSSL TLS/HTTP MITM relay pipeline.
+/// Rebuilds atomically whenever the Intermediate CA, cache config, or clear request arrives.
+/// Rules and JS assets hot-reload lock-free via `ArcSwap<CompiledRulesEngine>`.
+pub struct MitmRuntime {
+    active: ArcSwap<Option<ActiveMitm>>,
+    rules: Arc<ArcSwap<CompiledRulesEngine>>,
+    roto: RotoEngine,
+    last_cfg: std::sync::Mutex<Option<MitmConfig>>,
+}
+
+impl Default for MitmRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MitmRuntime {
+    pub fn new() -> Self {
+        Self {
+            active: ArcSwap::from_pointee(None),
+            rules: Arc::new(ArcSwap::from_pointee(CompiledRulesEngine::default())),
+            roto: RotoEngine::new(),
+            last_cfg: std::sync::Mutex::new(None),
+        }
+    }
+
+    pub fn roto_engine(&self) -> &RotoEngine {
+        &self.roto
+    }
+
+    pub fn update_rules(&self, engine: CompiledRulesEngine) {
+        self.rules.store(Arc::new(engine));
+    }
+
+    pub fn rules_engine(&self) -> Arc<CompiledRulesEngine> {
+        self.rules.load_full()
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.active.load().is_some()
+    }
+
+    pub fn configure(&self, cfg: &MitmConfig) -> Result<(), String> {
+        if let Ok(mut g) = self.last_cfg.lock() {
+            *g = Some(cfg.clone());
+        }
+
+        if !cfg.enabled {
+            self.active.store(Arc::new(None));
+            return Ok(());
+        }
+
+        let cert_pem = match cfg.ca_cert_pem.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => s,
+            None => {
+                self.active.store(Arc::new(None));
+                warn!("MITM enabled in config, but no Intermediate CA certificate PEM was provided");
+                return Ok(());
+            }
+        };
+        let key_pem = match cfg.ca_key_pem.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => s,
+            None => {
+                self.active.store(Arc::new(None));
+                warn!("MITM enabled in config, but no Intermediate CA private key PEM was provided");
+                return Ok(());
+            }
+        };
+
+        let cache_capacity = cfg.leaf_cache_capacity.clamp(64, 65_536);
+        let leaf_ttl_days = cfg.leaf_ttl_days.clamp(1, 30);
+
+        if let Some(existing) = self.active.load().as_ref()
+            && existing.ca_cert_pem == cert_pem
+            && existing.ca_key_pem == key_pem
+            && existing.cache_capacity == cache_capacity
+            && existing.leaf_ttl_days == leaf_ttl_days
+        {
+            return Ok(());
+        }
+
+        let built = build_active_mitm(
+            cert_pem,
+            key_pem,
+            cache_capacity,
+            leaf_ttl_days,
+            Arc::clone(&self.rules),
+            self.roto.clone(),
+        )?;
+        self.active.store(Arc::new(Some(built)));
+        info!(
+            cache_capacity,
+            leaf_ttl_days,
+            "Initialized rama BoringSSL MITM relay (Intermediate CA in RAM)"
+        );
+        Ok(())
+    }
+
+    /// Drop and rebuild the active `rama` MITM relay so both issuer cert cache
+    /// and acceptor SSL_CTX cache are completely cleared.
+    pub fn clear_cache(&self) -> Result<(), String> {
+        let cfg_opt = self.last_cfg.lock().ok().and_then(|g| g.clone());
+        if let Some(cfg) = cfg_opt
+            && cfg.enabled
+            && let (Some(cert_pem), Some(key_pem)) = (
+                cfg.ca_cert_pem.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                cfg.ca_key_pem.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            )
+        {
+            let built = build_active_mitm(
+                cert_pem,
+                key_pem,
+                cfg.leaf_cache_capacity.clamp(64, 65_536),
+                cfg.leaf_ttl_days.clamp(1, 30),
+                Arc::clone(&self.rules),
+                self.roto.clone(),
+            )?;
+            self.active.store(Arc::new(Some(built)));
+            info!("Rebuilt rama MITM relay to clear issuer & acceptor caches");
+        }
+        Ok(())
+    }
+
+    pub async fn relay_tcp(
+        &self,
+        client: TcpStream,
+        initial_bytes: Vec<u8>,
+        upstream: TcpStream,
+    ) -> Result<(), String> {
+        let guard = self.active.load_full();
+        let active = guard.as_ref().as_ref().ok_or_else(|| {
+            "MITM relay is not ready (enable MITM and issue Intermediate CA)".to_string()
+        })?;
+
+        let prefixed_client = PrefixedTcpStream::new(initial_bytes, client);
+        let bridge = BridgeIo::io(ServiceInput::new(prefixed_client), ServiceInput::new(upstream));
+        active
+            .service
+            .serve(bridge)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Clone)]
+struct RulesMiddlewareLayer {
+    rules: Arc<ArcSwap<CompiledRulesEngine>>,
+    roto: RotoEngine,
+}
+
+impl<S> Layer<S> for RulesMiddlewareLayer {
+    type Service = RulesMiddlewareService<S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        RulesMiddlewareService {
+            inner,
+            rules: Arc::clone(&self.rules),
+            roto: self.roto.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct RulesMiddlewareService<S> {
+    inner: S,
+    rules: Arc<ArcSwap<CompiledRulesEngine>>,
+    roto: RotoEngine,
+}
+
+impl<S, E> Service<Request> for RulesMiddlewareService<S>
+where
+    S: Service<Request, Output = Response, Error = E> + Clone + Send + Sync + 'static,
+    E: Into<BoxError> + Send + 'static,
+{
+    type Output = Response;
+    type Error = BoxError;
+
+    async fn serve(&self, mut req: Request) -> Result<Self::Output, Self::Error> {
+        let engine = self.rules.load_full();
+        let host = extract_request_host(&req);
+        let path_only = uri_path_str(req.uri());
+        let path = uri_path_and_query(req.uri());
+
+        // 1. Virtual JS asset hosting: https://<slug>.internal-proxy/... or /__mendako/js/<slug>.js
+        if let Some(asset) = engine.resolve_js_asset(&host, &path_only) {
+            let ct = asset
+                .content_type
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("application/javascript; charset=utf-8");
+            let cc = asset
+                .cache_control
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("public, max-age=300");
+            return Ok(Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, ct)
+                .header(CACHE_CONTROL, cc)
+                .body(Body::from(asset.content.clone()))
+                .map_err(BoxError::from)?);
+        }
+
+        // 1.5. Evaluate hot-reloaded Roto JIT scripts before static rules.
+        match self.roto.eval_request(&host, &path) {
+            RotoDecision::Allow => {}
+            RotoDecision::Block { script } => {
+                return Ok(Response::builder()
+                    .status(StatusCode::FORBIDDEN)
+                    .header(CONTENT_TYPE, "text/plain; charset=utf-8")
+                    .body(Body::from(format!("Blocked by Roto script '{script}'")))
+                    .map_err(BoxError::from)?);
+            }
+            RotoDecision::Redirect { location, .. } => {
+                return Ok(Response::builder()
+                    .status(StatusCode::FOUND)
+                    .header(LOCATION, location)
+                    .body(Body::empty())
+                    .map_err(BoxError::from)?);
+            }
+            RotoDecision::RewritePath { path: new_path, .. } => {
+                if let Ok(new_uri) = new_path.parse::<Uri>() {
+                    *req.uri_mut() = new_uri;
+                }
+            }
+        }
+
+        let matched: Vec<Arc<CompiledProxyRule>> = engine.match_rules(&host, &path);
+        if matched.is_empty() {
+            return self.inner.serve(req).await.map_err(Into::into);
+        }
+
+        // 2. Pre-upstream actions: block, redirect, request header mutations, path rewrite
+        let mut need_strip_csp = false;
+        let mut inject_slugs: Vec<String> = Vec::new();
+        let mut inject_pos = InjectPosition::HeadStart;
+        let mut body_replacements: Vec<(String, String)> = Vec::new();
+
+        for rule in &matched {
+            let cfg = &rule.cfg;
+            match cfg.action {
+                ProxyRuleAction::Block => {
+                    let status = StatusCode::from_u16(cfg.block_status.unwrap_or(403))
+                        .unwrap_or(StatusCode::FORBIDDEN);
+                    let body = cfg.block_body.clone().unwrap_or_default();
+                    return Ok(Response::builder()
+                        .status(status)
+                        .header(CONTENT_TYPE, "text/plain; charset=utf-8")
+                        .body(Body::from(body))
+                        .map_err(BoxError::from)?);
+                }
+                ProxyRuleAction::Redirect => {
+                    let status = StatusCode::from_u16(cfg.redirect_status.unwrap_or(302))
+                        .unwrap_or(StatusCode::FOUND);
+                    let loc = cfg.redirect_url.as_deref().unwrap_or("/");
+                    return Ok(Response::builder()
+                        .status(status)
+                        .header(LOCATION, loc)
+                        .body(Body::empty())
+                        .map_err(BoxError::from)?);
+                }
+                ProxyRuleAction::Modify | ProxyRuleAction::InjectJs => {
+                    if let (Some(from), Some(to)) = (
+                        cfg.rewrite_path_from.as_deref().filter(|s| !s.is_empty()),
+                        cfg.rewrite_path_to.as_deref(),
+                    ) {
+                        let current_pq = uri_path_and_query(req.uri());
+                        if let Some(updated_pq) = current_pq.strip_prefix(from).map(|r| format!("{to}{r}"))
+                            && let Ok(new_uri) = updated_pq.parse::<Uri>()
+                        {
+                            *req.uri_mut() = new_uri;
+                        }
+                    }
+
+                    if let Some(remove_list) = &cfg.remove_request_headers {
+                        for name in remove_list {
+                            if let Ok(hn) = HeaderName::from_bytes(name.trim().as_bytes()) {
+                                req.headers_mut().remove(hn);
+                            }
+                        }
+                    }
+                    if let Some(set_map) = &cfg.set_request_headers {
+                        for (k, v) in set_map {
+                            if let (Ok(hn), Ok(hv)) = (
+                                HeaderName::from_bytes(k.trim().as_bytes()),
+                                HeaderValue::from_str(v),
+                            ) {
+                                req.headers_mut().insert(hn, hv);
+                            }
+                        }
+                    }
+
+                    if cfg.strip_csp {
+                        need_strip_csp = true;
+                    }
+                    if let Some(slugs) = &cfg.inject_js_slugs {
+                        for s in slugs {
+                            let clean = s.trim();
+                            if !clean.is_empty() {
+                                inject_slugs.push(clean.to_string());
+                            }
+                        }
+                        if let Some(pos) = cfg.inject_position {
+                            inject_pos = pos;
+                        }
+                    }
+                    if cfg.replace_body_enabled
+                        && let (Some(find), Some(with)) = (
+                            cfg.replace_body_find.as_deref().filter(|s| !s.is_empty()),
+                            cfg.replace_body_with.as_deref(),
+                        )
+                    {
+                        body_replacements.push((find.to_string(), with.to_string()));
+                    }
+                }
+            }
+        }
+
+        // 3. Forward request upstream
+        let mut resp = self.inner.serve(req).await.map_err(Into::into)?;
+
+        // 4. Response header mutations
+        for rule in &matched {
+            let cfg = &rule.cfg;
+            if let Some(remove_list) = &cfg.remove_response_headers {
+                for name in remove_list {
+                    if let Ok(hn) = HeaderName::from_bytes(name.trim().as_bytes()) {
+                        resp.headers_mut().remove(hn);
+                    }
+                }
+            }
+            if let Some(set_map) = &cfg.set_response_headers {
+                for (k, v) in set_map {
+                    if let (Ok(hn), Ok(hv)) = (
+                        HeaderName::from_bytes(k.trim().as_bytes()),
+                        HeaderValue::from_str(v),
+                    ) {
+                        resp.headers_mut().insert(hn, hv);
+                    }
+                }
+            }
+        }
+        if need_strip_csp {
+            resp.headers_mut().remove("content-security-policy");
+            resp.headers_mut()
+                .remove("content-security-policy-report-only");
+        }
+
+        // 5. Optional body mutation (zero-copy streaming whenever neither flag applies)
+        let is_html = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|ct| ct.to_ascii_lowercase().contains("text/html"))
+            .unwrap_or(false);
+        let should_inject_html = is_html && !inject_slugs.is_empty();
+        let should_replace_body = !body_replacements.is_empty();
+
+        if !should_inject_html && !should_replace_body {
+            return Ok(resp);
+        }
+
+        let (mut parts, body) = resp.into_parts();
+        let collected = body.collect().await.map_err(BoxError::from)?;
+        let mut bytes = collected.to_bytes().to_vec();
+
+        if should_replace_body
+            && let Ok(mut text) = String::from_utf8(bytes.clone())
+        {
+            for (find, with) in &body_replacements {
+                text = text.replace(find, with);
+            }
+            bytes = text.into_bytes();
+        }
+        if should_inject_html {
+            bytes = inject_scripts_into_html(&bytes, &inject_slugs, inject_pos);
+        }
+
+        parts.headers.remove(CONTENT_LENGTH);
+        if let Ok(len_val) = HeaderValue::from_str(&bytes.len().to_string()) {
+            parts.headers.insert(CONTENT_LENGTH, len_val);
+        }
+        Ok(Response::from_parts(parts, Body::from(bytes)))
+    }
+}
+
+fn uri_path_str(uri: &Uri) -> String {
+    uri.path()
+        .map(|p| p.as_encoded_str().into_owned())
+        .unwrap_or_else(|| "/".to_string())
+}
+
+fn uri_path_and_query(uri: &Uri) -> String {
+    let p = uri_path_str(uri);
+    match uri.query() {
+        Some(q) => format!("{p}?{}", q.as_encoded_str()),
+        None => p,
+    }
+}
+
+fn extract_request_host(req: &Request) -> String {
+    if let Some(h) = req
+        .headers()
+        .get(HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return h
+            .split(':')
+            .next()
+            .unwrap_or(h)
+            .trim()
+            .to_ascii_lowercase();
+    }
+    req.uri()
+        .host()
+        .map(|h| h.to_string().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn build_active_mitm(
+    cert_pem: &str,
+    key_pem: &str,
+    cache_capacity: usize,
+    leaf_ttl_days: u32,
+    rules: Arc<ArcSwap<CompiledRulesEngine>>,
+    roto: RotoEngine,
+) -> Result<ActiveMitm, String> {
+    let ca_cert = X509::from_pem(cert_pem.as_bytes())
+        .map_err(|e| format!("Failed parsing MITM CA certificate PEM for BoringSSL: {e}"))?;
+    let ca_key = PKey::private_key_from_pem(key_pem.as_bytes())
+        .map_err(|e| format!("Failed parsing MITM CA private key PEM for BoringSSL: {e}"))?;
+
+    let scope = Scope::new().with_grace(Duration::from_secs(15));
+    let weak_scope = scope.clone_weak();
+
+    let http_mitm_relay = HttpMitmRelay::new(weak_scope.clone()).with_http_middleware((
+        ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
+        MapResponseBodyLayer::new_boxed_streaming_body(),
+        StreamCompressionLayer::new()
+            .with_compress_predicate(MirrorDecompressed::new())
+            .with_enforce_not_acceptable(false),
+        RulesMiddlewareLayer { rules, roto },
+        MapResponseBodyLayer::new_boxed_streaming_body(),
+        DecompressionLayer::new()
+            .with_insert_accept_encoding_header(false)
+            .with_tolerate_decode_errors(true),
+        ArcLayer::new(),
+    ));
+
+    let maybe_http_relay = HttpPeekRouter::new(http_mitm_relay)
+        .with_fallback(MapOutputLayer::new(drop).into_layer(IoForwardService::new(weak_scope)));
+
+    let issuer = InMemoryBoringMitmCertIssuer::new(ca_cert, ca_key);
+    let cache_cfg = BoringMitmCertIssuerCacheConfig {
+        max_size: NonZeroU64::new(cache_capacity as u64).unwrap_or(NonZeroU64::MIN),
+        ttl: Some(Duration::from_secs(u64::from(leaf_ttl_days) * 86_400)),
+    };
+    let tls_mitm_relay = TlsMitmRelay::new_with_cached_issuer_and_config(issuer, cache_cfg);
+
+    let app_mitm_relay =
+        PeekTlsClientHelloService::new(tls_mitm_relay.into_layer(maybe_http_relay.clone()))
+            .with_fallback(maybe_http_relay);
+
+    let service = app_mitm_relay.boxed();
+
+    Ok(ActiveMitm {
+        _scope: scope,
+        service,
+        ca_cert_pem: cert_pem.to_string(),
+        ca_key_pem: key_pem.to_string(),
+        cache_capacity,
+        leaf_ttl_days,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use rama::tls::boring::core::ssl::{SslAcceptor, SslConnector, SslMethod, SslVerifyMode};
+    use rama::tls::boring::core::tokio::{accept as boring_accept, connect as boring_connect};
+    use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256};
+
+    fn make_ca_pem() -> (String, String) {
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, "Mendako E2E Test CA");
+        params.distinguished_name = dn;
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        (cert.pem(), key.serialize_pem())
+    }
+
+    fn make_origin_pem(host: &str) -> (String, String) {
+        let params = CertificateParams::new(vec![host.to_string()]).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        (cert.pem(), key.serialize_pem())
+    }
+
+    #[tokio::test]
+    async fn prefixed_tcp_stream_replays_prefix_before_socket_reads() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            sock.write_all(b"world").await.unwrap();
+            let mut got = [0u8; 4];
+            sock.read_exact(&mut got).await.unwrap();
+            got
+        });
+
+        let client = TcpStream::connect(addr).await.unwrap();
+        let mut prefixed = PrefixedTcpStream::new(b"hello ".to_vec(), client);
+
+        let mut out = [0u8; 11];
+        prefixed.read_exact(&mut out).await.unwrap();
+        assert_eq!(&out, b"hello world");
+
+        prefixed.write_all(b"ping").await.unwrap();
+        assert_eq!(&server.await.unwrap(), b"ping");
+    }
+
+    #[tokio::test]
+    async fn mitm_relay_replays_client_hello_signs_leaf_and_applies_rules() {
+        use crate::rules::{ProxyJsAssetConfig, ProxyRuleConfig};
+
+        let (ca_cert_pem, ca_key_pem) = make_ca_pem();
+        let (orig_cert_pem, orig_key_pem) = make_origin_pem("example.test");
+
+        // 1. Start local TLS origin server serving simple HTML + CSP header
+        let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin_listener.local_addr().unwrap();
+        let mut acceptor_builder = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+        acceptor_builder
+            .set_certificate(&X509::from_pem(orig_cert_pem.as_bytes()).unwrap())
+            .unwrap();
+        acceptor_builder
+            .set_private_key(&PKey::private_key_from_pem(orig_key_pem.as_bytes()).unwrap())
+            .unwrap();
+        let origin_acceptor = acceptor_builder.build();
+
+        let origin_task = tokio::spawn(async move {
+            let (tcp, _) = origin_listener.accept().await.unwrap();
+            let mut tls = boring_accept(&origin_acceptor, tcp).await.unwrap();
+            let mut req_buf = [0u8; 2048];
+            let _ = tls.read(&mut req_buf).await.unwrap();
+            let body = "<html><head><title>t</title></head><body>ok</body></html>";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            tls.write_all(resp.as_bytes()).await.unwrap();
+            let _ = tls.shutdown().await;
+        });
+
+        // 2. Configure MitmRuntime with CA, header rule, strip_csp, and inject_js
+        let runtime = Arc::new(MitmRuntime::new());
+        let mut set_resp = HashMap::new();
+        set_resp.insert("x-mendako-mitm".to_string(), "1".to_string());
+        runtime.update_rules(CompiledRulesEngine::compile(
+            &[ProxyRuleConfig {
+                id: "r1".into(),
+                name: "test-inject".into(),
+                enabled: true,
+                priority: 1,
+                host_pattern: r"example\.test$".into(),
+                set_response_headers: Some(set_resp),
+                strip_csp: true,
+                inject_js_slugs: Some(vec!["probe".into()]),
+                ..Default::default()
+            }],
+            &[ProxyJsAssetConfig {
+                id: "j1".into(),
+                slug: "probe".into(),
+                name: "Probe".into(),
+                enabled: true,
+                content: "console.log('ok');".into(),
+                ..Default::default()
+            }],
+        ));
+        runtime
+            .configure(&MitmConfig {
+                enabled: true,
+                ca_cert_pem: Some(ca_cert_pem),
+                ca_key_pem: Some(ca_key_pem),
+                leaf_ttl_days: 7,
+                leaf_cache_capacity: 64,
+                ..MitmConfig::default()
+            })
+            .unwrap();
+
+        // 3. Start proxy listener that READS part of ClientHello (just like tcp_proxy.rs!)
+        //    and replays it into MitmRuntime::relay_tcp.
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let rt_clone = Arc::clone(&runtime);
+        let proxy_task = tokio::spawn(async move {
+            let (mut client, _) = proxy_listener.accept().await.unwrap();
+            let mut consumed = vec![0u8; 64];
+            let n = client.read(&mut consumed).await.unwrap();
+            consumed.truncate(n);
+            let upstream = TcpStream::connect(origin_addr).await.unwrap();
+            rt_clone.relay_tcp(client, consumed, upstream).await.unwrap();
+        });
+
+        // 4. Connect with BoringSSL TLS client and send HTTP/1.1 GET
+        let mut conn_builder = SslConnector::builder(SslMethod::tls()).unwrap();
+        conn_builder.set_verify(SslVerifyMode::NONE);
+        let connector = conn_builder.build();
+        let client_cfg = connector
+            .configure()
+            .unwrap()
+            .verify_hostname(false);
+
+        let tcp = TcpStream::connect(proxy_addr).await.unwrap();
+        let mut tls = tokio::time::timeout(
+            Duration::from_secs(10),
+            boring_connect(client_cfg, "example.test", tcp),
+        )
+        .await
+        .expect("MITM TLS handshake timed out")
+        .expect("MITM TLS handshake failed");
+
+        let issuer_text = format!("{:?}", tls.ssl().peer_certificate().unwrap().issuer_name());
+        assert!(
+            issuer_text.contains("Mendako E2E Test CA"),
+            "Expected leaf cert issued by test CA, got: {issuer_text}"
+        );
+
+        tls.write_all(b"GET / HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = String::new();
+        let _ = tls.read_to_string(&mut response).await;
+
+        assert!(response.contains("200 OK"), "Unexpected response: {response}");
+        assert!(
+            response.to_ascii_lowercase().contains("x-mendako-mitm: 1"),
+            "Missing injected header: {response}"
+        );
+        assert!(
+            !response.to_ascii_lowercase().contains("content-security-policy:"),
+            "CSP header should have been stripped: {response}"
+        );
+        assert!(
+            response.contains("/__mendako/js/probe.js"),
+            "Missing injected JS tag: {response}"
+        );
+
+        origin_task.await.unwrap();
+        proxy_task.await.unwrap();
+    }
+
+    fn make_ca_pem_p384() -> (String, String) {
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, "Mendako E2E P384 CA");
+        params.distinguished_name = dn;
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        (cert.pem(), key.serialize_pem())
+    }
+
+    fn make_ca_pem_rsa2048() -> (String, String) {
+        use rama::tls::boring::core::asn1::Asn1Time;
+        use rama::tls::boring::core::bn::{BigNum, MsbOption};
+        use rama::tls::boring::core::hash::MessageDigest;
+        use rama::tls::boring::core::rsa::Rsa;
+        use rama::tls::boring::core::x509::extension::{BasicConstraints as BoringBc, KeyUsage};
+        use rama::tls::boring::core::x509::{X509Builder, X509NameBuilder};
+
+        let rsa = Rsa::generate(2048).unwrap();
+        let pkey = PKey::from_rsa(rsa).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "Mendako E2E RSA2048 CA").unwrap();
+        let name = name.build();
+
+        let mut builder = X509Builder::new().unwrap();
+        builder.set_version(2).unwrap();
+        let mut serial = BigNum::new().unwrap();
+        serial.rand(128, MsbOption::MAYBE_ZERO, false).unwrap();
+        builder.set_serial_number(&serial.to_asn1_integer().unwrap()).unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder.set_pubkey(&pkey).unwrap();
+        builder.set_not_before(&Asn1Time::days_from_now(0).unwrap()).unwrap();
+        builder.set_not_after(&Asn1Time::days_from_now(30).unwrap()).unwrap();
+        let bc = BoringBc::new().critical().ca().build().unwrap();
+        builder.append_extension(bc).unwrap();
+        let ku = KeyUsage::new().critical().key_cert_sign().crl_sign().build().unwrap();
+        builder.append_extension(ku).unwrap();
+        builder.sign(&pkey, MessageDigest::sha256()).unwrap();
+
+        let cert = builder.build();
+        (
+            String::from_utf8(cert.to_pem().unwrap()).unwrap(),
+            String::from_utf8(pkey.private_key_to_pem_pkcs8().unwrap()).unwrap(),
+        )
+    }
+
+    async fn run_tls_mitm_http1(
+        ca_cert_pem: String,
+        ca_key_pem: String,
+        expected_issuer: &str,
+        max_tls: Option<rama::tls::boring::core::ssl::SslVersion>,
+        alpn_wire: Option<&[u8]>,
+        rules: CompiledRulesEngine,
+        roto_scripts: Vec<crate::rules::RotoScriptConfig>,
+        host: &str,
+        req_path: &str,
+    ) -> (Option<String>, String) {
+        let (orig_cert_pem, orig_key_pem) = make_origin_pem(host);
+        let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin_listener.local_addr().unwrap();
+        let mut acceptor_builder = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+        acceptor_builder
+            .set_certificate(&X509::from_pem(orig_cert_pem.as_bytes()).unwrap())
+            .unwrap();
+        acceptor_builder
+            .set_private_key(&PKey::private_key_from_pem(orig_key_pem.as_bytes()).unwrap())
+            .unwrap();
+        if let Some(proto) = max_tls {
+            acceptor_builder.set_max_proto_version(Some(proto)).unwrap();
+        }
+        let origin_acceptor = acceptor_builder.build();
+
+        let origin_task = tokio::spawn(async move {
+            let Ok(Ok((tcp, _))) =
+                tokio::time::timeout(Duration::from_secs(5), origin_listener.accept()).await
+            else {
+                return;
+            };
+            let Ok(mut tls) = boring_accept(&origin_acceptor, tcp).await else {
+                return;
+            };
+            let mut req_buf = [0u8; 2048];
+            let _ = tls.read(&mut req_buf).await;
+            let body = "<html><head></head><body>origin-ok</body></html>";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = tls.write_all(resp.as_bytes()).await;
+            let _ = tls.shutdown().await;
+        });
+
+        let runtime = Arc::new(MitmRuntime::new());
+        runtime.update_rules(rules);
+        runtime.roto_engine().reload(&roto_scripts);
+        runtime
+            .configure(&MitmConfig {
+                enabled: true,
+                ca_cert_pem: Some(ca_cert_pem),
+                ca_key_pem: Some(ca_key_pem),
+                leaf_ttl_days: 7,
+                leaf_cache_capacity: 64,
+                ..MitmConfig::default()
+            })
+            .unwrap();
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let rt_clone = Arc::clone(&runtime);
+        let proxy_task = tokio::spawn(async move {
+            let (mut client, _) = proxy_listener.accept().await.unwrap();
+            let mut consumed = vec![0u8; 128];
+            let n = client.read(&mut consumed).await.unwrap();
+            consumed.truncate(n);
+            let upstream = TcpStream::connect(origin_addr).await.unwrap();
+            let _ = rt_clone.relay_tcp(client, consumed, upstream).await;
+        });
+
+        let mut conn_builder = SslConnector::builder(SslMethod::tls()).unwrap();
+        conn_builder.set_verify(SslVerifyMode::NONE);
+        if let Some(proto) = max_tls {
+            conn_builder.set_max_proto_version(Some(proto)).unwrap();
+        }
+        if let Some(alpn) = alpn_wire {
+            conn_builder.set_alpn_protos(alpn).unwrap();
+        }
+        let connector = conn_builder.build();
+        let client_cfg = connector.configure().unwrap().verify_hostname(false);
+
+        let tcp = TcpStream::connect(proxy_addr).await.unwrap();
+        let mut tls = tokio::time::timeout(
+            Duration::from_secs(10),
+            boring_connect(client_cfg, host, tcp),
+        )
+        .await
+        .expect("MITM TLS handshake timed out")
+        .expect("MITM TLS handshake failed");
+
+        let issuer_text = format!("{:?}", tls.ssl().peer_certificate().unwrap().issuer_name());
+        assert!(
+            issuer_text.contains(expected_issuer),
+            "Expected issuer containing '{expected_issuer}', got: {issuer_text}"
+        );
+        let negotiated_alpn = tls
+            .ssl()
+            .selected_alpn_protocol()
+            .map(|b| String::from_utf8_lossy(b).into_owned());
+
+        let req = format!("GET {req_path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        tls.write_all(req.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        let _ = tls.read_to_string(&mut response).await;
+
+        let _ = proxy_task.await;
+        let _ = origin_task.await;
+        (negotiated_alpn, response)
+    }
+
+    #[tokio::test]
+    async fn mitm_relay_works_with_ecdsa_p384_ca_and_tls12() {
+        use rama::tls::boring::core::ssl::SslVersion;
+        let (ca_cert, ca_key) = make_ca_pem_p384();
+        let (_, resp) = run_tls_mitm_http1(
+            ca_cert,
+            ca_key,
+            "Mendako E2E P384 CA",
+            Some(SslVersion::TLS1_2),
+            Some(b"\x08http/1.1"),
+            CompiledRulesEngine::default(),
+            vec![],
+            "p384.test",
+            "/",
+        )
+        .await;
+        assert!(resp.contains("200 OK"), "TLS 1.2 P-384 failed: {resp}");
+        assert!(resp.contains("origin-ok"), "Missing body: {resp}");
+    }
+
+    #[tokio::test]
+    async fn mitm_relay_works_with_rsa2048_ca_and_tls13() {
+        let (ca_cert, ca_key) = make_ca_pem_rsa2048();
+        let (alpn, resp) = run_tls_mitm_http1(
+            ca_cert,
+            ca_key,
+            "Mendako E2E RSA2048 CA",
+            None,
+            Some(b"\x08http/1.1"),
+            CompiledRulesEngine::default(),
+            vec![],
+            "rsa.test",
+            "/",
+        )
+        .await;
+        assert_eq!(alpn.as_deref(), Some("http/1.1"));
+        assert!(resp.contains("200 OK"), "TLS 1.3 RSA-2048 failed: {resp}");
+        assert!(resp.contains("origin-ok"), "Missing body: {resp}");
+    }
+
+    #[tokio::test]
+    async fn mitm_relay_serves_internal_proxy_js_asset_from_ram() {
+        use crate::rules::ProxyJsAssetConfig;
+        let (ca_cert, ca_key) = make_ca_pem();
+        let rules = CompiledRulesEngine::compile(
+            &[],
+            &[ProxyJsAssetConfig {
+                id: "js1".into(),
+                slug: "hello".into(),
+                name: "Hello".into(),
+                enabled: true,
+                content: "window.__MENDAKO_OK=true;".into(),
+                ..Default::default()
+            }],
+        );
+        let (_, resp) = run_tls_mitm_http1(
+            ca_cert,
+            ca_key,
+            "Mendako E2E Test CA",
+            None,
+            Some(b"\x08http/1.1"),
+            rules,
+            vec![],
+            "hello.internal-proxy",
+            "/",
+        )
+        .await;
+        assert!(resp.contains("200 OK"), "JS asset response failed: {resp}");
+        assert!(
+            resp.contains("window.__MENDAKO_OK=true;"),
+            "Missing JS asset body: {resp}"
+        );
+    }
+
+    #[tokio::test]
+    async fn mitm_relay_blocks_request_via_roto_jit_script() {
+        use crate::rules::RotoScriptConfig;
+        let (ca_cert, ca_key) = make_ca_pem();
+        let scripts = vec![RotoScriptConfig {
+            id: "r1".into(),
+            name: "deny-secret".into(),
+            enabled: true,
+            priority: 1,
+            host_pattern: r"roto\.test$".into(),
+            path_pattern: None,
+            source: "fn allow(url: String) -> bool { !url.contains(\"/secret\") }".into(),
+        }];
+        let (_, resp) = run_tls_mitm_http1(
+            ca_cert,
+            ca_key,
+            "Mendako E2E Test CA",
+            None,
+            Some(b"\x08http/1.1"),
+            CompiledRulesEngine::default(),
+            scripts,
+            "roto.test",
+            "/secret",
+        )
+        .await;
+        assert!(resp.contains("403"), "Expected Roto 403 block, got: {resp}");
+        assert!(resp.contains("deny-secret"), "Missing Roto script name: {resp}");
+    }
+}

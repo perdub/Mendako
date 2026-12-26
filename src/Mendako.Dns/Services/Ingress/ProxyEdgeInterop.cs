@@ -43,6 +43,18 @@ namespace Mendako.Services.Ingress
         [LibraryImport(LibraryName, EntryPoint = "edge_get_stats_json")]
         public static partial nint GetStatsJson(nint handle);
 
+        [LibraryImport(LibraryName, EntryPoint = "edge_clear_cert_cache")]
+        public static partial int ClearCertCache(nint handle);
+
+        [LibraryImport(LibraryName, EntryPoint = "edge_list_connections_json")]
+        public static partial nint ListConnectionsJson(nint handle);
+
+        [LibraryImport(LibraryName, EntryPoint = "edge_kill_connection")]
+        public static partial int KillConnection(nint handle, ulong connId);
+
+        [LibraryImport(LibraryName, EntryPoint = "edge_get_roto_errors_json")]
+        public static partial nint GetRotoErrorsJson(nint handle);
+
         [LibraryImport(LibraryName, EntryPoint = "edge_stop")]
         public static partial void Stop(nint handle);
 

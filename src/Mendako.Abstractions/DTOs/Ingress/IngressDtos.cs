@@ -91,7 +91,15 @@ namespace Mendako.DTOs
         int Ipv4CgnatPrefixLen = 32,
         int SlidingExtendSecs = 300,
         int MaxAllowedEntries = 65536,
-        bool AltPortGrantsAuth = false);
+        bool AltPortGrantsAuth = false,
+        bool MitmEnabled = false,
+        string MitmLeafKeyAlgorithm = "ecdsa_p256",
+        string MitmMinTlsVersion = "tls12",
+        bool MitmEnablePostQuantumKex = true,
+        string MitmEgressBrowserProfile = "default",
+        int MitmLeafTtlDays = 14,
+        int MitmLeafCacheCapacity = 4096,
+        string? MitmMirrorDomainSuffix = null);
 
     public sealed record UpdateIngressSettingsRequest(
         bool Enabled,
@@ -121,7 +129,28 @@ namespace Mendako.DTOs
         int Ipv4CgnatPrefixLen = 32,
         int SlidingExtendSecs = 300,
         int MaxAllowedEntries = 65536,
-        bool AltPortGrantsAuth = false);
+        bool AltPortGrantsAuth = false,
+        bool MitmEnabled = false,
+        string MitmLeafKeyAlgorithm = "ecdsa_p256",
+        string MitmMinTlsVersion = "tls12",
+        bool MitmEnablePostQuantumKex = true,
+        string MitmEgressBrowserProfile = "default",
+        int MitmLeafTtlDays = 14,
+        int MitmLeafCacheCapacity = 4096,
+        string? MitmMirrorDomainSuffix = null);
+
+    public sealed record IngressCaInfoDto(
+        bool HasCa,
+        string? Subject,
+        string? Algorithm,
+        string? FingerprintSha256,
+        DateTimeOffset? NotBeforeUtc,
+        DateTimeOffset? NotAfterUtc);
+
+    public sealed record ReissueIngressCaRequest(
+        string? Algorithm = null,
+        string? CommonName = null,
+        int ValidityDays = 3650);
 
     public sealed record IngressRuntimeStatsDto(
         ulong ActiveTcpConns,
@@ -152,4 +181,92 @@ namespace Mendako.DTOs
         string KestrelHttpsEndpoint,
         IngressRuntimeStatsDto Stats,
         IReadOnlyList<IngressTrafficEventDto> RecentEvents);
+
+    public sealed record ProxyRuleDto(
+        string Id,
+        string Name,
+        bool Enabled,
+        int Priority,
+        string HostPattern,
+        string? PathPattern,
+        string Action,
+        int? BlockStatus,
+        string? BlockBody,
+        string? RedirectUrl,
+        int? RedirectStatus,
+        string? RewritePathFrom,
+        string? RewritePathTo,
+        Dictionary<string, string>? SetRequestHeaders,
+        List<string>? RemoveRequestHeaders,
+        Dictionary<string, string>? SetResponseHeaders,
+        List<string>? RemoveResponseHeaders,
+        List<string>? InjectJsSlugs,
+        string? InjectPosition,
+        bool StripCsp,
+        string? ReplaceBodyFind,
+        string? ReplaceBodyWith,
+        bool ReplaceBodyEnabled,
+        DateTimeOffset UpdatedAtUtc);
+
+    public sealed record UpsertProxyRuleRequest(
+        string Name,
+        bool Enabled = true,
+        int Priority = 100,
+        string HostPattern = ".*",
+        string? PathPattern = null,
+        string Action = "modify",
+        int? BlockStatus = null,
+        string? BlockBody = null,
+        string? RedirectUrl = null,
+        int? RedirectStatus = null,
+        string? RewritePathFrom = null,
+        string? RewritePathTo = null,
+        Dictionary<string, string>? SetRequestHeaders = null,
+        List<string>? RemoveRequestHeaders = null,
+        Dictionary<string, string>? SetResponseHeaders = null,
+        List<string>? RemoveResponseHeaders = null,
+        List<string>? InjectJsSlugs = null,
+        string? InjectPosition = null,
+        bool StripCsp = false,
+        string? ReplaceBodyFind = null,
+        string? ReplaceBodyWith = null,
+        bool ReplaceBodyEnabled = false);
+
+    public sealed record ProxyJsAssetDto(
+        string Id,
+        string Slug,
+        string Name,
+        bool Enabled,
+        string Content,
+        string ContentType,
+        string CacheControl,
+        DateTimeOffset UpdatedAtUtc);
+
+    public sealed record UpsertProxyJsAssetRequest(
+        string Slug,
+        string Name,
+        bool Enabled = true,
+        string Content = "",
+        string ContentType = "application/javascript; charset=utf-8",
+        string CacheControl = "public, max-age=300");
+
+    public sealed record RotoScriptDto(
+        string Id,
+        string Name,
+        bool Enabled,
+        int Priority,
+        string HostPattern,
+        string? PathPattern,
+        string Source,
+        string? LastCompileError,
+        DateTimeOffset UpdatedAtUtc);
+
+    public sealed record UpsertRotoScriptRequest(
+        string Name,
+        bool Enabled = true,
+        int Priority = 100,
+        string HostPattern = ".*",
+        string? PathPattern = null,
+        string Source = "",
+        string? LastCompileError = null);
 }

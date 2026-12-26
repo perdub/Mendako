@@ -59,16 +59,24 @@ COPY frontend/ ./
 RUN npm run build
 
 # Stage 1b: Build Rust ingress native shared library (mendako_ingress)
-FROM rust:1.88-bookworm AS rust-build
+FROM rust:1-bookworm AS rust-build
+ARG RUST_PROFILE=release
 WORKDIR /ingress
 
-COPY ingress/Cargo.toml ingress/Cargo.lock ingress/build.rs ./
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        cmake \
+        clang \
+        libclang-dev \
+        pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY ingress/Cargo.toml ingress/Cargo.lock ingress/build.rs ingress/exports.map ./
 COPY ingress/.cargo ./.cargo
 COPY ingress/src ./src
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/ingress/target \
-    cargo build --release --jobs "$(nproc)" \
-    && cp /ingress/target/release/libmendako_ingress.so /libmendako_ingress.so
+    cargo build --profile "${RUST_PROFILE}" --jobs "$(nproc)" \
+    && cp "/ingress/target/${RUST_PROFILE}/libmendako_ingress.so" /libmendako_ingress.so
 
 # Stage 2: Build & publish .NET 11 backend
 FROM mcr.microsoft.com/dotnet/sdk:11.0 AS backend-build

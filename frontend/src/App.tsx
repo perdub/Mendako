@@ -30,6 +30,7 @@ import { ClientsPage } from './pages/ClientsPage';
 import { SniConnectionsPage } from './pages/SniConnectionsPage';
 import { SniProxyPage } from './pages/SniProxyPage';
 import { TunnelsPage } from './pages/TunnelsPage';
+import { ProxyScriptsPage } from './pages/ProxyScriptsPage';
 import { ScriptsPage } from './pages/ScriptsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { WikiPage } from './pages/WikiPage';
@@ -57,6 +58,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/sniproxy': 'SNI Proxy',
   '/sniconnections': 'SNI Connections',
   '/tunnels': 'Tunnels',
+  '/proxy-scripts': 'Proxy Scripts',
   '/scripts': 'Scripts',
   '/certificates': 'Certificates',
   '/logs': 'Logs',
@@ -475,6 +477,7 @@ export default function App() {
           <Route path="/sniproxy" element={<SniProxyPage serviceStatus={status} />} />
           <Route path="/sniconnections" element={<SniConnectionsPage />} />
           <Route path="/tunnels" element={<TunnelsPage serviceStatus={status} />} />
+          <Route path="/proxy-scripts" element={<ProxyScriptsPage />} />
           <Route
             path="/certificates"
             element={<CertificatesPage onCertificatesChanged={fetchAll} />}
