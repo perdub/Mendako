@@ -623,6 +623,14 @@ export interface ReissueIngressCaRequest {
   validityDays?: number;
 }
 
+export interface GeneratedEchKeyDto {
+  config_id: number;
+  public_name: string;
+  ech_config_base64: string;
+  ech_config_list_base64: string;
+  private_key_base64: string;
+}
+
 export interface IngressStatusDto {
   nativeLibraryLoaded: boolean;
   engineRunning: boolean;
@@ -1261,6 +1269,12 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    }),
+  generateEchKey: (publicName?: string, configId?: number) =>
+    requestJson<GeneratedEchKeyDto>('/api/ingress/ech/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ publicName, configId }),
     }),
   downloadIngressCaCert: async (): Promise<void> => {
     const response = await fetch('/api/ingress/ca/cert');

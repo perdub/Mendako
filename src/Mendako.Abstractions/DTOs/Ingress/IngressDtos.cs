@@ -162,6 +162,10 @@ namespace Mendako.DTOs
         string? CommonName = null,
         int ValidityDays = 3650);
 
+    public sealed record GenerateEchKeyRequest(
+        string? PublicName = null,
+        byte? ConfigId = null);
+
     public sealed record IngressRuntimeStatsDto(
         ulong ActiveTcpConns,
         ulong TotalTcpConns,

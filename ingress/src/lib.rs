@@ -352,6 +352,30 @@ pub unsafe extern "C" fn edge_get_roto_errors_json(handle: *mut EdgeHandle) -> *
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn edge_generate_ech_key_json(
+    public_name: *const c_char,
+    config_id: u8,
+    out_err: *mut *mut c_char,
+) -> *mut c_char {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let name = unsafe { read_c_str(public_name) }?;
+        let key = crate::ech::generate_ech_key(name, config_id)?;
+        serde_json::to_string(&key).map_err(|e| format!("Failed serializing ECH key JSON: {e}"))
+    }));
+    match res {
+        Ok(Ok(json)) => CString::new(json).map(CString::into_raw).unwrap_or(std::ptr::null_mut()),
+        Ok(Err(msg)) => {
+            unsafe { set_out_err(out_err, &msg) };
+            std::ptr::null_mut()
+        }
+        Err(_) => {
+            unsafe { set_out_err(out_err, "Rust panic caught in edge_generate_ech_key_json") };
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn edge_stop(handle: *mut EdgeHandle) {
     if handle.is_null() {
         return;

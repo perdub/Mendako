@@ -1456,9 +1456,44 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                   </div>
 
                   <div>
-                    <label htmlFor="mitm-ech-config-list" className="block text-[11px] text-zinc-400">
-                      ECH ConfigList (Base64)
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="mitm-ech-config-list" className="block text-[11px] text-zinc-400">
+                        ECH ConfigList (Base64)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const name = settings.mitmEchPublicName?.trim();
+                          if (!name) {
+                            setFeedback({ ok: false, text: 'Enter ECH Public Name first.' });
+                            return;
+                          }
+                          void api
+                            .generateEchKey(name)
+                            .then((res) => {
+                              setSettings({
+                                ...settings,
+                                mitmEchEnabled: true,
+                                mitmEchPublicName: res.public_name,
+                                mitmEchConfigListBase64: res.ech_config_list_base64,
+                              });
+                              setFeedback({
+                                ok: true,
+                                text: `Generated BoringSSL-validated ECH key (config_id=${res.config_id}). Click Save Settings to publish in DNS.`,
+                              });
+                            })
+                            .catch((err) =>
+                              setFeedback({
+                                ok: false,
+                                text: err instanceof Error ? err.message : 'ECH key generation failed.',
+                              }),
+                            );
+                        }}
+                        className="btn-secondary py-1 text-[11px]"
+                      >
+                        Generate ECH Key
+                      </button>
+                    </div>
                     <textarea
                       id="mitm-ech-config-list"
                       rows={2}

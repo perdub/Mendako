@@ -405,6 +405,32 @@ namespace Mendako.Controllers
             }
         }
 
+        [HttpPost("ech/generate")]
+        public async Task<ActionResult> GenerateEchKey(
+            [FromBody] GenerateEchKeyRequest? request,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var settings = await repository.GetSettingsAsync(cancellationToken).ConfigureAwait(false);
+                var publicName = string.IsNullOrWhiteSpace(request?.PublicName)
+                    ? settings.MitmEchPublicName
+                    : request.PublicName.Trim();
+                if (string.IsNullOrWhiteSpace(publicName))
+                {
+                    return BadRequest(new ApiErrorDto("ECH public name is required."));
+                }
+
+                var configId = request?.ConfigId ?? (byte)Random.Shared.Next(1, 255);
+                var json = edgeService.GenerateEchKeyJson(publicName, configId);
+                return Content(json, "application/json");
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
         [HttpGet("roto-scripts/errors")]
         public ActionResult GetRotoCompileErrors()
         {

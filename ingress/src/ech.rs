@@ -1,7 +1,126 @@
+use std::sync::Arc;
+
+use rama::tls::boring::{
+    core::{
+        pkey::{Id, PKey},
+        rand::rand_bytes,
+    },
+    server::{EchServerKey, EchServerKeys},
+};
+use serde::{Deserialize, Serialize};
+
 use crate::config::MitmConfig;
 
 const TLS_EXT_ENCRYPTED_CLIENT_HELLO: u16 = 0xfe0d;
 const ECH_CLIENT_HELLO_TYPE_OUTER: u8 = 0;
+
+/// Generated ECH keypair + DNS `ECHConfigList` (RFC 9460 SvcParamKey 5) ready for storage in RAM/DB.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneratedEchKey {
+    pub config_id: u8,
+    pub public_name: String,
+    /// Base64 of the single encoded `ECHConfig` (without list length prefix).
+    pub ech_config_base64: String,
+    /// Base64 of the encoded `ECHConfigList` (with 2-byte big-endian length prefix) for DNS `ech=`.
+    pub ech_config_list_base64: String,
+    /// Base64 of the raw 32-byte X25519 HPKE private key.
+    pub private_key_base64: String,
+}
+
+/// Generate a fresh X25519 ECH keypair, encode the RFC `ECHConfig` and `ECHConfigList`,
+/// and validate the result directly through BoringSSL (`EchServerKeys::new`).
+pub fn generate_ech_key(public_name: &str, config_id: u8) -> Result<GeneratedEchKey, String> {
+    let clean_name = public_name.trim().trim_end_matches('.');
+    if clean_name.is_empty() || clean_name.len() > 255 {
+        return Err("ECH public_name must be 1..=255 bytes".to_string());
+    }
+
+    let mut priv_key = [0u8; 32];
+    rand_bytes(&mut priv_key)
+        .map_err(|e| format!("BoringSSL rand_bytes failed: {e}"))?;
+
+    let pkey = PKey::private_key_from_raw_bytes(&priv_key, Id::X25519)
+        .map_err(|e| format!("Failed creating X25519 private key: {e}"))?;
+    let pub_key = pkey
+        .raw_public_key()
+        .map_err(|e| format!("Failed deriving X25519 public key: {e}"))?;
+
+    // Encode single ECHConfig (version 0xfe0d):
+    //   uint16 version (0xfe0d)
+    //   uint16 length
+    //   ECHConfigContents:
+    //     uint8 config_id
+    //     uint16 kem_id (0x0020 = DHKEM(X25519, HKDF-SHA256))
+    //     opaque public_key<1..2^16-1> (32 bytes)
+    //     HpkeSymmetricCipherSuite cipher_suites<4..2^16-4> (HKDF-SHA256 + AES-128-GCM, HKDF-SHA256 + ChaCha20-Poly1305)
+    //     uint8 maximum_name_length (64)
+    //     opaque public_name<1..255>
+    //     Extension extensions<0..2^16-1> (empty)
+    let mut contents = Vec::with_capacity(64 + clean_name.len());
+    contents.push(config_id);
+    contents.extend_from_slice(&0x0020u16.to_be_bytes()); // DHKEM(X25519, HKDF-SHA256)
+    contents.extend_from_slice(&(pub_key.len() as u16).to_be_bytes());
+    contents.extend_from_slice(&pub_key);
+    // cipher_suites: 2 entries * 4 bytes = 8 bytes
+    contents.extend_from_slice(&8u16.to_be_bytes());
+    contents.extend_from_slice(&0x0001u16.to_be_bytes()); // HKDF-SHA256
+    contents.extend_from_slice(&0x0001u16.to_be_bytes()); // AES-128-GCM
+    contents.extend_from_slice(&0x0001u16.to_be_bytes()); // HKDF-SHA256
+    contents.extend_from_slice(&0x0003u16.to_be_bytes()); // ChaCha20Poly1305
+    contents.push(64); // maximum_name_length
+    contents.push(clean_name.len() as u8);
+    contents.extend_from_slice(clean_name.as_bytes());
+    contents.extend_from_slice(&0u16.to_be_bytes()); // extensions length = 0
+
+    let mut single_config = Vec::with_capacity(4 + contents.len());
+    single_config.extend_from_slice(&TLS_EXT_ENCRYPTED_CLIENT_HELLO.to_be_bytes());
+    single_config.extend_from_slice(&(contents.len() as u16).to_be_bytes());
+    single_config.extend_from_slice(&contents);
+
+    // Validate directly inside BoringSSL via rama's EchServerKeys::new!
+    let server_keys = build_ech_server_keys(&single_config, &priv_key)?;
+    let config_list = server_keys.retry_configs();
+
+    Ok(GeneratedEchKey {
+        config_id,
+        public_name: clean_name.to_string(),
+        ech_config_base64: base64_encode(&single_config),
+        ech_config_list_base64: base64_encode(config_list),
+        private_key_base64: base64_encode(&priv_key),
+    })
+}
+
+/// Build and validate BoringSSL `EchServerKeys` from raw config + 32-byte X25519 private key.
+pub fn build_ech_server_keys(
+    single_config: &[u8],
+    private_key: &[u8],
+) -> Result<Arc<EchServerKeys>, String> {
+    EchServerKeys::new([EchServerKey::new(single_config, private_key, true)])
+        .map_err(|e| format!("BoringSSL ECH key validation failed: {e}"))
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = if chunk.len() > 1 { chunk[1] } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] } else { 0 };
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b2 & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
 
 /// Metadata extracted from a TLS `ClientHello` `encrypted_client_hello` (`0xfe0d`) extension.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,5 +334,16 @@ mod tests {
             ech_cover_fallback_target(&cfg, Some("chatgpt.com"), None),
             None
         );
+    }
+
+    #[test]
+    fn generates_boringssl_validated_ech_key_and_config_list() {
+        let key = generate_ech_key("ech.dns.kursovaya.cv", 0x77)
+            .expect("ECH key generation & BoringSSL validation failed");
+        assert_eq!(key.config_id, 0x77);
+        assert_eq!(key.public_name, "ech.dns.kursovaya.cv");
+        assert!(!key.ech_config_base64.is_empty());
+        assert!(!key.ech_config_list_base64.is_empty());
+        assert!(!key.private_key_base64.is_empty());
     }
 }

@@ -24,6 +24,7 @@ fn main() {
             "_edge_list_connections_json",
             "_edge_kill_connection",
             "_edge_get_roto_errors_json",
+            "_edge_generate_ech_key_json",
             "_edge_stop",
             "_edge_free_string",
         ] {

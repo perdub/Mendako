@@ -55,6 +55,9 @@ namespace Mendako.Services.Ingress
         [LibraryImport(LibraryName, EntryPoint = "edge_get_roto_errors_json")]
         public static partial nint GetRotoErrorsJson(nint handle);
 
+        [LibraryImport(LibraryName, EntryPoint = "edge_generate_ech_key_json", StringMarshalling = StringMarshalling.Utf8)]
+        public static partial nint GenerateEchKeyJson(string publicName, byte configId, out nint outError);
+
         [LibraryImport(LibraryName, EntryPoint = "edge_stop")]
         public static partial void Stop(nint handle);
 

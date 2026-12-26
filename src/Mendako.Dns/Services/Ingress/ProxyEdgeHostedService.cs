@@ -542,6 +542,24 @@ namespace Mendako.Services.Ingress
             return ProxyEdgeNative.ConsumeOwnedString(ProxyEdgeNative.GetRotoErrorsJson(handle)) ?? "{}";
         }
 
+        public string GenerateEchKeyJson(string publicName, byte configId = 1)
+        {
+            if (!_nativeAvailable)
+            {
+                throw new InvalidOperationException("Native library 'mendako_ingress' is not available.");
+            }
+
+            var ptr = ProxyEdgeNative.GenerateEchKeyJson(publicName, configId, out var errPtr);
+            if (ptr == 0)
+            {
+                var err = ProxyEdgeNative.ConsumeOwnedString(errPtr) ?? "Unknown ECH key generation error.";
+                throw new InvalidOperationException(err);
+            }
+
+            return ProxyEdgeNative.ConsumeOwnedString(ptr)
+                ?? throw new InvalidOperationException("Empty ECH key generation response.");
+        }
+
         public IPAddress? TryComputeIpv6Token(string? sni, long? unixTs = null)
         {
             var handle = Volatile.Read(ref _engineHandle);
