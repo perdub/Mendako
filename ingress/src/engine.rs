@@ -126,6 +126,9 @@ impl EdgeEngine {
         if let Err(err) = mitm.configure(&config.mitm) {
             error!(error = %err, "Failed initializing rama MITM relay");
         }
+        if let Err(err) = runtime.block_on(mitm.configure_quic(&config.mitm, &router, &resolver)) {
+            error!(error = %err, "Failed initializing rama QUIC/HTTP3 MITM relay");
+        }
         let connections = Arc::new(ConnectionRegistry::new());
 
         // Background auth whitelist expiration sweeper (30s)
@@ -190,6 +193,13 @@ impl EdgeEngine {
         self.mitm.roto_engine().reload(&config.roto_scripts);
         if let Err(err) = self.mitm.configure(&config.mitm) {
             error!(error = %err, "Failed reconfiguring rama MITM relay");
+        }
+        if let Err(err) = self.runtime.block_on(self.mitm.configure_quic(
+            &config.mitm,
+            &self.router,
+            &self.resolver,
+        )) {
+            error!(error = %err, "Failed reconfiguring rama QUIC/HTTP3 MITM relay");
         }
         self.router.store(Arc::new(table));
 
@@ -399,6 +409,7 @@ impl EdgeEngine {
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
+                            Arc::clone(&self.mitm),
                             self.telemetry.clone(),
                             accept_tracker.clone(),
                             accept_cancel.clone(),
@@ -424,6 +435,7 @@ impl EdgeEngine {
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
+                            Arc::clone(&self.mitm),
                             self.telemetry.clone(),
                             accept_tracker.clone(),
                             accept_cancel.clone(),

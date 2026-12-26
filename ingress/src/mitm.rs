@@ -59,6 +59,7 @@ use tracing::{info, warn};
 use crate::certs::LeafCertStore;
 use crate::config::{EdgeProtocol, MitmConfig, RouteDecision, RouterTable};
 use crate::ech::build_ech_server_keys_from_config;
+use crate::quic_mitm::QuicMitmRuntime;
 use crate::resolver::EdgeResolver;
 use crate::roto_engine::{RotoDecision, RotoEngine};
 use crate::rules::{
@@ -136,6 +137,7 @@ struct ActiveMitm {
 /// Rules and JS assets hot-reload lock-free via `ArcSwap<CompiledRulesEngine>`.
 pub struct MitmRuntime {
     active: ArcSwap<Option<ActiveMitm>>,
+    quic_mitm: ArcSwap<Option<Arc<QuicMitmRuntime>>>,
     ech_keys: ArcSwap<Option<Arc<EchServerKeys>>>,
     certs: LeafCertStore,
     rules: Arc<ArcSwap<CompiledRulesEngine>>,
@@ -157,12 +159,63 @@ impl MitmRuntime {
     pub fn new_with_certs(certs: LeafCertStore) -> Self {
         Self {
             active: ArcSwap::from_pointee(None),
+            quic_mitm: ArcSwap::from_pointee(None),
             ech_keys: ArcSwap::from_pointee(None),
             certs,
             rules: Arc::new(ArcSwap::from_pointee(CompiledRulesEngine::default())),
             roto: RotoEngine::new(),
             last_cfg: std::sync::Mutex::new(None),
         }
+    }
+
+    pub fn quic_mitm_addr(&self) -> Option<SocketAddr> {
+        self.quic_mitm
+            .load()
+            .as_ref()
+            .as_ref()
+            .and_then(|rt| rt.local_addr)
+    }
+
+    /// Starts or reloads the loopback `rama` QUIC/HTTP3 MITM listener.
+    /// Must be called from inside an active Tokio runtime.
+    pub async fn configure_quic(
+        &self,
+        cfg: &MitmConfig,
+        router: &Arc<ArcSwap<RouterTable>>,
+        resolver: &Arc<ArcSwap<EdgeResolver>>,
+    ) -> Result<(), String> {
+        if !cfg.enabled {
+            self.quic_mitm.store(Arc::new(None));
+            return Ok(());
+        }
+        let cert_pem = cfg.ca_cert_pem.as_deref().map(str::trim).unwrap_or("");
+        let key_pem = cfg.ca_key_pem.as_deref().map(str::trim).unwrap_or("");
+        if cert_pem.is_empty() || key_pem.is_empty() {
+            self.quic_mitm.store(Arc::new(None));
+            return Ok(());
+        }
+        let cache_capacity = cfg.leaf_cache_capacity.clamp(64, 65_536);
+        let leaf_ttl_days = cfg.leaf_ttl_days.clamp(1, 30);
+
+        if let Some(existing) = self.quic_mitm.load().as_ref()
+            && existing.ca_cert_pem == cert_pem
+            && existing.ca_key_pem == key_pem
+            && existing.cache_capacity == cache_capacity
+            && existing.leaf_ttl_days == leaf_ttl_days
+        {
+            return Ok(());
+        }
+
+        let started = QuicMitmRuntime::start(
+            cfg,
+            Arc::clone(&self.rules),
+            self.roto.clone(),
+            Arc::clone(router),
+            Arc::clone(resolver),
+        )
+        .await?;
+        self.quic_mitm.store(Arc::new(started.map(Arc::new)));
+        Ok(())
     }
 
     pub fn has_ech_keys(&self) -> bool {

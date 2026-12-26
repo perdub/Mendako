@@ -17,6 +17,7 @@ use tracing::{debug, info, warn};
 
 use crate::auth::ClientAuthStore;
 use crate::config::{EdgeProtocol, RouteDecision, RouteTargetMode, RouterTable};
+use crate::mitm::MitmRuntime;
 use crate::protocol::quic::{extract_initial_crypto_from_datagram, CryptoStreamReassembler};
 use crate::protocol::tls::ClientHelloParseResult;
 use crate::resolver::EdgeResolver;
@@ -84,6 +85,7 @@ pub fn spawn_quic_listener(
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
+    mitm: Arc<MitmRuntime>,
     telemetry: TelemetryHub,
     accept_tracker: TaskTracker,
     accept_cancel: CancellationToken,
@@ -174,6 +176,7 @@ pub fn spawn_quic_listener(
                             let router = Arc::clone(&router);
                             let resolver = Arc::clone(&resolver);
                             let auth = Arc::clone(&auth);
+                            let mitm = Arc::clone(&mitm);
                             let telemetry = telemetry.clone();
                             let sessions = Arc::clone(&sessions);
                             let in_flight = Arc::clone(&in_flight);
@@ -194,6 +197,7 @@ pub fn spawn_quic_listener(
                                     router,
                                     resolver,
                                     auth,
+                                    mitm,
                                     telemetry,
                                     sessions,
                                     in_flight,
@@ -227,6 +231,7 @@ async fn handle_client_quic_handshake(
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
+    mitm: Arc<MitmRuntime>,
     telemetry: TelemetryHub,
     sessions: Arc<DashMap<SocketAddr, Arc<UdpNatSession>>>,
     in_flight: Arc<DashMap<SocketAddr, Arc<PendingClientSlot>>>,
@@ -348,20 +353,32 @@ async fn handle_client_quic_handshake(
             target,
             host,
             port,
+            idle_timeout_secs,
+            require_auth,
             ..
         } => {
-            // QUIC/HTTP3 MITM is wired in Stage 7; drop QUIC so clients fall back to TCP/H2.
-            telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
-            telemetry.record_event(TrafficEvent {
-                protocol: "quic",
-                client: client_addr.to_string(),
-                server_name,
-                has_ech,
-                target: target.unwrap_or_else(|| format!("{host}:{port}")),
-                rule: rule_name,
-                status: "terminate_unavailable",
-            });
-            return;
+            if let Some(quic_mitm_addr) = mitm.quic_mitm_addr() {
+                (
+                    quic_mitm_addr.to_string(),
+                    None,
+                    format!("quic_mitm:{rule_name}"),
+                    Duration::from_secs(idle_timeout_secs.clamp(15, 86_400)).min(max_udp_idle),
+                    false,
+                    require_auth,
+                )
+            } else {
+                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+                telemetry.record_event(TrafficEvent {
+                    protocol: "quic",
+                    client: client_addr.to_string(),
+                    server_name,
+                    has_ech,
+                    target: target.unwrap_or_else(|| format!("{host}:{port}")),
+                    rule: rule_name,
+                    status: "terminate_unavailable",
+                });
+                return;
+            }
         }
         RouteDecision::Kestrel => {
             // Kestrel behind ingress serves HTTP/1.1+HTTP/2 on TCP; drop QUIC UDP so browser uses TCP :443 cleanly
