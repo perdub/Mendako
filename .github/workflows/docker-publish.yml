@@ -256,11 +256,17 @@ jobs:
             ICON="❌"
           fi
 
-          TAGS="${{ needs.build-and-push.outputs.tags }}"
-          if [ -z "$TAGS" ]; then
-            BRANCH_SLUG=$(echo "${{ github.ref_name }}" | tr '/_' '-' | tr -cd 'a-zA-Z0-9.-')
-            TAGS="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest-${BRANCH_SLUG}
-          ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest-${BRANCH_SLUG}-debug"
+          SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+          BRANCH_SLUG=$(echo "${{ github.ref_name }}" | tr '/_' '-' | tr -cd 'a-zA-Z0-9.-')
+          IMG="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
+          TAGS="${IMG}:latest-${BRANCH_SLUG}
+          ${IMG}:latest-${BRANCH_SLUG}-debug
+          ${IMG}:sha-${SHORT_SHA}
+          ${IMG}:sha-${SHORT_SHA}-debug"
+          if [ "${{ github.ref }}" = "refs/heads/master" ] || [ "${{ github.ref }}" = "refs/heads/dev" ]; then
+            TAGS="${TAGS}
+          ${IMG}:${VERSION}
+          ${IMG}:${VERSION}-debug"
           fi
 
           TEXT="${ICON} <b>${{ github.repository }}</b> (${{ github.ref_name }})
