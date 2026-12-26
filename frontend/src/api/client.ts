@@ -601,6 +601,11 @@ export interface IngressSettingsDto {
   mitmLeafTtlDays: number;
   mitmLeafCacheCapacity: number;
   mitmMirrorDomainSuffix: string | null;
+  mitmEchEnabled: boolean;
+  mitmEchPublicName: string | null;
+  mitmEchConfigListBase64: string | null;
+  mitmEchClientEnabled: boolean;
+  mitmEchFallbackAddress: string | null;
 }
 
 export interface IngressCaInfo {

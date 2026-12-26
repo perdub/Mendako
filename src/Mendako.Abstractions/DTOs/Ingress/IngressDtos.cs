@@ -99,7 +99,12 @@ namespace Mendako.DTOs
         string MitmEgressBrowserProfile = "default",
         int MitmLeafTtlDays = 14,
         int MitmLeafCacheCapacity = 4096,
-        string? MitmMirrorDomainSuffix = null);
+        string? MitmMirrorDomainSuffix = null,
+        bool MitmEchEnabled = false,
+        string? MitmEchPublicName = null,
+        string? MitmEchConfigListBase64 = null,
+        bool MitmEchClientEnabled = false,
+        string? MitmEchFallbackAddress = null);
 
     public sealed record UpdateIngressSettingsRequest(
         bool Enabled,
@@ -137,7 +142,12 @@ namespace Mendako.DTOs
         string MitmEgressBrowserProfile = "default",
         int MitmLeafTtlDays = 14,
         int MitmLeafCacheCapacity = 4096,
-        string? MitmMirrorDomainSuffix = null);
+        string? MitmMirrorDomainSuffix = null,
+        bool MitmEchEnabled = false,
+        string? MitmEchPublicName = null,
+        string? MitmEchConfigListBase64 = null,
+        bool MitmEchClientEnabled = false,
+        string? MitmEchFallbackAddress = null);
 
     public sealed record IngressCaInfoDto(
         bool HasCa,

@@ -54,6 +54,11 @@ namespace Mendako.Repositories
         public const string MitmLeafTtlDaysKey = "ingress_mitm_leaf_ttl_days";
         public const string MitmLeafCacheCapacityKey = "ingress_mitm_leaf_cache_cap";
         public const string MitmMirrorDomainSuffixKey = "ingress_mitm_mirror_suffix";
+        public const string MitmEchEnabledKey = "ingress_mitm_ech_enabled";
+        public const string MitmEchPublicNameKey = "ingress_mitm_ech_public_name";
+        public const string MitmEchConfigListBase64Key = "ingress_mitm_ech_config_list_b64";
+        public const string MitmEchClientEnabledKey = "ingress_mitm_ech_client_enabled";
+        public const string MitmEchFallbackAddressKey = "ingress_mitm_ech_fallback_addr";
         public const string MitmCaCertPemKey = "ingress_mitm_ca_cert_pem";
         public const string MitmCaKeyPemKey = "ingress_mitm_ca_key_pem";
         public const string MitmCaAlgKey = "ingress_mitm_ca_alg";
@@ -297,7 +302,12 @@ namespace Mendako.Repositories
                 MitmEgressBrowserProfile: NormalizeMitmBrowserProfile(ReadStr(map, MitmEgressBrowserProfileKey, "default")),
                 MitmLeafTtlDays: Math.Clamp(ReadInt(map, MitmLeafTtlDaysKey, 14), 1, 30),
                 MitmLeafCacheCapacity: Math.Clamp(ReadInt(map, MitmLeafCacheCapacityKey, 4096), 64, 65_536),
-                MitmMirrorDomainSuffix: map.TryGetValue(MitmMirrorDomainSuffixKey, out var msuf) && !string.IsNullOrWhiteSpace(msuf) ? msuf.Trim() : null);
+                MitmMirrorDomainSuffix: map.TryGetValue(MitmMirrorDomainSuffixKey, out var msuf) && !string.IsNullOrWhiteSpace(msuf) ? msuf.Trim() : null,
+                MitmEchEnabled: ReadBool(map, MitmEchEnabledKey, false),
+                MitmEchPublicName: map.TryGetValue(MitmEchPublicNameKey, out var echPub) && !string.IsNullOrWhiteSpace(echPub) ? echPub.Trim() : null,
+                MitmEchConfigListBase64: map.TryGetValue(MitmEchConfigListBase64Key, out var echCfg) && !string.IsNullOrWhiteSpace(echCfg) ? echCfg.Trim() : null,
+                MitmEchClientEnabled: ReadBool(map, MitmEchClientEnabledKey, false),
+                MitmEchFallbackAddress: map.TryGetValue(MitmEchFallbackAddressKey, out var echFb) && !string.IsNullOrWhiteSpace(echFb) ? echFb.Trim() : null);
         }
 
         public async Task<IngressSettingsDto> UpdateSettingsAsync(
@@ -344,6 +354,11 @@ namespace Mendako.Repositories
             await settingsRepository.Write(MitmLeafTtlDaysKey, Math.Clamp(request.MitmLeafTtlDays, 1, 30).ToString()).ConfigureAwait(false);
             await settingsRepository.Write(MitmLeafCacheCapacityKey, Math.Clamp(request.MitmLeafCacheCapacity, 64, 65_536).ToString()).ConfigureAwait(false);
             await settingsRepository.Write(MitmMirrorDomainSuffixKey, request.MitmMirrorDomainSuffix?.Trim() ?? string.Empty).ConfigureAwait(false);
+            await settingsRepository.Write(MitmEchEnabledKey, request.MitmEchEnabled ? "true" : "false").ConfigureAwait(false);
+            await settingsRepository.Write(MitmEchPublicNameKey, request.MitmEchPublicName?.Trim() ?? string.Empty).ConfigureAwait(false);
+            await settingsRepository.Write(MitmEchConfigListBase64Key, request.MitmEchConfigListBase64?.Trim() ?? string.Empty).ConfigureAwait(false);
+            await settingsRepository.Write(MitmEchClientEnabledKey, request.MitmEchClientEnabled ? "true" : "false").ConfigureAwait(false);
+            await settingsRepository.Write(MitmEchFallbackAddressKey, request.MitmEchFallbackAddress?.Trim() ?? string.Empty).ConfigureAwait(false);
 
             return await GetSettingsAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -535,6 +550,11 @@ namespace Mendako.Repositories
                     leaf_ttl_days = settings.MitmLeafTtlDays,
                     leaf_cache_capacity = settings.MitmLeafCacheCapacity,
                     mirror_domain_suffix = string.IsNullOrWhiteSpace(settings.MitmMirrorDomainSuffix) ? null : settings.MitmMirrorDomainSuffix,
+                    ech_enabled = settings.MitmEchEnabled,
+                    ech_public_name = string.IsNullOrWhiteSpace(settings.MitmEchPublicName) ? null : settings.MitmEchPublicName,
+                    ech_config_list_base64 = string.IsNullOrWhiteSpace(settings.MitmEchConfigListBase64) ? null : settings.MitmEchConfigListBase64,
+                    ech_client_enabled = settings.MitmEchClientEnabled,
+                    ech_fallback_address = string.IsNullOrWhiteSpace(settings.MitmEchFallbackAddress) ? null : settings.MitmEchFallbackAddress,
                     ca_cert_pem = caPair?.CertPem,
                     ca_key_pem = caPair?.KeyPem,
                 },

@@ -239,6 +239,10 @@ namespace Mendako.Scripts.Default.Dns
                 }
 
                 var echB64 = EchConfigBase64?.Trim();
+                if (string.IsNullOrEmpty(echB64) && UseIngressProxyTargets)
+                {
+                    echB64 = edgeService?.GetConfiguredEchConfigBase64()?.Trim();
+                }
                 if (!string.IsNullOrEmpty(echB64))
                 {
                     try

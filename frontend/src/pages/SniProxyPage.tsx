@@ -1379,7 +1379,103 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                     />
                     <span>Post-Quantum KEX (X25519MLKEM768)</span>
                   </label>
+                </div>
 
+                {/* Encrypted Client Hello (ECH) */}
+                <div className="space-y-3 rounded border border-[#2b2b2b] bg-[#141414] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h4 className="text-xs font-medium text-white">Encrypted Client Hello (ECH)</h4>
+                      <p className="mt-0.5 text-[11px] text-zinc-400">
+                        Automatically publishes <span className="font-mono text-zinc-200">ech=</span> (SvcParamKey 5) in DNS HTTPS records when enabled.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-4">
+                      <label className="inline-flex items-center gap-2 text-xs text-zinc-200">
+                        <input
+                          type="checkbox"
+                          checked={settings.mitmEchEnabled ?? false}
+                          onChange={(e) =>
+                            setSettings({ ...settings, mitmEchEnabled: e.target.checked })
+                          }
+                          className="h-3.5 w-3.5 accent-[var(--accent)]"
+                        />
+                        <span>ECH Enabled</span>
+                      </label>
+                      <label className="inline-flex items-center gap-2 text-xs text-zinc-200">
+                        <input
+                          type="checkbox"
+                          checked={settings.mitmEchClientEnabled ?? false}
+                          onChange={(e) =>
+                            setSettings({ ...settings, mitmEchClientEnabled: e.target.checked })
+                          }
+                          className="h-3.5 w-3.5 accent-[var(--accent)]"
+                        />
+                        <span>ECH Client Mode</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="mitm-ech-public-name" className="block text-[11px] text-zinc-400">
+                        ECH Public Name
+                      </label>
+                      <input
+                        id="mitm-ech-public-name"
+                        type="text"
+                        value={settings.mitmEchPublicName ?? ''}
+                        onChange={(e) =>
+                          setSettings({
+                            ...settings,
+                            mitmEchPublicName: e.target.value.trim() === '' ? null : e.target.value,
+                          })
+                        }
+                        placeholder="public.example.com"
+                        className="ui-input mt-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="mitm-ech-fallback-addr" className="block text-[11px] text-zinc-400">
+                        ECH Fallback Cover Address
+                      </label>
+                      <input
+                        id="mitm-ech-fallback-addr"
+                        type="text"
+                        value={settings.mitmEchFallbackAddress ?? ''}
+                        onChange={(e) =>
+                          setSettings({
+                            ...settings,
+                            mitmEchFallbackAddress: e.target.value.trim() === '' ? null : e.target.value,
+                          })
+                        }
+                        placeholder="host:port (optional cover target)"
+                        className="ui-input mt-1 font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="mitm-ech-config-list" className="block text-[11px] text-zinc-400">
+                      ECH ConfigList (Base64)
+                    </label>
+                    <textarea
+                      id="mitm-ech-config-list"
+                      rows={2}
+                      value={settings.mitmEchConfigListBase64 ?? ''}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          mitmEchConfigListBase64: e.target.value.trim() === '' ? null : e.target.value,
+                        })
+                      }
+                      placeholder="Base64-encoded RFC 9460 ECHConfigList"
+                      className="ui-input mt-1 font-mono text-[11px]"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end border-t border-[#2b2b2b] pt-3">
                   <button type="submit" disabled={savingSettings} className="btn-primary">
                     <Save className="h-3.5 w-3.5" aria-hidden="true" />
                     {savingSettings ? 'Saving...' : 'Save Settings'}

@@ -34,6 +34,7 @@ namespace Mendako.Services.Ingress
         private volatile bool _nativeAvailable;
         private volatile string? _lastError;
         private int _configuredAltPort;
+        private string? _configuredEchConfigBase64;
         private string? _lastAnyIpPrefix;
         private System.Diagnostics.Process? _ndppdProcess;
 
@@ -96,6 +97,7 @@ namespace Mendako.Services.Ingress
                 if (!settings.Enabled)
                 {
                     Volatile.Write(ref _configuredAltPort, 0);
+                    Volatile.Write(ref _configuredEchConfigBase64, null);
                     StopEngineUnsafe();
                     _lastError = null;
                     return;
@@ -103,6 +105,11 @@ namespace Mendako.Services.Ingress
 
                 var altPort = ParseEndpointPort(settings.AltQuicListen) ?? ParseEndpointPort(settings.AltTlsListen) ?? 0;
                 Volatile.Write(ref _configuredAltPort, altPort);
+
+                var echConfigB64 = settings.MitmEchEnabled && !string.IsNullOrWhiteSpace(settings.MitmEchConfigListBase64)
+                    ? settings.MitmEchConfigListBase64.Trim()
+                    : null;
+                Volatile.Write(ref _configuredEchConfigBase64, echConfigB64);
 
                 await EnsureIpv6AnyIpRouteAsync(settings, cancellationToken).ConfigureAwait(false);
 
@@ -471,6 +478,11 @@ namespace Mendako.Services.Ingress
         {
             var p = Volatile.Read(ref _configuredAltPort);
             return p is >= 1 and <= 65535 ? (ushort)p : null;
+        }
+
+        public string? GetConfiguredEchConfigBase64()
+        {
+            return Volatile.Read(ref _configuredEchConfigBase64);
         }
 
         public bool TryAllowClient(IPAddress clientIp, string? sni, int ttlSeconds = 300)
