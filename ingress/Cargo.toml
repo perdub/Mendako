@@ -43,3 +43,11 @@ lto = "fat"
 codegen-units = 1
 debug = 1
 strip = false
+
+[profile.fast-dev]
+inherits = "release"
+opt-level = 1
+lto = "thin"
+codegen-units = 16
+debug = 1
+strip = false

@@ -52,13 +52,13 @@ jobs:
       - name: Run cargo test
         run: cargo test --all-targets
 
-      - name: Build release cdylib
-        run: cargo build --release
+      - name: Build fast-dev cdylib
+        run: cargo build --profile fast-dev
 
       - name: Verify exported C ABI symbols
         run: |
           echo "Exported global symbols:"
-          nm -D --defined-only target/release/libmendako_ingress.so | awk '$2 == "T" { print $3 }' | sort | tee /tmp/exports.txt
+          nm -D --defined-only target/fast-dev/libmendako_ingress.so | awk '$2 == "T" { print $3 }' | sort | tee /tmp/exports.txt
           NON_EDGE=$(grep -v '^edge_' /tmp/exports.txt || true)
           if [ -n "$NON_EDGE" ]; then
             echo "::error::Unexpected non-edge_ exported symbols:"

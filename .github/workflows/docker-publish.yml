@@ -131,9 +131,11 @@ jobs:
       matrix:
         include:
           - configuration: Release
+            rust_profile: release
             suffix: ''
             cache_scope: build-release
           - configuration: Debug
+            rust_profile: fast-dev
             suffix: '-debug'
             cache_scope: build-debug
     outputs:
@@ -219,6 +221,7 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           build-args: |
             BUILD_CONFIGURATION=${{ matrix.configuration }}
+            RUST_PROFILE=${{ matrix.rust_profile }}
             APP_VERSION=${{ steps.app_version.outputs.version }}
             GIT_COMMIT=${{ github.sha }}
           tags: ${{ steps.meta.outputs.tags }}
