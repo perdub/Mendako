@@ -43,13 +43,13 @@ use rama::{
                 cert_issuer::{BoringMitmCertIssuerCacheConfig, InMemoryBoringMitmCertIssuer},
             },
             server::{
-                BoringServerConfigExt, DynamicIssuer, EchServerKeys, ServerCertIssuerData,
+                BoringServerConfigExt, EchServerKeys, ServerCertIssuerData,
                 TlsAcceptorService,
             },
         },
         server::{
-            CertificateIssuanceContext, DynamicCertIssuer, PeekTlsClientHelloService, ServerAuthData,
-            TlsServerConfig,
+            CertificateIdentity, CertificateIssuanceContext, DynamicCertIssuer,
+            PeekTlsClientHelloService, ServerAuthData, TlsServerConfig,
         },
     },
 };
@@ -336,7 +336,7 @@ impl MitmRuntime {
         };
         let tls_cfg = TlsServerConfig::new()
             .with_ech_keys(ech_keys)
-            .with_cert_issuer(ServerCertIssuerData::new(DynamicIssuer::new(issuer)));
+            .with_cert_issuer(ServerCertIssuerData::new(issuer));
         let acceptor = TlsAcceptorService::new(tls_cfg, CaptureTlsStreamService, true);
 
         let prefixed = PrefixedTcpStream::new(initial_bytes, client);
@@ -349,9 +349,9 @@ impl MitmRuntime {
             }
         };
 
-        let ech_accepted = client_tls.ssl().ech_accepted();
+        let ech_accepted = client_tls.ssl_ref().ech_accepted();
         let inner_sni = client_tls
-            .ssl()
+            .ssl_ref()
             .servername(NameType::HOST_NAME)
             .map(|s| s.to_string());
 
@@ -511,11 +511,11 @@ impl DynamicCertIssuer for StoreDynamicCertIssuer {
         &self,
         context: CertificateIssuanceContext,
     ) -> Result<ServerAuthData, BoxError> {
-        let host = context
-            .server_identity
-            .as_ref()
-            .map(|id| id.to_string())
-            .unwrap_or_else(|| "localhost".to_string());
+        let host = match context.server_identity.as_ref() {
+            Some(CertificateIdentity::Dns(d)) => d.as_str().to_string(),
+            Some(CertificateIdentity::Ip(ip)) => ip.to_string(),
+            None => "localhost".to_string(),
+        };
         let leaf = self.certs.get_or_issue(&host).map_err(BoxError::from)?;
         Ok(ServerAuthData::new(
             vec![CertificateDer::from(leaf.cert_der)],
