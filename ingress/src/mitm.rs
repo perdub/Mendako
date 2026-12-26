@@ -1,4 +1,3 @@
-use std::convert::Infallible;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,7 +44,7 @@ use crate::rules::{
 };
 
 type MitmBridge = BridgeIo<ServiceInput<TcpStream>, ServiceInput<TcpStream>>;
-type MitmBoxService = BoxService<MitmBridge, (), Infallible>;
+type MitmBoxService = BoxService<MitmBridge, (), BoxError>;
 
 struct ActiveMitm {
     _scope: Scope,
@@ -186,8 +185,11 @@ impl MitmRuntime {
         })?;
 
         let bridge = BridgeIo::io(ServiceInput::new(client), ServiceInput::new(upstream));
-        let _ = active.service.serve(bridge).await;
-        Ok(())
+        active
+            .service
+            .serve(bridge)
+            .await
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -512,9 +514,7 @@ fn build_active_mitm(
         PeekTlsClientHelloService::new(tls_mitm_relay.into_layer(maybe_http_relay.clone()))
             .with_fallback(maybe_http_relay);
 
-    let service = ConsumeErrLayer::trace_as_debug()
-        .into_layer(app_mitm_relay)
-        .boxed();
+    let service = app_mitm_relay.boxed();
 
     Ok(ActiveMitm {
         _scope: scope,
