@@ -502,6 +502,9 @@ mod tests {
             .set_min_proto_version(Some(SslVersion::TLS1_3))
             .unwrap();
         acceptor_builder
+            .set_max_proto_version(Some(SslVersion::TLS1_3))
+            .unwrap();
+        acceptor_builder
             .set_certificate(&X509::from_pem(cert.pem().as_bytes()).unwrap())
             .unwrap();
         acceptor_builder
@@ -528,6 +531,9 @@ mod tests {
         conn_builder.set_verify(SslVerifyMode::NONE);
         conn_builder
             .set_min_proto_version(Some(SslVersion::TLS1_3))
+            .unwrap();
+        conn_builder
+            .set_max_proto_version(Some(SslVersion::TLS1_3))
             .unwrap();
         let connector = conn_builder.build();
         let mut client_cfg = connector.configure().unwrap().verify_hostname(false);
