@@ -847,6 +847,12 @@ mod tests {
         if let Some(proto) = max_tls {
             acceptor_builder.set_max_proto_version(Some(proto)).unwrap();
         }
+        if alpn_wire.is_some() {
+            acceptor_builder.set_alpn_select_callback(|_, client_protos| {
+                rama::tls::boring::core::ssl::select_next_proto(b"\x08http/1.1", client_protos)
+                    .ok_or(rama::tls::boring::core::ssl::AlpnError::NOACK)
+            });
+        }
         let origin_acceptor = acceptor_builder.build();
 
         let origin_task = tokio::spawn(async move {
