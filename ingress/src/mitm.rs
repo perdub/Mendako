@@ -738,7 +738,7 @@ mod tests {
         let tcp = TcpStream::connect(proxy_addr).await.unwrap();
         let mut tls = tokio::time::timeout(
             Duration::from_secs(10),
-            boring_connect(client_cfg, "example.test", tcp),
+            boring_connect(client_cfg, Some("example.test"), tcp),
         )
         .await
         .expect("MITM TLS handshake timed out")
@@ -811,9 +811,9 @@ mod tests {
         builder.set_not_before(&Asn1Time::days_from_now(0).unwrap()).unwrap();
         builder.set_not_after(&Asn1Time::days_from_now(30).unwrap()).unwrap();
         let bc = BoringBc::new().critical().ca().build().unwrap();
-        builder.append_extension(bc).unwrap();
+        builder.append_extension(&bc).unwrap();
         let ku = KeyUsage::new().critical().key_cert_sign().crl_sign().build().unwrap();
-        builder.append_extension(ku).unwrap();
+        builder.append_extension(&ku).unwrap();
         builder.sign(&pkey, MessageDigest::sha256()).unwrap();
 
         let cert = builder.build();
@@ -910,7 +910,7 @@ mod tests {
         let tcp = TcpStream::connect(proxy_addr).await.unwrap();
         let mut tls = tokio::time::timeout(
             Duration::from_secs(10),
-            boring_connect(client_cfg, host, tcp),
+            boring_connect(client_cfg, Some(host), tcp),
         )
         .await
         .expect("MITM TLS handshake timed out")

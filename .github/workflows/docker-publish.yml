@@ -7,11 +7,6 @@ on:
       - main
       - dev
       - feat/rama-ingress
-  pull_request:
-    branches:
-      - main
-      - master
-      - dev
   release:
     types:
       - published
