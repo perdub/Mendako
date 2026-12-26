@@ -1,4 +1,6 @@
+use std::collections::HashSet;
 use std::io;
+use std::net::SocketAddr;
 use std::num::NonZeroU64;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -6,9 +8,11 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio_util::sync::CancellationToken;
 use rama::{
     Layer, Service, ServiceInput,
+    crypto::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
     error::BoxError,
     graceful::Scope,
     http::{
@@ -28,26 +32,39 @@ use rama::{
     service::BoxService,
     tls::{
         boring::{
-            core::{pkey::PKey, x509::X509},
+            core::{
+                pkey::PKey,
+                ssl::{NameType, SslConnector, SslMethod, SslVerifyMode, SslVersion},
+                tokio::connect as boring_connect,
+                x509::X509,
+            },
             proxy::{
                 TlsMitmRelay,
                 cert_issuer::{BoringMitmCertIssuerCacheConfig, InMemoryBoringMitmCertIssuer},
             },
+            server::{
+                BoringServerConfigExt, DynamicIssuer, EchServerKeys, ServerCertIssuerData,
+                TlsAcceptorService,
+            },
         },
-        server::PeekTlsClientHelloService,
+        server::{
+            CertificateIssuanceContext, DynamicCertIssuer, PeekTlsClientHelloService, ServerAuthData,
+            TlsServerConfig,
+        },
     },
 };
 use tokio::net::TcpStream;
 use tracing::{info, warn};
 
-use crate::config::MitmConfig;
+use crate::certs::LeafCertStore;
+use crate::config::{EdgeProtocol, MitmConfig, RouteDecision, RouterTable};
 use crate::ech::build_ech_server_keys_from_config;
+use crate::resolver::EdgeResolver;
 use crate::roto_engine::{RotoDecision, RotoEngine};
 use crate::rules::{
     CompiledProxyRule, CompiledRulesEngine, InjectPosition, ProxyRuleAction,
     inject_scripts_into_html,
 };
-use rama::tls::boring::server::EchServerKeys;
 
 type MitmBridge = BridgeIo<ServiceInput<PrefixedTcpStream>, ServiceInput<TcpStream>>;
 type MitmBoxService = BoxService<MitmBridge, (), BoxError>;
@@ -120,6 +137,7 @@ struct ActiveMitm {
 pub struct MitmRuntime {
     active: ArcSwap<Option<ActiveMitm>>,
     ech_keys: ArcSwap<Option<Arc<EchServerKeys>>>,
+    certs: LeafCertStore,
     rules: Arc<ArcSwap<CompiledRulesEngine>>,
     roto: RotoEngine,
     last_cfg: std::sync::Mutex<Option<MitmConfig>>,
@@ -133,9 +151,14 @@ impl Default for MitmRuntime {
 
 impl MitmRuntime {
     pub fn new() -> Self {
+        Self::new_with_certs(LeafCertStore::new())
+    }
+
+    pub fn new_with_certs(certs: LeafCertStore) -> Self {
         Self {
             active: ArcSwap::from_pointee(None),
             ech_keys: ArcSwap::from_pointee(None),
+            certs,
             rules: Arc::new(ArcSwap::from_pointee(CompiledRulesEngine::default())),
             roto: RotoEngine::new(),
             last_cfg: std::sync::Mutex::new(None),
@@ -169,6 +192,10 @@ impl MitmRuntime {
     pub fn configure(&self, cfg: &MitmConfig) -> Result<(), String> {
         if let Ok(mut g) = self.last_cfg.lock() {
             *g = Some(cfg.clone());
+        }
+
+        if let Err(err) = self.certs.configure(cfg) {
+            warn!(error = %err, "Failed configuring LeafCertStore inside MitmRuntime");
         }
 
         // Load & validate server-side ECH keys into RAM regardless of whether MITM CA changed.
@@ -284,6 +311,255 @@ impl MitmRuntime {
             .await
             .map_err(|e| e.to_string())
     }
+
+    /// Decrypts an incoming outer-ECH TLS ClientHello using BoringSSL `EchServerKeys`,
+    /// dynamically issues a leaf cert for the decrypted `inner_sni` from the Intermediate CA
+    /// in RAM, resolves the real route for `inner_sni`, connects upstream over TLS, and
+    /// relays decrypted HTTP/1.1 or HTTP/2 traffic bidirectionally.
+    pub async fn relay_ech_tcp(
+        &self,
+        client: TcpStream,
+        initial_bytes: Vec<u8>,
+        router: &Arc<ArcSwap<RouterTable>>,
+        resolver: &Arc<ArcSwap<EdgeResolver>>,
+        cancel: &CancellationToken,
+    ) -> Result<EchRelayOutcome, String> {
+        let Some(ech_keys) = self.ech_keys() else {
+            return Err("ECH server keys are not loaded".to_string());
+        };
+        if !self.certs.has_ca() {
+            return Err("MITM Intermediate CA is not configured for ECH leaf signing".to_string());
+        }
+
+        let issuer = StoreDynamicCertIssuer {
+            certs: self.certs.clone(),
+        };
+        let tls_cfg = TlsServerConfig::new()
+            .with_ech_keys(ech_keys)
+            .with_cert_issuer(ServerCertIssuerData::new(DynamicIssuer::new(issuer)));
+        let acceptor = TlsAcceptorService::new(tls_cfg, CaptureTlsStreamService, true);
+
+        let prefixed = PrefixedTcpStream::new(initial_bytes, client);
+        let mut client_tls = tokio::select! {
+            res = acceptor.serve(ServiceInput::new(prefixed)) => {
+                res.map_err(|e| format!("ECH TLS accept failed: {e}"))?
+            }
+            _ = cancel.cancelled() => {
+                return Err("Cancelled during ECH TLS handshake".to_string());
+            }
+        };
+
+        let ech_accepted = client_tls.ssl().ech_accepted();
+        let inner_sni = client_tls
+            .ssl()
+            .servername(NameType::HOST_NAME)
+            .map(|s| s.to_string());
+
+        if !ech_accepted {
+            let _ = client_tls.shutdown().await;
+            return Ok(EchRelayOutcome {
+                inner_sni,
+                target: "ech_rejected".to_string(),
+                rule: "ech_terminate".to_string(),
+                status: "ech_rejected",
+            });
+        }
+
+        let host_for_route = inner_sni.clone().ok_or_else(|| {
+            "ECH accepted but decrypted ClientHelloInner has no SNI".to_string()
+        })?;
+
+        let table = router.load_full();
+        let decision = table.resolve(EdgeProtocol::Tls, Some(&host_for_route), false);
+        let (rule_name, target_str, outbound_bind, connect_timeout_secs, public_only) =
+            match decision {
+                RouteDecision::Drop => {
+                    let _ = client_tls.shutdown().await;
+                    return Ok(EchRelayOutcome {
+                        inner_sni: Some(host_for_route),
+                        target: "drop".to_string(),
+                        rule: "drop".to_string(),
+                        status: "dropped",
+                    });
+                }
+                RouteDecision::Terminate {
+                    rule_name,
+                    target,
+                    host,
+                    port,
+                    outbound_bind,
+                    connect_timeout_secs,
+                    ..
+                } => (
+                    rule_name,
+                    target.unwrap_or_else(|| format!("{host}:{port}")),
+                    outbound_bind,
+                    connect_timeout_secs.max(1),
+                    false,
+                ),
+                RouteDecision::Upstream {
+                    rule_name,
+                    target,
+                    outbound_bind,
+                    connect_timeout_secs,
+                    ..
+                } => (
+                    rule_name,
+                    target,
+                    outbound_bind,
+                    connect_timeout_secs.max(1),
+                    false,
+                ),
+                RouteDecision::DynamicOrigin {
+                    rule_name,
+                    host,
+                    port,
+                    outbound_bind,
+                    connect_timeout_secs,
+                    ..
+                } => (
+                    rule_name,
+                    format!("{host}:{port}"),
+                    outbound_bind,
+                    connect_timeout_secs.max(1),
+                    true,
+                ),
+                RouteDecision::Kestrel => (
+                    "kestrel".to_string(),
+                    table.config.listeners.kestrel_https.clone(),
+                    None,
+                    5,
+                    false,
+                ),
+            };
+
+        let empty_blocked: HashSet<std::net::IpAddr> = HashSet::new();
+        let addrs = resolver
+            .load_full()
+            .resolve_target(&target_str, 443, public_only, &empty_blocked)
+            .await
+            .map_err(|e| format!("ECH upstream DNS resolve failed for '{target_str}': {e}"))?;
+
+        let connect_timeout = Duration::from_secs(connect_timeout_secs);
+        let upstream_tcp = connect_tcp_happy_eyeballs_ech(
+            &addrs,
+            outbound_bind.as_deref(),
+            connect_timeout,
+        )
+        .await
+        .map_err(|e| format!("ECH upstream TCP connect failed for '{target_str}': {e}"))?;
+
+        let mut conn_builder = SslConnector::builder(SslMethod::tls())
+            .map_err(|e| format!("BoringSSL connector builder failed: {e}"))?;
+        // In production verify upstream TLS cert unless explicitly running local loopback test.
+        #[cfg(test)]
+        conn_builder.set_verify(SslVerifyMode::NONE);
+        #[cfg(not(test))]
+        let _ = SslVerifyMode::NONE;
+        conn_builder
+            .set_min_proto_version(Some(SslVersion::TLS1_2))
+            .map_err(|e| format!("Failed setting upstream min TLS version: {e}"))?;
+        let connector = conn_builder.build();
+        let client_cfg = connector
+            .configure()
+            .map_err(|e| format!("BoringSSL connector configure failed: {e}"))?
+            .verify_hostname(cfg!(not(test)));
+
+        let mut upstream_tls = tokio::time::timeout(
+            connect_timeout,
+            boring_connect(client_cfg, Some(&host_for_route), upstream_tcp),
+        )
+        .await
+        .map_err(|_| format!("ECH upstream TLS handshake timeout for '{host_for_route}'"))?
+        .map_err(|e| format!("ECH upstream TLS handshake failed for '{host_for_route}': {e}"))?;
+
+        tokio::select! {
+            res = tokio::io::copy_bidirectional(&mut client_tls, &mut upstream_tls) => {
+                if let Err(err) = res {
+                    return Err(format!("ECH stream copy ended with error: {err}"));
+                }
+            }
+            _ = cancel.cancelled() => {}
+        }
+
+        let _ = client_tls.shutdown().await;
+        let _ = upstream_tls.shutdown().await;
+
+        Ok(EchRelayOutcome {
+            inner_sni: Some(host_for_route),
+            target: target_str,
+            rule: rule_name,
+            status: "ech_ok",
+        })
+    }
+}
+
+pub struct EchRelayOutcome {
+    pub inner_sni: Option<String>,
+    pub target: String,
+    pub rule: String,
+    pub status: &'static str,
+}
+
+#[derive(Clone)]
+struct StoreDynamicCertIssuer {
+    certs: LeafCertStore,
+}
+
+impl DynamicCertIssuer for StoreDynamicCertIssuer {
+    async fn issue_cert(
+        &self,
+        context: CertificateIssuanceContext,
+    ) -> Result<ServerAuthData, BoxError> {
+        let host = context
+            .server_identity
+            .as_ref()
+            .map(|id| id.to_string())
+            .unwrap_or_else(|| "localhost".to_string());
+        let leaf = self.certs.get_or_issue(&host).map_err(BoxError::from)?;
+        Ok(ServerAuthData::new(
+            vec![CertificateDer::from(leaf.cert_der)],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf.key_der)),
+        ))
+    }
+}
+
+#[derive(Clone)]
+struct CaptureTlsStreamService;
+
+impl<S> Service<S> for CaptureTlsStreamService
+where
+    S: Send + 'static,
+{
+    type Output = S;
+    type Error = BoxError;
+
+    async fn serve(&self, stream: S) -> Result<Self::Output, Self::Error> {
+        Ok(stream)
+    }
+}
+
+async fn connect_tcp_happy_eyeballs_ech(
+    addrs: &[SocketAddr],
+    outbound_bind: Option<&str>,
+    timeout: Duration,
+) -> io::Result<TcpStream> {
+    let mut last_err = io::Error::new(io::ErrorKind::NotFound, "No upstream addresses resolved");
+    for addr in addrs {
+        match crate::handlers::tcp_proxy::connect_tcp_with_options(
+            *addr,
+            outbound_bind,
+            timeout,
+            true,
+            true,
+        )
+        .await
+        {
+            Ok(sock) => return Ok(sock),
+            Err(err) => last_err = err,
+        }
+    }
+    Err(last_err)
 }
 
 #[derive(Clone)]

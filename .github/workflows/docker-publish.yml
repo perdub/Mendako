@@ -79,6 +79,18 @@ jobs:
       - name: Run cargo test
         run: cargo test --all-targets
 
+      - name: ECH Proxy E2E Test
+        run: |
+          echo "=== Running live EdgeEngine ECH decryption + cover fallback E2E test ==="
+          cargo test --lib ech_proxy_end_to_end_through_edge_engine -- --nocapture
+          echo "=== Checking curl ECH capability ==="
+          curl --version | head -n 3 || true
+          if curl --help all 2>/dev/null | grep -q -- '--ech'; then
+            echo "curl supports --ech"
+          else
+            echo "Note: stock Debian bookworm curl does not compile in --ech; real BoringSSL ECH client verified via EdgeEngine E2E above."
+          fi
+
       - name: Build fast-dev cdylib
         run: cargo build --profile fast-dev
 

@@ -120,7 +120,7 @@ impl EdgeEngine {
         if let Err(err) = certs.configure(&config.mitm) {
             error!(error = %err, "Failed configuring MITM Intermediate CA");
         }
-        let mitm = Arc::new(MitmRuntime::new());
+        let mitm = Arc::new(MitmRuntime::new_with_certs(certs.clone()));
         mitm.update_rules(CompiledRulesEngine::compile(&config.proxy_rules, &config.js_assets));
         mitm.roto_engine().reload(&config.roto_scripts);
         if let Err(err) = mitm.configure(&config.mitm) {
@@ -786,6 +786,230 @@ mod tests {
             let mut r2 = [0u8; 32];
             let n2 = tokio::time::timeout(Duration::from_secs(2), tcp2.read(&mut r2)).await.unwrap().unwrap();
             assert_eq!(&r2[..n2], b"AUTH_OK");
+        });
+
+        engine.stop();
+    }
+
+    #[test]
+    fn ech_proxy_end_to_end_through_edge_engine() {
+        use crate::ech::{base64_decode, generate_ech_key};
+        use rama::tls::boring::core::{
+            pkey::PKey,
+            ssl::{SslAcceptor, SslConnector, SslMethod, SslVerifyMode, SslVersion},
+            tokio::{accept as boring_accept, connect as boring_connect},
+            x509::X509,
+        };
+        use rcgen::{
+            BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
+            KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
+        };
+
+        let make_ca = || {
+            let mut params = CertificateParams::default();
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            let mut dn = DistinguishedName::new();
+            dn.push(DnType::CommonName, "Mendako ECH E2E CA");
+            params.distinguished_name = dn;
+            params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+            let cert = params.self_signed(&key).unwrap();
+            (cert.pem(), key.serialize_pem())
+        };
+        let make_origin_acceptor = |host: &str| {
+            let params = CertificateParams::new(vec![host.to_string()]).unwrap();
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+            let cert = params.self_signed(&key).unwrap();
+            let mut builder =
+                SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+            builder
+                .set_min_proto_version(Some(SslVersion::TLS1_3))
+                .unwrap();
+            builder
+                .set_max_proto_version(Some(SslVersion::TLS1_3))
+                .unwrap();
+            builder
+                .set_certificate(&X509::from_pem(cert.pem().as_bytes()).unwrap())
+                .unwrap();
+            builder
+                .set_private_key(
+                    &PKey::private_key_from_pem(key.serialize_pem().as_bytes()).unwrap(),
+                )
+                .unwrap();
+            builder.build()
+        };
+
+        let (ca_cert_pem, ca_key_pem) = make_ca();
+        let ech_key = generate_ech_key("ech.cover.test", 0x33).expect("generate ECH key");
+        let ech_config_list = base64_decode(&ech_key.ech_config_list_base64).unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (secret_port, cover_port) = rt.block_on(async {
+            // 1. Secret inner upstream server (should only be reached after ECH decryption)
+            let secret_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let secret_port = secret_listener.local_addr().unwrap().port();
+            let secret_acceptor = make_origin_acceptor("secret.inner.test");
+            tokio::spawn(async move {
+                if let Ok((tcp, _)) = secret_listener.accept().await
+                    && let Ok(mut tls) = boring_accept(&secret_acceptor, tcp).await
+                {
+                    let mut buf = [0u8; 2048];
+                    let _ = tls.read(&mut buf).await;
+                    let body = "ECH_INNER_OK";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = tls.write_all(resp.as_bytes()).await;
+                    let _ = tls.shutdown().await;
+                }
+            });
+
+            // 2. Cover fallback origin server (reached by plain probe with no ECH)
+            let cover_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let cover_port = cover_listener.local_addr().unwrap().port();
+            let cover_acceptor = make_origin_acceptor("ech.cover.test");
+            tokio::spawn(async move {
+                if let Ok((tcp, _)) = cover_listener.accept().await
+                    && let Ok(mut tls) = boring_accept(&cover_acceptor, tcp).await
+                {
+                    let mut buf = [0u8; 2048];
+                    let _ = tls.read(&mut buf).await;
+                    let body = "COVER_ORIGIN_OK";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = tls.write_all(resp.as_bytes()).await;
+                    let _ = tls.shutdown().await;
+                }
+            });
+
+            (secret_port, cover_port)
+        });
+
+        let proxy_tls_port = free_tcp_port();
+        let cfg = serde_json::json!({
+            "schema_version": 2,
+            "listeners": {
+                "http_listen": null,
+                "tls_listen": format!("127.0.0.1:{proxy_tls_port}"),
+                "quic_listen": null,
+                "kestrel_http": "127.0.0.1:5080",
+                "kestrel_https": "127.0.0.1:5443"
+            },
+            "mitm": {
+                "enabled": true,
+                "ca_cert_pem": ca_cert_pem,
+                "ca_key_pem": ca_key_pem,
+                "leaf_ttl_days": 7,
+                "leaf_cache_capacity": 64,
+                "ech_enabled": true,
+                "ech_public_name": "ech.cover.test",
+                "ech_config_base64": ech_key.ech_config_base64,
+                "ech_config_list_base64": ech_key.ech_config_list_base64,
+                "ech_private_key_base64": ech_key.private_key_base64,
+                "ech_fallback_address": format!("127.0.0.1:{cover_port}")
+            },
+            "sni_routes": [{
+                "id": "r-ech-inner",
+                "name": "ECH Inner Terminate",
+                "enabled": true,
+                "pattern": ".inner.test",
+                "protocols": ["tls"],
+                "target": format!("127.0.0.1:{secret_port}"),
+                "mode": "terminate"
+            }]
+        })
+        .to_string();
+
+        let sink = CallbackSink {
+            log_cb: None,
+            event_cb: None,
+            user_data: 0,
+        };
+        let engine = EdgeEngine::start(&cfg, sink).expect("EdgeEngine start failed");
+
+        rt.block_on(async {
+            // 1. Real ECH client -> EdgeEngine decrypts inner SNI = secret.inner.test -> proxies to secret origin
+            let mut conn_builder = SslConnector::builder(SslMethod::tls()).unwrap();
+            conn_builder.set_verify(SslVerifyMode::NONE);
+            conn_builder
+                .set_min_proto_version(Some(SslVersion::TLS1_3))
+                .unwrap();
+            conn_builder
+                .set_max_proto_version(Some(SslVersion::TLS1_3))
+                .unwrap();
+            let connector = conn_builder.build();
+            let mut ech_client_cfg = connector.configure().unwrap().verify_hostname(false);
+            ech_client_cfg
+                .set_ech_config_list(&ech_config_list)
+                .unwrap();
+
+            let tcp = TcpStream::connect(format!("127.0.0.1:{proxy_tls_port}"))
+                .await
+                .unwrap();
+            let mut tls = tokio::time::timeout(
+                Duration::from_secs(10),
+                boring_connect(ech_client_cfg, Some("secret.inner.test"), tcp),
+            )
+            .await
+            .expect("ECH proxy TLS handshake timed out")
+            .expect("ECH proxy TLS handshake failed");
+
+            assert!(
+                tls.ssl().ech_accepted(),
+                "Expected client to observe ECH accepted by EdgeEngine"
+            );
+            let issuer = format!("{:?}", tls.ssl().peer_certificate().unwrap().issuer_name());
+            assert!(
+                issuer.contains("Mendako ECH E2E CA"),
+                "Expected dynamically issued leaf cert from Mendako CA, got: {issuer}"
+            );
+
+            tls.write_all(
+                b"GET / HTTP/1.1\r\nHost: secret.inner.test\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            let mut resp = String::new();
+            let _ = tls.read_to_string(&mut resp).await;
+            assert!(
+                resp.contains("200 OK") && resp.contains("ECH_INNER_OK"),
+                "Unexpected ECH proxied response: {resp}"
+            );
+
+            // 2. Plain probe WITHOUT ECH hitting ech.cover.test -> transparent L4 fallback to cover origin
+            let plain_cfg = connector.configure().unwrap().verify_hostname(false);
+            let tcp2 = TcpStream::connect(format!("127.0.0.1:{proxy_tls_port}"))
+                .await
+                .unwrap();
+            let mut tls2 = tokio::time::timeout(
+                Duration::from_secs(10),
+                boring_connect(plain_cfg, Some("ech.cover.test"), tcp2),
+            )
+            .await
+            .expect("Cover fallback handshake timed out")
+            .expect("Cover fallback handshake failed");
+
+            let cover_issuer =
+                format!("{:?}", tls2.ssl().peer_certificate().unwrap().issuer_name());
+            assert!(
+                !cover_issuer.contains("Mendako ECH E2E CA"),
+                "Cover probe should reach real cover origin directly, got: {cover_issuer}"
+            );
+
+            tls2.write_all(b"GET / HTTP/1.1\r\nHost: ech.cover.test\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut resp2 = String::new();
+            let _ = tls2.read_to_string(&mut resp2).await;
+            assert!(
+                resp2.contains("200 OK") && resp2.contains("COVER_ORIGIN_OK"),
+                "Unexpected cover fallback response: {resp2}"
+            );
         });
 
         engine.stop();

@@ -315,6 +315,63 @@ async fn handle_tcp_connection(
             telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
             return;
         }
+
+        // Full server-side ECH decryption: if client sent outer ECH (0xfe0d) and our
+        // BoringSSL EchServerKeys are loaded, decrypt ClientHelloInner, issue a leaf
+        // cert for the decrypted inner SNI, resolve its real route, and relay over TLS.
+        if let Some(info) = ech_info.as_ref()
+            && info.is_outer
+            && table.config.mitm.ech_enabled
+            && mitm.has_ech_keys()
+        {
+            let conn_entry = connections.register(
+                protocol_label(protocol),
+                peer_addr.to_string(),
+                server_name.clone(),
+                "ech_terminate".to_string(),
+                "ech".to_string(),
+                &cancel,
+            );
+            let res = tokio::select! {
+                r = mitm.relay_ech_tcp(
+                    client,
+                    peek_buf.to_vec(),
+                    &router,
+                    &resolver,
+                    &conn_entry.cancel,
+                ) => r,
+                _ = conn_entry.cancel.cancelled() => Err("killed by operator".to_string()),
+            };
+            connections.unregister(conn_entry.id);
+
+            match res {
+                Ok(outcome) => {
+                    telemetry.record_event(TrafficEvent {
+                        protocol: protocol_label(protocol),
+                        client: peer_addr.to_string(),
+                        server_name: outcome.inner_sni.or(server_name),
+                        has_ech: true,
+                        target: outcome.target,
+                        rule: outcome.rule,
+                        status: outcome.status,
+                    });
+                }
+                Err(err) => {
+                    warn!(%peer_addr, outer_sni = ?server_name, error = %err, "ECH relay failed");
+                    telemetry.record_event(TrafficEvent {
+                        protocol: protocol_label(protocol),
+                        client: peer_addr.to_string(),
+                        server_name,
+                        has_ech: true,
+                        target: "ech_error".to_string(),
+                        rule: "ech_terminate".to_string(),
+                        status: "ech_error",
+                    });
+                }
+            }
+            telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+            return;
+        }
     }
 
     // Fast-path HTTP 301 redirect for multi-label mirror shortcuts:
