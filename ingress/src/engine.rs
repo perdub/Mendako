@@ -1014,4 +1014,250 @@ mod tests {
 
         engine.stop();
     }
+
+    #[test]
+    #[ignore = "Requires CURL_ECH_BIN pointing to curl built with --ech (runs in CI rust-check)"]
+    fn ech_proxy_with_real_curl_ech() {
+        use crate::ech::generate_ech_key;
+        use rama::tls::boring::core::{
+            pkey::PKey,
+            ssl::{SslAcceptor, SslMethod, SslVersion},
+            tokio::accept as boring_accept,
+            x509::X509,
+        };
+        use rcgen::{
+            BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
+            KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
+        };
+        use std::process::Command;
+
+        let curl_bin = std::env::var("CURL_ECH_BIN")
+            .unwrap_or_else(|_| "/usr/local/bin/curl-ech".to_string());
+        assert!(
+            std::path::Path::new(&curl_bin).exists(),
+            "CURL_ECH_BIN '{curl_bin}' does not exist"
+        );
+
+        let make_ca = || {
+            let mut params = CertificateParams::default();
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            let mut dn = DistinguishedName::new();
+            dn.push(DnType::CommonName, "Mendako Curl ECH CA");
+            params.distinguished_name = dn;
+            params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+            let cert = params.self_signed(&key).unwrap();
+            (cert.pem(), key.serialize_pem())
+        };
+        let make_origin_acceptor = |host: &str| {
+            let params = CertificateParams::new(vec![host.to_string()]).unwrap();
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+            let cert = params.self_signed(&key).unwrap();
+            let mut builder =
+                SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+            builder
+                .set_min_proto_version(Some(SslVersion::TLS1_3))
+                .unwrap();
+            builder
+                .set_max_proto_version(Some(SslVersion::TLS1_3))
+                .unwrap();
+            builder
+                .set_certificate(&X509::from_pem(cert.pem().as_bytes()).unwrap())
+                .unwrap();
+            builder
+                .set_private_key(
+                    &PKey::private_key_from_pem(key.serialize_pem().as_bytes()).unwrap(),
+                )
+                .unwrap();
+            builder.build()
+        };
+
+        let (ca_cert_pem, ca_key_pem) = make_ca();
+        let ech_key = generate_ech_key("ech.cover.test", 0x42).expect("generate ECH key");
+
+        let ca_path = std::env::temp_dir().join(format!(
+            "mendako-curl-ech-ca-{}.pem",
+            std::process::id()
+        ));
+        std::fs::write(&ca_path, &ca_cert_pem).expect("write temp CA cert");
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (secret_port, cover_port) = rt.block_on(async {
+            let secret_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let secret_port = secret_listener.local_addr().unwrap().port();
+            let secret_acceptor = make_origin_acceptor("secret.inner.test");
+            tokio::spawn(async move {
+                while let Ok((tcp, _)) = secret_listener.accept().await {
+                    let acc = secret_acceptor.clone();
+                    tokio::spawn(async move {
+                        if let Ok(mut tls) = boring_accept(&acc, tcp).await {
+                            let mut buf = [0u8; 4096];
+                            let _ = tls.read(&mut buf).await;
+                            let body = "CURL_ECH_INNER_OK";
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = tls.write_all(resp.as_bytes()).await;
+                            let _ = tls.shutdown().await;
+                        }
+                    });
+                }
+            });
+
+            let cover_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let cover_port = cover_listener.local_addr().unwrap().port();
+            let cover_acceptor = make_origin_acceptor("ech.cover.test");
+            tokio::spawn(async move {
+                while let Ok((tcp, _)) = cover_listener.accept().await {
+                    let acc = cover_acceptor.clone();
+                    tokio::spawn(async move {
+                        if let Ok(mut tls) = boring_accept(&acc, tcp).await {
+                            let mut buf = [0u8; 4096];
+                            let _ = tls.read(&mut buf).await;
+                            let body = "CURL_COVER_ORIGIN_OK";
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = tls.write_all(resp.as_bytes()).await;
+                            let _ = tls.shutdown().await;
+                        }
+                    });
+                }
+            });
+
+            (secret_port, cover_port)
+        });
+
+        let proxy_tls_port = free_tcp_port();
+        let cfg = serde_json::json!({
+            "schema_version": 2,
+            "listeners": {
+                "http_listen": null,
+                "tls_listen": format!("127.0.0.1:{proxy_tls_port}"),
+                "quic_listen": null,
+                "kestrel_http": "127.0.0.1:5080",
+                "kestrel_https": "127.0.0.1:5443"
+            },
+            "mitm": {
+                "enabled": true,
+                "ca_cert_pem": ca_cert_pem,
+                "ca_key_pem": ca_key_pem,
+                "leaf_ttl_days": 7,
+                "leaf_cache_capacity": 64,
+                "ech_enabled": true,
+                "ech_public_name": "ech.cover.test",
+                "ech_config_base64": ech_key.ech_config_base64,
+                "ech_config_list_base64": ech_key.ech_config_list_base64,
+                "ech_private_key_base64": ech_key.private_key_base64,
+                "ech_fallback_address": format!("127.0.0.1:{cover_port}")
+            },
+            "sni_routes": [{
+                "id": "r-curl-ech",
+                "name": "Curl ECH Inner Terminate",
+                "enabled": true,
+                "pattern": ".inner.test",
+                "protocols": ["tls"],
+                "target": format!("127.0.0.1:{secret_port}"),
+                "mode": "terminate"
+            }]
+        })
+        .to_string();
+
+        let sink = CallbackSink {
+            log_cb: None,
+            event_cb: None,
+            user_data: 0,
+        };
+        let engine = EdgeEngine::start(&cfg, sink).expect("EdgeEngine start failed");
+
+        // 1. Real curl-ech with strict --ech hard + ecl:<base64> and real CA verification (--cacert)
+        let ech_arg = format!("ecl:{}", ech_key.ech_config_list_base64);
+        let resolve_inner = format!("secret.inner.test:{proxy_tls_port}:127.0.0.1");
+        let url_inner = format!("https://secret.inner.test:{proxy_tls_port}/");
+
+        let out_ech = Command::new(&curl_bin)
+            .args([
+                "-v",
+                "-sS",
+                "--noproxy",
+                "*",
+                "--max-time",
+                "10",
+                "--http1.1",
+                "--cacert",
+                ca_path.to_str().unwrap(),
+                "--resolve",
+                &resolve_inner,
+                "--ech",
+                &ech_arg,
+                "--ech",
+                "hard",
+                &url_inner,
+            ])
+            .output()
+            .expect("failed to execute curl-ech");
+
+        let stdout_ech = String::from_utf8_lossy(&out_ech.stdout);
+        let stderr_ech = String::from_utf8_lossy(&out_ech.stderr);
+        println!("=== curl-ech ECH stdout ===\n{stdout_ech}");
+        println!("=== curl-ech ECH stderr ===\n{stderr_ech}");
+
+        assert!(
+            out_ech.status.success(),
+            "curl-ech with --ech hard failed (exit {:?}):\n{stderr_ech}",
+            out_ech.status.code()
+        );
+        assert!(
+            stdout_ech.contains("CURL_ECH_INNER_OK"),
+            "Expected CURL_ECH_INNER_OK from secret upstream, got: {stdout_ech}"
+        );
+        let stderr_lower = stderr_ech.to_ascii_lowercase();
+        assert!(
+            stderr_lower.contains("ech:") && (stderr_lower.contains("succeeded") || stderr_lower.contains("accepted")),
+            "Expected curl-ech verbose output to confirm ECH succeeded/accepted:\n{stderr_ech}"
+        );
+
+        // 2. Plain curl-ech WITHOUT ECH hitting ech.cover.test -> transparent L4 fallback to cover origin
+        let resolve_cover = format!("ech.cover.test:{proxy_tls_port}:127.0.0.1");
+        let url_cover = format!("https://ech.cover.test:{proxy_tls_port}/");
+
+        let out_cover = Command::new(&curl_bin)
+            .args([
+                "-v",
+                "-sS",
+                "--noproxy",
+                "*",
+                "--max-time",
+                "10",
+                "--http1.1",
+                "-k",
+                "--resolve",
+                &resolve_cover,
+                &url_cover,
+            ])
+            .output()
+            .expect("failed to execute curl-ech for cover fallback");
+
+        let stdout_cover = String::from_utf8_lossy(&out_cover.stdout);
+        let stderr_cover = String::from_utf8_lossy(&out_cover.stderr);
+        println!("=== curl-ech cover fallback stdout ===\n{stdout_cover}");
+        println!("=== curl-ech cover fallback stderr ===\n{stderr_cover}");
+
+        assert!(
+            out_cover.status.success(),
+            "curl-ech cover fallback failed (exit {:?}):\n{stderr_cover}",
+            out_cover.status.code()
+        );
+        assert!(
+            stdout_cover.contains("CURL_COVER_ORIGIN_OK"),
+            "Expected CURL_COVER_ORIGIN_OK from cover origin, got: {stdout_cover}"
+        );
+
+        let _ = std::fs::remove_file(&ca_path);
+        engine.stop();
+    }
 }

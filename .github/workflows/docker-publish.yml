@@ -59,8 +59,21 @@ jobs:
       - name: Install native build dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends cmake clang libclang-dev pkg-config binutils
+          apt-get install -y --no-install-recommends cmake clang libclang-dev pkg-config binutils curl ca-certificates xz-utils
           rm -rf /var/lib/apt/lists/*
+
+      - name: Install static curl with ECH support
+        run: |
+          set -euo pipefail
+          CURL_VER="8.24.0"
+          curl -fsSL -o /tmp/curl-static.tar.xz \
+            "https://github.com/stunnel/static-curl/releases/download/${CURL_VER}/curl-linux-x86_64-musl-${CURL_VER}.tar.xz"
+          tar -xJf /tmp/curl-static.tar.xz -C /tmp
+          mv /tmp/curl /usr/local/bin/curl-ech
+          chmod +x /usr/local/bin/curl-ech
+          rm -f /tmp/curl-static.tar.xz
+          /usr/local/bin/curl-ech -V
+          /usr/local/bin/curl-ech --help all | grep -i -- '--ech'
 
       - name: Cache Cargo registry and target
         uses: actions/cache@v4
@@ -79,17 +92,15 @@ jobs:
       - name: Run cargo test
         run: cargo test --all-targets
 
-      - name: ECH Proxy E2E Test
+      - name: ECH Proxy E2E Test (real curl-ech)
+        env:
+          CURL_ECH_BIN: /usr/local/bin/curl-ech
         run: |
-          echo "=== Running live EdgeEngine ECH decryption + cover fallback E2E test ==="
+          set -euo pipefail
+          echo "=== Running EdgeEngine ECH proxy E2E test with BoringSSL client ==="
           cargo test --lib ech_proxy_end_to_end_through_edge_engine -- --nocapture
-          echo "=== Checking curl ECH capability ==="
-          curl --version | head -n 3 || true
-          if curl --help all 2>/dev/null | grep -q -- '--ech'; then
-            echo "curl supports --ech"
-          else
-            echo "Note: stock Debian bookworm curl does not compile in --ech; real BoringSSL ECH client verified via EdgeEngine E2E above."
-          fi
+          echo "=== Running EdgeEngine ECH proxy E2E test with REAL curl-ech (--ech hard --ech ecl:...) ==="
+          cargo test --lib ech_proxy_with_real_curl_ech -- --ignored --nocapture
 
       - name: Build fast-dev cdylib
         run: cargo build --profile fast-dev
