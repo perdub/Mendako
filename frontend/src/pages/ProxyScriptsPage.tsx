@@ -224,10 +224,66 @@ const registerRotoLanguage: BeforeMount = (monaco) => {
       ],
     },
   });
+
+  monaco.languages.registerCompletionItemProvider('roto', {
+    triggerCharacters: ['.', ' '],
+    provideCompletionItems: (model: Parameters<typeof monaco.editor.createModel>[0] extends never ? never : any, position: any) => {
+      const word = model.getWordUntilPosition(position);
+      const range = {
+        startLineNumber: position.lineNumber,
+        endLineNumber: position.lineNumber,
+        startColumn: word.startColumn,
+        endColumn: word.endColumn,
+      };
+      const suggestions = [
+        {
+          label: 'fn allow',
+          kind: monaco.languages.CompletionItemKind.Snippet,
+          insertText: 'fn allow(url: String) -> bool {\n  !url.contains("${1:/admin}")\n}',
+          insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+          documentation: 'Block request (403) when returning false',
+          range,
+        },
+        {
+          label: 'fn rewrite',
+          kind: monaco.languages.CompletionItemKind.Snippet,
+          insertText: 'fn rewrite(url: String) -> String {\n  "${1:/new-path}"\n}',
+          insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+          documentation: 'Return /path to rewrite or https://... to 302 redirect',
+          range,
+        },
+        ...['contains', 'starts_with', 'ends_with', 'len', 'is_empty'].map((m) => ({
+          label: m,
+          kind: monaco.languages.CompletionItemKind.Method,
+          insertText: m === 'len' || m === 'is_empty' ? `${m}()` : `${m}("\${1}")`,
+          insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+          range,
+        })),
+        ...['String', 'bool', 'u8', 'u16', 'u32', 'u64', 'i32', 'i64', 'IpAddr', 'Prefix', 'Option', 'Result', 'List'].map((t) => ({
+          label: t,
+          kind: monaco.languages.CompletionItemKind.TypeParameter,
+          insertText: t,
+          range,
+        })),
+        ...['fn', 'let', 'const', 'if', 'else', 'match', 'return', 'true', 'false', 'accept', 'reject', 'filter', 'filtermap'].map((kw) => ({
+          label: kw,
+          kind: monaco.languages.CompletionItemKind.Keyword,
+          insertText: kw,
+          range,
+        })),
+      ];
+      return { suggestions };
+    },
+  });
 };
 
-export function ProxyScriptsPage() {
-  const [activeTab, setActiveTab] = useState<ProxyScriptsTab>('rules');
+export function ProxyScriptsPage({ fixedTab }: { fixedTab?: ProxyScriptsTab } = {}) {
+  const [activeTab, setActiveTab] = useState<ProxyScriptsTab>(fixedTab ?? 'rules');
+  useEffect(() => {
+    if (fixedTab) {
+      setActiveTab(fixedTab);
+    }
+  }, [fixedTab]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -739,6 +795,7 @@ export function ProxyScriptsPage() {
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#1e1e1e]">
       {/* Tab bar & refresh */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2b2b2b] bg-[#181818] px-4 py-2">
+        {!fixedTab ? (
         <div className="flex items-center gap-1">
           <button
             type="button"
@@ -804,6 +861,14 @@ export function ProxyScriptsPage() {
             </span>
           </button>
         </div>
+        ) : (
+          <div className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+            {fixedTab === 'rules' && 'Proxy Rules'}
+            {fixedTab === 'js_assets' && 'JS Assets (*.internal-proxy)'}
+            {fixedTab === 'roto_scripts' && 'Roto Scripts (Cranelift JIT)'}
+            {fixedTab === 'connections' && 'Live MITM Connections'}
+          </div>
+        )}
 
         <button
           type="button"

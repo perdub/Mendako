@@ -58,6 +58,10 @@ const ROUTE_TITLES: Record<string, string> = {
   '/sniproxy': 'SNI Proxy',
   '/sniconnections': 'SNI Connections',
   '/tunnels': 'Tunnels',
+  '/proxy-rules': 'Proxy Rules',
+  '/js-assets': 'JS Assets',
+  '/roto-scripts': 'Roto Scripts',
+  '/live-connections': 'Live Connections',
   '/proxy-scripts': 'Proxy Scripts',
   '/scripts': 'Scripts',
   '/certificates': 'Certificates',
@@ -477,6 +481,10 @@ export default function App() {
           <Route path="/sniproxy" element={<SniProxyPage serviceStatus={status} />} />
           <Route path="/sniconnections" element={<SniConnectionsPage />} />
           <Route path="/tunnels" element={<TunnelsPage serviceStatus={status} />} />
+          <Route path="/proxy-rules" element={<ProxyScriptsPage fixedTab="rules" />} />
+          <Route path="/js-assets" element={<ProxyScriptsPage fixedTab="js_assets" />} />
+          <Route path="/roto-scripts" element={<ProxyScriptsPage fixedTab="roto_scripts" />} />
+          <Route path="/live-connections" element={<ProxyScriptsPage fixedTab="connections" />} />
           <Route path="/proxy-scripts" element={<ProxyScriptsPage />} />
           <Route
             path="/certificates"
