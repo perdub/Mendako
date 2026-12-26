@@ -497,7 +497,8 @@ mod tests {
         let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
         let cert = params.self_signed(&key).unwrap();
 
-        let mut acceptor_builder = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+        let mut acceptor_builder =
+            SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
         acceptor_builder
             .set_min_proto_version(Some(SslVersion::TLS1_3))
             .unwrap();
