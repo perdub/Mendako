@@ -231,7 +231,6 @@ mod tests {
         entry.bytes_rx.store(60, Ordering::Relaxed);
         assert!(!apply_degradation(&entry, 10).await);
     }
-    use super::*;
 
     #[test]
     fn registers_snapshots_and_kills_connection() {

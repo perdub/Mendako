@@ -152,7 +152,6 @@ mod tests {
             "sid=abc; Path=/; HttpOnly; Secure"
         );
     }
-    use super::*;
 
     #[test]
     fn parses_shortcut_and_canonical_mirror_hosts() {

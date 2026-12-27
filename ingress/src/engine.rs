@@ -5,7 +5,7 @@ use arc_swap::ArcSwap;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::auth::ClientAuthStore;
 use crate::certs::LeafCertStore;
@@ -1477,7 +1477,7 @@ mod tests {
             ),
             0
         );
-        assert!(entry.throttled.load(Ordering::Relaxed));
+        assert!(entry.throttled.load(std::sync::atomic::Ordering::Relaxed));
 
         engine.stop();
     }
