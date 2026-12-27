@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_util::sync::CancellationToken;
 use rama::{
     Layer, Service, ServiceInput,
@@ -518,7 +518,7 @@ impl MitmRuntime {
             .map_err(|e| format!("BoringSSL connector configure failed: {e}"))?
             .verify_hostname(cfg!(not(test)));
 
-        let mut upstream_tls = tokio::time::timeout(
+        let upstream_tls = tokio::time::timeout(
             connect_timeout,
             boring_connect(client_cfg, Some(&host_for_route), upstream_tcp),
         )
@@ -526,17 +526,36 @@ impl MitmRuntime {
         .map_err(|_| format!("ECH upstream TLS handshake timeout for '{host_for_route}'"))?
         .map_err(|e| format!("ECH upstream TLS handshake failed for '{host_for_route}': {e}"))?;
 
-        tokio::select! {
-            res = tokio::io::copy_bidirectional(&mut client_tls, &mut upstream_tls) => {
-                if let Err(err) = res {
-                    return Err(format!("ECH stream copy ended with error: {err}"));
-                }
-            }
-            _ = cancel.cancelled() => {}
-        }
+        let scope = Scope::new().with_grace(Duration::from_secs(15));
+        let weak_scope = scope.clone_weak();
+        let http_mitm_relay = HttpMitmRelay::new(weak_scope.clone()).with_http_middleware((
+            ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
+            MapResponseBodyLayer::new_boxed_streaming_body(),
+            StreamCompressionLayer::new()
+                .with_compress_predicate(MirrorDecompressed::new())
+                .with_enforce_not_acceptable(false),
+            RulesMiddlewareLayer {
+                rules: Arc::clone(&self.rules),
+                roto: self.roto.clone(),
+            },
+            MapResponseBodyLayer::new_boxed_streaming_body(),
+            DecompressionLayer::new()
+                .with_insert_accept_encoding_header(false)
+                .with_tolerate_decode_errors(true),
+            ArcLayer::new(),
+        ));
+        let maybe_http_relay = HttpPeekRouter::new(http_mitm_relay).with_fallback(
+            MapOutputLayer::new(drop).into_layer(IoForwardService::new(weak_scope)),
+        );
 
-        let _ = client_tls.shutdown().await;
-        let _ = upstream_tls.shutdown().await;
+        let bridge = BridgeIo::io(ServiceInput::new(client_tls), ServiceInput::new(upstream_tls));
+        let relay_res = tokio::select! {
+            res = maybe_http_relay.serve(bridge) => res.map(|_| ()).map_err(|e| e.to_string()),
+            _ = cancel.cancelled() => Ok(()),
+        };
+        if let Err(err) = relay_res {
+            return Err(format!("ECH HTTP MITM relay ended with error: {err}"));
+        }
 
         Ok(EchRelayOutcome {
             inner_sni: Some(host_for_route),

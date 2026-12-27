@@ -1175,6 +1175,17 @@ mod tests {
                 "protocols": ["tls"],
                 "target": format!("127.0.0.1:{secret_port}"),
                 "mode": "terminate"
+            }],
+            "proxy_rules": [{
+                "id": "pr-ech-hdr",
+                "name": "ECH MITM Header",
+                "enabled": true,
+                "priority": 1,
+                "host_pattern": "secret\\.inner\\.test$",
+                "action": "modify",
+                "set_response_headers": {
+                    "x-mendako-ech-mitm": "1"
+                }
             }]
         })
         .to_string();
@@ -1194,6 +1205,7 @@ mod tests {
         let out_ech = Command::new(&curl_bin)
             .args([
                 "-v",
+                "-i",
                 "-sS",
                 "--noproxy",
                 "*",
@@ -1227,6 +1239,10 @@ mod tests {
             stdout_ech.contains("CURL_ECH_INNER_OK"),
             "Expected CURL_ECH_INNER_OK from secret upstream, got: {stdout_ech}"
         );
+        assert!(
+            stdout_ech.to_ascii_lowercase().contains("x-mendako-ech-mitm: 1"),
+            "Expected MITM-injected header x-mendako-ech-mitm: 1 through ECH relay, got:\n{stdout_ech}"
+        );
         let stderr_lower = stderr_ech.to_ascii_lowercase();
         assert!(
             stderr_lower.contains("ech:") && (stderr_lower.contains("succeeded") || stderr_lower.contains("accepted")),
@@ -1240,6 +1256,7 @@ mod tests {
         let out_cover = Command::new(&curl_bin)
             .args([
                 "-v",
+                "-i",
                 "-sS",
                 "--noproxy",
                 "*",
