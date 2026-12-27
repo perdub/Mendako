@@ -1289,4 +1289,131 @@ mod tests {
         let _ = std::fs::remove_file(&ca_path);
         engine.stop();
     }
+
+    #[test]
+    fn ech_grease_on_non_public_name_routes_to_kestrel_not_ech_acceptor() {
+        use crate::ech::generate_ech_key;
+        use rcgen::{
+            BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
+            KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
+        };
+
+        let mut ca_params = CertificateParams::default();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, "Mendako GREASE Test CA");
+        ca_params.distinguished_name = dn;
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let ca_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+        let ech_key = generate_ech_key("ya.ru", 0x61).expect("generate ECH key");
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let kestrel_port = rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                while let Ok((mut s, _)) = listener.accept().await {
+                    let mut buf = [0u8; 2048];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    if n > 0 {
+                        let _ = s.write_all(b"KESTREL_OK").await;
+                    }
+                }
+            });
+            port
+        });
+
+        let proxy_tls_port = free_tcp_port();
+        let cfg = serde_json::json!({
+            "schema_version": 2,
+            "listeners": {
+                "http_listen": null,
+                "tls_listen": format!("127.0.0.1:{proxy_tls_port}"),
+                "quic_listen": null,
+                "kestrel_http": "127.0.0.1:5080",
+                "kestrel_https": format!("127.0.0.1:{kestrel_port}")
+            },
+            "mitm": {
+                "enabled": true,
+                "ca_cert_pem": ca_cert.pem(),
+                "ca_key_pem": ca_key.serialize_pem(),
+                "leaf_ttl_days": 7,
+                "leaf_cache_capacity": 64,
+                "ech_enabled": true,
+                "ech_public_name": "ya.ru",
+                "ech_config_base64": ech_key.ech_config_base64,
+                "ech_config_list_base64": ech_key.ech_config_list_base64,
+                "ech_private_key_base64": ech_key.private_key_base64
+            },
+            "sni_routes": []
+        })
+        .to_string();
+
+        let sink = CallbackSink {
+            log_cb: None,
+            event_cb: None,
+            user_data: 0,
+        };
+        let engine = EdgeEngine::start(&cfg, sink).expect("EdgeEngine start failed");
+
+        rt.block_on(async {
+            // Build a TLS ClientHello with SNI=dns.kursovaya.cv + synthetic outer ECH (0xfe0d, type=0)
+            // simulating browser ECH GREASE hitting the admin panel.
+            let host = b"dns.kursovaya.cv";
+            let mut sni_ext = Vec::new();
+            sni_ext.extend_from_slice(&0x0000u16.to_be_bytes()); // server_name
+            let name_len = host.len() as u16;
+            sni_ext.extend_from_slice(&(name_len + 5).to_be_bytes());
+            sni_ext.extend_from_slice(&(name_len + 3).to_be_bytes());
+            sni_ext.push(0x00); // host_name
+            sni_ext.extend_from_slice(&name_len.to_be_bytes());
+            sni_ext.extend_from_slice(host);
+
+            let mut ech_body = vec![0x00, 0x00, 0x01, 0x00, 0x01, 0x99]; // outer, config_id=0x99 (GREASE)
+            ech_body.extend_from_slice(&[0x00, 0x04, 1, 2, 3, 4]);
+            ech_body.extend_from_slice(&[0x00, 0x04, 5, 6, 7, 8]);
+            let mut ech_ext = Vec::new();
+            ech_ext.extend_from_slice(&0xfe0du16.to_be_bytes());
+            ech_ext.extend_from_slice(&(ech_body.len() as u16).to_be_bytes());
+            ech_ext.extend_from_slice(&ech_body);
+
+            let mut exts = Vec::new();
+            exts.extend_from_slice(&sni_ext);
+            exts.extend_from_slice(&ech_ext);
+
+            let mut hs = Vec::new();
+            hs.push(0x01); // ClientHello
+            hs.extend_from_slice(&[0x00, 0x00, 0x00]); // length placeholder
+            hs.extend_from_slice(&[0x03, 0x03]); // TLS 1.2 legacy
+            hs.extend_from_slice(&[0xbb; 32]); // random
+            hs.push(0x00); // session_id_len
+            hs.extend_from_slice(&[0x00, 0x02, 0x13, 0x01]); // cipher_suites
+            hs.extend_from_slice(&[0x01, 0x00]); // compression
+            hs.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+            hs.extend_from_slice(&exts);
+            let hs_len = hs.len() - 4;
+            hs[1] = ((hs_len >> 16) & 0xff) as u8;
+            hs[2] = ((hs_len >> 8) & 0xff) as u8;
+            hs[3] = (hs_len & 0xff) as u8;
+            let rec = wrap_tls_record(&hs);
+
+            let mut tcp = TcpStream::connect(format!("127.0.0.1:{proxy_tls_port}"))
+                .await
+                .unwrap();
+            tcp.write_all(&rec).await.unwrap();
+            let mut out = [0u8; 32];
+            let n = tokio::time::timeout(Duration::from_secs(3), tcp.read(&mut out))
+                .await
+                .expect("GREASE request timed out")
+                .expect("GREASE request failed");
+            assert_eq!(
+                &out[..n],
+                b"KESTREL_OK",
+                "Expected browser ECH GREASE on dns.kursovaya.cv to reach Kestrel, not ECH acceptor"
+            );
+        });
+
+        engine.stop();
+    }
 }
