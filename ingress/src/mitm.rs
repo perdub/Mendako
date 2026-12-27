@@ -28,7 +28,7 @@ use rama::{
     },
     io::BridgeIo,
     layer::{ArcLayer, ConsumeErrLayer, MapOutputLayer},
-    net::{http::server::HttpPeekRouter, proxy::IoForwardService, uri::Uri},
+    net::{http::server::HttpPeekRouter, proxy::IoForwardService, tls::ApplicationProtocol, uri::Uri},
     service::BoxService,
     tls::{
         boring::{
@@ -389,6 +389,7 @@ impl MitmRuntime {
         };
         let tls_cfg = TlsServerConfig::new()
             .with_ech_keys(ech_keys)
+            .with_alpn([ApplicationProtocol::HTTP_2, ApplicationProtocol::HTTP_11].into_iter().collect())
             .with_cert_issuer(ServerCertIssuerData::new(issuer));
         let acceptor = TlsAcceptorService::new(tls_cfg, CaptureTlsStreamService, true);
 

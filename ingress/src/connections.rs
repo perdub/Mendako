@@ -50,6 +50,7 @@ pub struct ActiveConnectionEntry {
     pub bytes_rx: AtomicU64,
     pub started_unix_ms: u64,
     pub throttled: AtomicBool,
+    pub degradation: std::sync::Mutex<DegradationProfile>,
     pub cancel: CancellationToken,
 }
 
@@ -89,10 +90,27 @@ impl ConnectionRegistry {
             bytes_rx: AtomicU64::new(0),
             started_unix_ms: now_ms,
             throttled: AtomicBool::new(false),
+            degradation: std::sync::Mutex::new(DegradationProfile::default()),
             cancel: parent_cancel.child_token(),
         });
         self.entries.insert(id, Arc::clone(&entry));
         entry
+    }
+
+    pub fn set_degradation(&self, id: u64, profile: DegradationProfile) -> bool {
+        if let Some(entry) = self.entries.get(&id) {
+            let active = profile.bandwidth_kbps > 0
+                || profile.latency_ms > 0
+                || profile.loss_pct > 0.0
+                || profile.stall_after_bytes > 0;
+            entry.throttled.store(active, Ordering::Relaxed);
+            if let Ok(mut g) = entry.degradation.lock() {
+                *g = profile;
+            }
+            true
+        } else {
+            false
+        }
     }
 
     pub fn unregister(&self, id: u64) {
@@ -146,8 +164,73 @@ impl ConnectionRegistry {
     }
 }
 
+/// Applies configured latency, jitter, bandwidth cap, and stall threshold to an active chunk.
+/// Returns `false` if the connection should be dropped/stalled immediately.
+pub async fn apply_degradation(entry: &ActiveConnectionEntry, chunk_bytes: usize) -> bool {
+    let profile = match entry.degradation.lock() {
+        Ok(g) => g.clone(),
+        Err(_) => return true,
+    };
+
+    if profile.stall_after_bytes > 0 {
+        let total = entry.bytes_tx.load(Ordering::Relaxed) + entry.bytes_rx.load(Ordering::Relaxed);
+        if total >= profile.stall_after_bytes {
+            return false;
+        }
+    }
+
+    let mut delay_ms = profile.latency_ms;
+    if profile.jitter_ms > 0 {
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64)
+            .unwrap_or(0);
+        delay_ms = delay_ms.saturating_add(seed % (profile.jitter_ms + 1));
+    }
+
+    if profile.bandwidth_kbps > 0 && chunk_bytes > 0 {
+        let bits = (chunk_bytes as u64).saturating_mul(8);
+        let bw_delay_ms = bits / profile.bandwidth_kbps.max(1);
+        delay_ms = delay_ms.saturating_add(bw_delay_ms.min(5_000));
+    }
+
+    if delay_ms > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(delay_ms.min(10_000))).await;
+    }
+
+    true
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sets_degradation_and_enforces_stall_threshold() {
+        let reg = ConnectionRegistry::new();
+        let parent = CancellationToken::new();
+        let entry = reg.register(
+            "tls",
+            "127.0.0.1:12345".into(),
+            Some("example.com".into()),
+            "test-rule".into(),
+            "example.com:443".into(),
+            &parent,
+        );
+        assert!(!entry.throttled.load(Ordering::Relaxed));
+        assert!(reg.set_degradation(
+            entry.id,
+            DegradationProfile {
+                stall_after_bytes: 100,
+                ..Default::default()
+            }
+        ));
+        assert!(entry.throttled.load(Ordering::Relaxed));
+        entry.bytes_tx.store(50, Ordering::Relaxed);
+        assert!(apply_degradation(&entry, 10).await);
+        entry.bytes_rx.store(60, Ordering::Relaxed);
+        assert!(!apply_degradation(&entry, 10).await);
+    }
     use super::*;
 
     #[test]

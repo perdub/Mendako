@@ -105,8 +105,8 @@ pub fn build_ech_server_keys(
 }
 
 /// Build validated `EchServerKeys` from `MitmConfig` (in-RAM base64 fields).
-/// Accepts either `ech_config_base64` (single `ECHConfig`) or extracts the first entry
-/// from `ech_config_list_base64` (2-byte length-prefixed `ECHConfigList`).
+/// Supports `[current (retry=true), previous (retry=false)]` key rotation so clients
+/// holding a cached DNS `ECHConfigList` keep decrypting cleanly during rotation.
 pub fn build_ech_server_keys_from_config(
     cfg: &MitmConfig,
 ) -> Result<Option<Arc<EchServerKeys>>, String> {
@@ -146,7 +146,42 @@ pub fn build_ech_server_keys_from_config(
         return Ok(None);
     };
 
-    build_ech_server_keys(&single_config, &priv_key).map(Some)
+    let prev_pair = match (
+        cfg.ech_previous_config_base64
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        cfg.ech_previous_private_key_base64
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(p_cfg_b64), Some(p_priv_b64)) => {
+            let p_cfg = base64_decode(p_cfg_b64)
+                .map_err(|e| format!("Invalid ech_previous_config_base64: {e}"))?;
+            let p_priv = base64_decode(p_priv_b64)
+                .map_err(|e| format!("Invalid ech_previous_private_key_base64: {e}"))?;
+            let cur_id = single_config.get(4);
+            let prev_id = p_cfg.get(4);
+            if cur_id.is_some() && prev_id.is_some() && cur_id != prev_id {
+                Some((p_cfg, p_priv))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+
+    if let Some((p_cfg, p_priv)) = prev_pair {
+        EchServerKeys::new([
+            EchServerKey::new(&single_config, &priv_key, true),
+            EchServerKey::new(&p_cfg, &p_priv, false),
+        ])
+        .map(Some)
+        .map_err(|e| format!("BoringSSL ECH rotation key validation failed: {e}"))
+    } else {
+        build_ech_server_keys(&single_config, &priv_key).map(Some)
+    }
 }
 
 fn extract_first_ech_config(config_list: &[u8]) -> Option<&[u8]> {
@@ -552,5 +587,93 @@ mod tests {
         let (ech_accepted, inner_sni) = server_task.await.unwrap();
         assert!(ech_accepted, "Expected BoringSSL server to accept ECH");
         assert_eq!(inner_sni.as_deref(), Some("secret.inner.test"));
+    }
+
+    #[tokio::test]
+    async fn ech_key_rotation_accepts_previous_and_advertises_only_current() {
+        use rama::tls::boring::core::{
+            ssl::{NameType, SslAcceptor, SslConnector, SslMethod, SslVerifyMode, SslVersion},
+            tokio::{accept as boring_accept, connect as boring_connect},
+            x509::X509,
+        };
+        use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
+        use tokio::net::{TcpListener, TcpStream};
+
+        let old_key = generate_ech_key("ech.cover.test", 0x11).unwrap();
+        let new_key = generate_ech_key("ech.cover.test", 0x22).unwrap();
+
+        let cfg = MitmConfig {
+            ech_enabled: true,
+            ech_config_base64: Some(new_key.ech_config_base64.clone()),
+            ech_config_list_base64: Some(new_key.ech_config_list_base64.clone()),
+            ech_private_key_base64: Some(new_key.private_key_base64.clone()),
+            ech_previous_config_base64: Some(old_key.ech_config_base64.clone()),
+            ech_previous_private_key_base64: Some(old_key.private_key_base64.clone()),
+            ech_public_name: Some("ech.cover.test".to_string()),
+            ..MitmConfig::default()
+        };
+        let rotated_keys = build_ech_server_keys_from_config(&cfg).unwrap().unwrap();
+        assert_eq!(
+            rotated_keys.retry_configs(),
+            base64_decode(&new_key.ech_config_list_base64).unwrap().as_slice(),
+            "Retry configs must advertise only the current ECH key"
+        );
+
+        let params = CertificateParams::new(vec!["rotated.inner.test".to_string()]).unwrap();
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let mut acceptor_builder =
+            SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+        acceptor_builder
+            .set_min_proto_version(Some(SslVersion::TLS1_3))
+            .unwrap();
+        acceptor_builder
+            .set_max_proto_version(Some(SslVersion::TLS1_3))
+            .unwrap();
+        acceptor_builder
+            .set_certificate(&X509::from_pem(cert.pem().as_bytes()).unwrap())
+            .unwrap();
+        acceptor_builder
+            .set_private_key(&PKey::private_key_from_pem(key.serialize_pem().as_bytes()).unwrap())
+            .unwrap();
+        let acceptor = acceptor_builder.build();
+        rotated_keys.install(acceptor.context()).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let tls = boring_accept(&acceptor, tcp).await.unwrap();
+            (
+                tls.ssl().ech_accepted(),
+                tls.ssl().servername(NameType::HOST_NAME).map(|s| s.to_string()),
+            )
+        });
+
+        let mut conn_builder = SslConnector::builder(SslMethod::tls()).unwrap();
+        conn_builder.set_verify(SslVerifyMode::NONE);
+        conn_builder
+            .set_min_proto_version(Some(SslVersion::TLS1_3))
+            .unwrap();
+        conn_builder
+            .set_max_proto_version(Some(SslVersion::TLS1_3))
+            .unwrap();
+        let connector = conn_builder.build();
+        let mut client_cfg = connector.configure().unwrap().verify_hostname(false);
+        let old_ecl = base64_decode(&old_key.ech_config_list_base64).unwrap();
+        client_cfg.set_ech_config_list(&old_ecl).unwrap();
+
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let _tls = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            boring_connect(client_cfg, Some("rotated.inner.test"), tcp),
+        )
+        .await
+        .expect("rotated ECH handshake timed out")
+        .expect("rotated ECH handshake failed");
+
+        let (accepted, inner) = server_task.await.unwrap();
+        assert!(accepted, "Server must still accept previous ECH key during rotation");
+        assert_eq!(inner.as_deref(), Some("rotated.inner.test"));
     }
 }

@@ -95,8 +95,63 @@ pub fn build_mirror_redirect_response(canonical_host: &str, path_and_query: &str
     .into_bytes()
 }
 
+/// Rewrite an upstream `Location` redirect header so a mirror profile keeps navigation
+/// inside the isolated canonical mirror origin (e.g. `https://x.com/login` -> `https://x-com--main.dns.kursovaya.cv/login`).
+pub fn rewrite_mirror_location(location: &str, mirror: &MirrorTarget) -> Option<String> {
+    let trimmed = location.trim();
+    for scheme in ["https://", "http://"] {
+        if let Some(rest) = trimmed.strip_prefix(scheme) {
+            let (authority, path) = match rest.find('/') {
+                Some(idx) => (&rest[..idx], &rest[idx..]),
+                None => (rest, "/"),
+            };
+            let host = authority.split(':').next().unwrap_or(authority);
+            if host.eq_ignore_ascii_case(&mirror.target_host) {
+                return Some(format!("https://{}{}", mirror.canonical_host, path));
+            }
+        }
+    }
+    None
+}
+
+/// Strip `Domain=...` attribute from a `Set-Cookie` header so cookies stay strictly
+/// scoped to the isolated mirror profile hostname (`x-com--main.<suffix>`).
+pub fn scope_set_cookie_to_mirror(set_cookie: &str) -> String {
+    set_cookie
+        .split(';')
+        .filter(|part| {
+            !part
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("domain=")
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn rewrites_mirror_location_and_scopes_cookies() {
+        let mirror =
+            parse_mirror_host("x-com--main.dns.kursovaya.cv", "dns.kursovaya.cv").unwrap();
+        assert_eq!(
+            rewrite_mirror_location("https://x.com/login?next=/home", &mirror).as_deref(),
+            Some("https://x-com--main.dns.kursovaya.cv/login?next=/home")
+        );
+        assert_eq!(
+            rewrite_mirror_location("https://other.example/a", &mirror),
+            None
+        );
+        assert_eq!(
+            scope_set_cookie_to_mirror("sid=abc; Domain=.x.com; Path=/; HttpOnly; Secure"),
+            "sid=abc; Path=/; HttpOnly; Secure"
+        );
+    }
     use super::*;
 
     #[test]

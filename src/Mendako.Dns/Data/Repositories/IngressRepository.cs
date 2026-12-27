@@ -59,6 +59,8 @@ namespace Mendako.Repositories
         public const string MitmEchConfigBase64Key = "ingress_mitm_ech_config_b64";
         public const string MitmEchConfigListBase64Key = "ingress_mitm_ech_config_list_b64";
         public const string MitmEchPrivateKeyBase64Key = "ingress_mitm_ech_private_key_b64";
+        public const string MitmEchPreviousConfigBase64Key = "ingress_mitm_ech_prev_config_b64";
+        public const string MitmEchPreviousPrivateKeyBase64Key = "ingress_mitm_ech_prev_private_key_b64";
         public const string MitmEchClientEnabledKey = "ingress_mitm_ech_client_enabled";
         public const string MitmEchFallbackAddressKey = "ingress_mitm_ech_fallback_addr";
         public const string MitmCaCertPemKey = "ingress_mitm_ca_cert_pem";
@@ -372,20 +374,29 @@ namespace Mendako.Repositories
             string privateKeyBase64,
             CancellationToken cancellationToken = default)
         {
+            var (prevCfg, prevPriv, _, _) = await GetEchKeyMaterialAsync(cancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(prevCfg) && !string.IsNullOrWhiteSpace(prevPriv))
+            {
+                await settingsRepository.Write(MitmEchPreviousConfigBase64Key, prevCfg).ConfigureAwait(false);
+                await settingsRepository.Write(MitmEchPreviousPrivateKeyBase64Key, prevPriv).ConfigureAwait(false);
+            }
+
             await settingsRepository.Write(MitmEchPublicNameKey, publicName.Trim()).ConfigureAwait(false);
             await settingsRepository.Write(MitmEchConfigBase64Key, echConfigBase64.Trim()).ConfigureAwait(false);
             await settingsRepository.Write(MitmEchConfigListBase64Key, echConfigListBase64.Trim()).ConfigureAwait(false);
             await settingsRepository.Write(MitmEchPrivateKeyBase64Key, privateKeyBase64.Trim()).ConfigureAwait(false);
         }
 
-        private async Task<(string? ConfigBase64, string? PrivateKeyBase64)> GetEchKeyMaterialAsync(
+        private async Task<(string? ConfigBase64, string? PrivateKeyBase64, string? PrevConfigBase64, string? PrevPrivateKeyBase64)> GetEchKeyMaterialAsync(
             CancellationToken cancellationToken = default)
         {
             var all = await settingsRepository.ReadAll(cancellationToken).ConfigureAwait(false);
             var map = all.ToDictionary(s => s.Key, s => s.Value, StringComparer.OrdinalIgnoreCase);
             var cfg = map.TryGetValue(MitmEchConfigBase64Key, out var c) && !string.IsNullOrWhiteSpace(c) ? c.Trim() : null;
             var priv = map.TryGetValue(MitmEchPrivateKeyBase64Key, out var p) && !string.IsNullOrWhiteSpace(p) ? p.Trim() : null;
-            return (cfg, priv);
+            var prevCfg = map.TryGetValue(MitmEchPreviousConfigBase64Key, out var pc) && !string.IsNullOrWhiteSpace(pc) ? pc.Trim() : null;
+            var prevPriv = map.TryGetValue(MitmEchPreviousPrivateKeyBase64Key, out var pp) && !string.IsNullOrWhiteSpace(pp) ? pp.Trim() : null;
+            return (cfg, priv, prevCfg, prevPriv);
         }
 
         public async Task<IngressCaInfoDto> GetCaInfoAsync(CancellationToken cancellationToken = default)
@@ -542,7 +553,7 @@ namespace Mendako.Repositories
             var routes = await GetRoutesAsync(cancellationToken).ConfigureAwait(false);
             var tunnels = await GetTunnelsAsync(cancellationToken).ConfigureAwait(false);
             var caPair = await GetCaPemPairAsync(cancellationToken).ConfigureAwait(false);
-            var (echConfigBase64, echPrivateKeyBase64) = await GetEchKeyMaterialAsync(cancellationToken).ConfigureAwait(false);
+            var (echConfigBase64, echPrivateKeyBase64, echPrevConfigBase64, echPrevPrivateKeyBase64) = await GetEchKeyMaterialAsync(cancellationToken).ConfigureAwait(false);
             var proxyRules = await GetProxyRulesAsync(cancellationToken).ConfigureAwait(false);
             var jsAssets = await GetJsAssetsAsync(cancellationToken).ConfigureAwait(false);
             var rotoScripts = await GetRotoScriptsAsync(cancellationToken).ConfigureAwait(false);
@@ -581,6 +592,8 @@ namespace Mendako.Repositories
                     ech_config_base64 = echConfigBase64,
                     ech_config_list_base64 = string.IsNullOrWhiteSpace(settings.MitmEchConfigListBase64) ? null : settings.MitmEchConfigListBase64,
                     ech_private_key_base64 = echPrivateKeyBase64,
+                    ech_previous_config_base64 = echPrevConfigBase64,
+                    ech_previous_private_key_base64 = echPrevPrivateKeyBase64,
                     ech_client_enabled = settings.MitmEchClientEnabled,
                     ech_fallback_address = string.IsNullOrWhiteSpace(settings.MitmEchFallbackAddress) ? null : settings.MitmEchFallbackAddress,
                     ca_cert_pem = caPair?.CertPem,
