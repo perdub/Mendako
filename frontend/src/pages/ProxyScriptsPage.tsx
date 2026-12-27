@@ -389,6 +389,29 @@ export function ProxyScriptsPage({ fixedTab }: { fixedTab?: ProxyScriptsTab } = 
     }
   }, []);
 
+  const handleToggleThrottle = async (conn: ActiveConnectionDto) => {
+    try {
+      const next = conn.throttled
+        ? { bandwidth_kbps: 0, latency_ms: 0, jitter_ms: 0, stall_after_bytes: 0 }
+        : { bandwidth_kbps: 256, latency_ms: 150, jitter_ms: 30, stall_after_bytes: 0 };
+      await api.setConnectionDegradation(conn.id, next);
+      setConnections((prev) =>
+        prev.map((c) => (c.id === conn.id ? { ...c, throttled: !conn.throttled } : c)),
+      );
+      setFeedback({
+        ok: true,
+        text: conn.throttled
+          ? `Cleared throttling on connection #${conn.id}.`
+          : `Applied throttling (256 kbps, +150ms) to connection #${conn.id}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : `Failed to update throttling on #${conn.id}.`,
+      });
+    }
+  };
+
   const handleKillConnection = async (connId: number) => {
     setKillingConnId(connId);
     try {
@@ -1884,15 +1907,28 @@ export function ProxyScriptsPage({ fixedTab }: { fixedTab?: ProxyScriptsTab } = 
                           {formatDuration(conn.duration_ms)}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2 text-right">
-                          <button
-                            type="button"
-                            onClick={() => void handleKillConnection(conn.id)}
-                            disabled={killingConnId === conn.id}
-                            className="inline-flex items-center gap-1 rounded border border-red-800/60 bg-red-950/40 px-2 py-1 text-[11px] font-medium text-red-300 transition hover:bg-red-900/50 hover:text-red-200 disabled:opacity-50"
-                          >
-                            <Ban className="h-3 w-3" aria-hidden="true" />
-                            {killingConnId === conn.id ? 'Killing...' : 'Kill'}
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleThrottle(conn)}
+                              className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition ${
+                                conn.throttled
+                                  ? 'border-amber-600/70 bg-amber-950/50 text-amber-300 hover:bg-amber-900/50'
+                                  : 'border-[#333] bg-[#1a1a1a] text-zinc-300 hover:bg-[#252525]'
+                              }`}
+                            >
+                              {conn.throttled ? 'Unthrottle' : 'Throttle'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleKillConnection(conn.id)}
+                              disabled={killingConnId === conn.id}
+                              className="inline-flex items-center gap-1 rounded border border-red-800/60 bg-red-950/40 px-2 py-1 text-[11px] font-medium text-red-300 transition hover:bg-red-900/50 hover:text-red-200 disabled:opacity-50"
+                            >
+                              <Ban className="h-3 w-3" aria-hidden="true" />
+                              {killingConnId === conn.id ? 'Killing...' : 'Kill'}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}

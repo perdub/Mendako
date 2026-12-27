@@ -18,7 +18,7 @@ use rama::{
     http::{
         Body, HeaderName, HeaderValue, Request, Response, StatusCode,
         body::util::BodyExt,
-        header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HOST, LOCATION},
+        header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HOST, LOCATION, SET_COOKIE, USER_AGENT},
         layer::{
             compression::{MirrorDecompressed, stream::StreamCompressionLayer},
             decompression::DecompressionLayer,
@@ -57,8 +57,9 @@ use tokio::net::TcpStream;
 use tracing::{info, warn};
 
 use crate::certs::LeafCertStore;
-use crate::config::{EdgeProtocol, MitmConfig, RouteDecision, RouterTable};
+use crate::config::{BrowserProfile, EdgeProtocol, MitmConfig, RouteDecision, RouterTable};
 use crate::ech::build_ech_server_keys_from_config;
+use crate::mirror::{parse_mirror_host, rewrite_mirror_location, scope_set_cookie_to_mirror};
 use crate::quic_mitm::QuicMitmRuntime;
 use crate::resolver::EdgeResolver;
 use crate::roto_engine::{RotoDecision, RotoEngine};
@@ -139,6 +140,8 @@ pub struct MitmRuntime {
     active: ArcSwap<Option<ActiveMitm>>,
     quic_mitm: ArcSwap<Option<Arc<QuicMitmRuntime>>>,
     ech_keys: ArcSwap<Option<Arc<EchServerKeys>>>,
+    mirror_suffix: Arc<ArcSwap<Option<String>>>,
+    browser_profile: Arc<ArcSwap<BrowserProfile>>,
     certs: LeafCertStore,
     rules: Arc<ArcSwap<CompiledRulesEngine>>,
     roto: RotoEngine,
@@ -161,6 +164,8 @@ impl MitmRuntime {
             active: ArcSwap::from_pointee(None),
             quic_mitm: ArcSwap::from_pointee(None),
             ech_keys: ArcSwap::from_pointee(None),
+            mirror_suffix: Arc::new(ArcSwap::from_pointee(None)),
+            browser_profile: Arc::new(ArcSwap::from_pointee(BrowserProfile::Default)),
             certs,
             rules: Arc::new(ArcSwap::from_pointee(CompiledRulesEngine::default())),
             roto: RotoEngine::new(),
@@ -247,6 +252,16 @@ impl MitmRuntime {
             *g = Some(cfg.clone());
         }
 
+        self.mirror_suffix.store(Arc::new(
+            cfg.mirror_domain_suffix
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string()),
+        ));
+        self.browser_profile
+            .store(Arc::new(cfg.egress_browser_profile));
+
         if let Err(err) = self.certs.configure(cfg) {
             warn!(error = %err, "Failed configuring LeafCertStore inside MitmRuntime");
         }
@@ -310,6 +325,8 @@ impl MitmRuntime {
             leaf_ttl_days,
             Arc::clone(&self.rules),
             self.roto.clone(),
+            Arc::clone(&self.mirror_suffix),
+            Arc::clone(&self.browser_profile),
         )?;
         self.active.store(Arc::new(Some(built)));
         info!(
@@ -338,6 +355,8 @@ impl MitmRuntime {
                 cfg.leaf_ttl_days.clamp(1, 30),
                 Arc::clone(&self.rules),
                 self.roto.clone(),
+                Arc::clone(&self.mirror_suffix),
+                Arc::clone(&self.browser_profile),
             )?;
             self.active.store(Arc::new(Some(built)));
             info!("Rebuilt rama MITM relay to clear issuer & acceptor caches");
@@ -535,10 +554,9 @@ impl MitmRuntime {
             StreamCompressionLayer::new()
                 .with_compress_predicate(MirrorDecompressed::new())
                 .with_enforce_not_acceptable(false),
-            RulesMiddlewareLayer {
-                rules: Arc::clone(&self.rules),
-                roto: self.roto.clone(),
-            },
+            RulesMiddlewareLayer::new(Arc::clone(&self.rules), self.roto.clone())
+                .with_mirror_suffix(Arc::clone(&self.mirror_suffix))
+                .with_browser_profile(Arc::clone(&self.browser_profile)),
             MapResponseBodyLayer::new_boxed_streaming_body(),
             DecompressionLayer::new()
                 .with_insert_accept_encoding_header(false)
@@ -639,6 +657,50 @@ async fn connect_tcp_happy_eyeballs_ech(
 pub(crate) struct RulesMiddlewareLayer {
     pub(crate) rules: Arc<ArcSwap<CompiledRulesEngine>>,
     pub(crate) roto: RotoEngine,
+    pub(crate) mirror_suffix: Arc<ArcSwap<Option<String>>>,
+    pub(crate) browser_profile: Arc<ArcSwap<BrowserProfile>>,
+}
+
+impl RulesMiddlewareLayer {
+    pub(crate) fn new(rules: Arc<ArcSwap<CompiledRulesEngine>>, roto: RotoEngine) -> Self {
+        Self {
+            rules,
+            roto,
+            mirror_suffix: Arc::new(ArcSwap::from_pointee(None)),
+            browser_profile: Arc::new(ArcSwap::from_pointee(BrowserProfile::Default)),
+        }
+    }
+
+    pub(crate) fn with_mirror_suffix(
+        mut self,
+        mirror_suffix: Arc<ArcSwap<Option<String>>>,
+    ) -> Self {
+        self.mirror_suffix = mirror_suffix;
+        self
+    }
+
+    pub(crate) fn with_browser_profile(
+        mut self,
+        browser_profile: Arc<ArcSwap<BrowserProfile>>,
+    ) -> Self {
+        self.browser_profile = browser_profile;
+        self
+    }
+}
+
+pub(crate) fn browser_profile_user_agent(profile: BrowserProfile) -> Option<&'static str> {
+    match profile {
+        BrowserProfile::Default => None,
+        BrowserProfile::Chrome => Some(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
+        ),
+        BrowserProfile::Firefox => Some(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:138.0) Gecko/20100101 Firefox/138.0",
+        ),
+        BrowserProfile::Safari => Some(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Safari/605.1.15",
+        ),
+    }
 }
 
 impl<S> Layer<S> for RulesMiddlewareLayer {
@@ -649,6 +711,8 @@ impl<S> Layer<S> for RulesMiddlewareLayer {
             inner,
             rules: Arc::clone(&self.rules),
             roto: self.roto.clone(),
+            mirror_suffix: Arc::clone(&self.mirror_suffix),
+            browser_profile: Arc::clone(&self.browser_profile),
         }
     }
 }
@@ -658,6 +722,8 @@ pub(crate) struct RulesMiddlewareService<S> {
     inner: S,
     rules: Arc<ArcSwap<CompiledRulesEngine>>,
     roto: RotoEngine,
+    mirror_suffix: Arc<ArcSwap<Option<String>>>,
+    browser_profile: Arc<ArcSwap<BrowserProfile>>,
 }
 
 impl<S, E> Service<Request> for RulesMiddlewareService<S>
@@ -670,7 +736,29 @@ where
 
     async fn serve(&self, mut req: Request) -> Result<Self::Output, Self::Error> {
         let engine = self.rules.load_full();
-        let host = extract_request_host(&req);
+        let raw_host = extract_request_host(&req);
+        let mirror_target = self
+            .mirror_suffix
+            .load()
+            .as_deref()
+            .and_then(|suf| parse_mirror_host(&raw_host, suf))
+            .filter(|m| !m.needs_redirect);
+        if let Some(ref mirror) = mirror_target
+            && let Ok(hv) = HeaderValue::from_str(&mirror.target_host)
+        {
+            req.headers_mut().insert(HOST, hv);
+        }
+
+        if let Some(ua) = browser_profile_user_agent(**self.browser_profile.load())
+            && let Ok(hv) = HeaderValue::from_str(ua)
+        {
+            req.headers_mut().insert(USER_AGENT, hv);
+        }
+
+        let host = mirror_target
+            .as_ref()
+            .map(|m| m.target_host.clone())
+            .unwrap_or(raw_host);
         let path_only = uri_path_str(req.uri());
         let path = uri_path_and_query(req.uri());
 
@@ -719,7 +807,7 @@ where
         }
 
         let matched: Vec<Arc<CompiledProxyRule>> = engine.match_rules(&host, &path);
-        if matched.is_empty() {
+        if matched.is_empty() && mirror_target.is_none() {
             return self.inner.serve(req).await.map_err(Into::into);
         }
 
@@ -839,6 +927,34 @@ where
                 .remove("content-security-policy-report-only");
         }
 
+        if let Some(ref mirror) = mirror_target {
+            if let Some(loc_str) = resp
+                .headers()
+                .get(LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string())
+                && let Some(rewritten) = rewrite_mirror_location(&loc_str, mirror)
+                && let Ok(hv) = HeaderValue::from_str(&rewritten)
+            {
+                resp.headers_mut().insert(LOCATION, hv);
+            }
+
+            let cookies: Vec<HeaderValue> = resp
+                .headers()
+                .get_all(SET_COOKIE)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .map(scope_set_cookie_to_mirror)
+                .filter_map(|s| HeaderValue::from_str(&s).ok())
+                .collect();
+            if !cookies.is_empty() {
+                resp.headers_mut().remove(SET_COOKIE);
+                for c in cookies {
+                    resp.headers_mut().append(SET_COOKIE, c);
+                }
+            }
+        }
+
         // 5. Optional body mutation (zero-copy streaming whenever neither flag applies)
         let is_html = resp
             .headers()
@@ -919,6 +1035,8 @@ fn build_active_mitm(
     leaf_ttl_days: u32,
     rules: Arc<ArcSwap<CompiledRulesEngine>>,
     roto: RotoEngine,
+    mirror_suffix: Arc<ArcSwap<Option<String>>>,
+    browser_profile: Arc<ArcSwap<BrowserProfile>>,
 ) -> Result<ActiveMitm, String> {
     let ca_cert = X509::from_pem(cert_pem.as_bytes())
         .map_err(|e| format!("Failed parsing MITM CA certificate PEM for BoringSSL: {e}"))?;
@@ -934,7 +1052,9 @@ fn build_active_mitm(
         StreamCompressionLayer::new()
             .with_compress_predicate(MirrorDecompressed::new())
             .with_enforce_not_acceptable(false),
-        RulesMiddlewareLayer { rules, roto },
+        RulesMiddlewareLayer::new(rules, roto)
+            .with_mirror_suffix(mirror_suffix)
+            .with_browser_profile(browser_profile),
         MapResponseBodyLayer::new_boxed_streaming_body(),
         DecompressionLayer::new()
             .with_insert_accept_encoding_header(false)
@@ -1422,5 +1542,113 @@ mod tests {
         .await;
         assert!(resp.contains("403"), "Expected Roto 403 block, got: {resp}");
         assert!(resp.contains("deny-secret"), "Missing Roto script name: {resp}");
+    }
+
+    #[test]
+    fn browser_profile_user_agent_matches_enum() {
+        assert!(browser_profile_user_agent(BrowserProfile::Default).is_none());
+        assert!(browser_profile_user_agent(BrowserProfile::Chrome).unwrap().contains("Chrome/"));
+        assert!(browser_profile_user_agent(BrowserProfile::Firefox).unwrap().contains("Firefox/"));
+        assert!(browser_profile_user_agent(BrowserProfile::Safari).unwrap().contains("Safari/"));
+    }
+
+    #[tokio::test]
+    async fn mitm_relay_rewrites_mirror_host_location_and_cookies() {
+        let (ca_cert_pem, ca_key_pem) = make_ca_pem();
+        let (orig_cert_pem, orig_key_pem) = make_origin_pem("x-com--main.dns.test");
+
+        let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin_listener.local_addr().unwrap();
+        let mut acceptor_builder = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+        acceptor_builder
+            .set_certificate(&X509::from_pem(orig_cert_pem.as_bytes()).unwrap())
+            .unwrap();
+        acceptor_builder
+            .set_private_key(&PKey::private_key_from_pem(orig_key_pem.as_bytes()).unwrap())
+            .unwrap();
+        let origin_acceptor = acceptor_builder.build();
+
+        let origin_task = tokio::spawn(async move {
+            let (tcp, _) = origin_listener.accept().await.unwrap();
+            let mut tls = boring_accept(&origin_acceptor, tcp).await.unwrap();
+            let mut req_buf = [0u8; 2048];
+            let n = tls.read(&mut req_buf).await.unwrap();
+            let req_text = String::from_utf8_lossy(&req_buf[..n]);
+            assert!(
+                req_text.to_ascii_lowercase().contains("host: x.com"),
+                "Expected upstream Host rewritten to x.com, got:\n{req_text}"
+            );
+            assert!(
+                req_text.contains("Firefox/"),
+                "Expected Firefox BrowserProfile User-Agent, got:\n{req_text}"
+            );
+            let resp = "HTTP/1.1 302 Found\r\nLocation: https://x.com/home\r\nSet-Cookie: sid=abc; Domain=.x.com; Path=/; HttpOnly\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            tls.write_all(resp.as_bytes()).await.unwrap();
+            let _ = tls.shutdown().await;
+        });
+
+        let runtime = Arc::new(MitmRuntime::new());
+        runtime
+            .configure(&MitmConfig {
+                enabled: true,
+                ca_cert_pem: Some(ca_cert_pem),
+                ca_key_pem: Some(ca_key_pem),
+                leaf_ttl_days: 7,
+                leaf_cache_capacity: 64,
+                mirror_domain_suffix: Some("dns.test".to_string()),
+                egress_browser_profile: BrowserProfile::Firefox,
+                ..MitmConfig::default()
+            })
+            .unwrap();
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let rt_clone = Arc::clone(&runtime);
+        let proxy_task = tokio::spawn(async move {
+            let (mut client, _) = proxy_listener.accept().await.unwrap();
+            let mut consumed = vec![0u8; 64];
+            let n = client.read(&mut consumed).await.unwrap();
+            consumed.truncate(n);
+            let upstream = TcpStream::connect(origin_addr).await.unwrap();
+            rt_clone.relay_tcp(client, consumed, upstream).await.unwrap();
+        });
+
+        let mut conn_builder = SslConnector::builder(SslMethod::tls()).unwrap();
+        conn_builder.set_verify(SslVerifyMode::NONE);
+        let connector = conn_builder.build();
+        let client_cfg = connector.configure().unwrap().verify_hostname(false);
+
+        let tcp = TcpStream::connect(proxy_addr).await.unwrap();
+        let mut tls = tokio::time::timeout(
+            Duration::from_secs(10),
+            boring_connect(client_cfg, Some("x-com--main.dns.test"), tcp),
+        )
+        .await
+        .expect("mirror MITM handshake timed out")
+        .expect("mirror MITM handshake failed");
+
+        tls.write_all(
+            b"GET / HTTP/1.1\r\nHost: x-com--main.dns.test\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let mut response = String::new();
+        let _ = tls.read_to_string(&mut response).await;
+        let resp_lower = response.to_ascii_lowercase();
+        assert!(
+            resp_lower.contains("location: https://x-com--main.dns.test/home"),
+            "Expected rewritten mirror Location header, got:\n{response}"
+        );
+        assert!(
+            !resp_lower.contains("domain=.x.com"),
+            "Expected Domain=.x.com stripped from Set-Cookie, got:\n{response}"
+        );
+        assert!(
+            resp_lower.contains("sid=abc"),
+            "Expected cookie sid=abc preserved, got:\n{response}"
+        );
+
+        let _ = origin_task.await;
+        let _ = proxy_task.await;
     }
 }

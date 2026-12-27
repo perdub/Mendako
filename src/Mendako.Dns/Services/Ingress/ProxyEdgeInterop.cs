@@ -52,6 +52,9 @@ namespace Mendako.Services.Ingress
         [LibraryImport(LibraryName, EntryPoint = "edge_kill_connection")]
         public static partial int KillConnection(nint handle, ulong connId);
 
+        [LibraryImport(LibraryName, EntryPoint = "edge_set_connection_degradation", StringMarshalling = StringMarshalling.Utf8)]
+        public static partial int SetConnectionDegradation(nint handle, ulong connId, string profileJson);
+
         [LibraryImport(LibraryName, EntryPoint = "edge_get_roto_errors_json")]
         public static partial nint GetRotoErrorsJson(nint handle);
 

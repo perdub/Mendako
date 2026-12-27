@@ -115,7 +115,7 @@ impl QuicMitmRuntime {
 
         let h3_relay = Http3MitmRelay::new(weak_scope.clone()).with_http_middleware((
             ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
-            RulesMiddlewareLayer { rules, roto },
+            RulesMiddlewareLayer::new(rules, roto),
             ArcLayer::new(),
         ));
 
@@ -225,7 +225,7 @@ impl QuicMitmRuntime {
 
         let h3_relay = Http3MitmRelay::new(weak_scope.clone()).with_http_middleware((
             ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
-            RulesMiddlewareLayer { rules, roto },
+            RulesMiddlewareLayer::new(rules, roto),
             ArcLayer::new(),
         ));
 

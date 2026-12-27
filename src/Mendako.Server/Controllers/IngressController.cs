@@ -486,6 +486,27 @@ namespace Mendako.Controllers
             };
         }
 
+        [HttpPatch("connections/{connId:long}/degradation")]
+        public ActionResult SetConnectionDegradation(
+            long connId,
+            [FromBody] System.Text.Json.JsonElement profile)
+        {
+            if (connId <= 0)
+            {
+                return BadRequest(new ApiErrorDto("Connection id must be positive."));
+            }
+
+            var json = profile.GetRawText();
+            var rc = edgeService.SetConnectionDegradation((ulong)connId, json);
+            return rc switch
+            {
+                0 => NoContent(),
+                1 => NotFound(new ApiErrorDto($"Connection '{connId}' not found.")),
+                -3 => BadRequest(new ApiErrorDto("Invalid degradation profile payload.")),
+                _ => StatusCode(500, new ApiErrorDto($"Native set_connection_degradation failed with code {rc}.")),
+            };
+        }
+
         private static SniRouteDto ToRouteDto(SniRoute r, IReadOnlyDictionary<Guid, string> listNames) =>
             ToRouteDto(r, r.DomainListId.HasValue && listNames.TryGetValue(r.DomainListId.Value, out var name) ? name : null);
 

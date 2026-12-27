@@ -1420,6 +1420,33 @@ export const api = {
       throw new Error(`HTTP ${response.status} on DELETE /api/ingress/connections/${connId}`);
     }
   },
+  setConnectionDegradation: async (
+    connId: number,
+    profile: {
+      bandwidth_kbps?: number;
+      latency_ms?: number;
+      jitter_ms?: number;
+      loss_pct?: number;
+      stall_after_bytes?: number;
+    },
+  ): Promise<void> => {
+    const response = await fetch(
+      `/api/ingress/connections/${encodeURIComponent(connId)}/degradation`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(profile),
+      },
+    );
+    if (response.status === 401) {
+      window.dispatchEvent(new Event('mendako:unauthorized'));
+    }
+    if (!response.ok) {
+      throw new Error(
+        `HTTP ${response.status} on PATCH /api/ingress/connections/${connId}/degradation`,
+      );
+    }
+  },
   getDnsClients: () => requestJson<DnsClientDto[]>('/api/clients'),
   createDnsClient: (payload: UpsertDnsClientRequest) =>
     requestJson<DnsClientDto>('/api/clients', {

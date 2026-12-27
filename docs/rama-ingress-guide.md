@@ -71,12 +71,20 @@ curl-ech -v -i --noproxy '*' \
 - **`/proxy-rules`** — декларативные правила (`block`, `redirect`, `modify`, `inject_js`, `strip_csp`, `replace_body`).
 - **`/js-assets`** — JS-файлы в RAM, доступные по `https://<slug>.internal-proxy/` или `/__mendako/js/<slug>.js`. Полноразмерный Monaco Editor + `?id=` в URL.
 - **`/roto-scripts`** — JIT-скрипты `Roto` (`fn allow(url: String) -> bool`, `fn rewrite(url: String) -> String`) с горячей перекомпиляцией без падения старого скрипта при ошибке. Полноразмерный Monaco Editor + автокомплит + `?id=` в URL.
-- **`/live-connections`** — список активных соединений (автообновление раз в 2 сек) и принудительный `Kill`.
+- **`/live-connections`** — список активных соединений (автообновление раз в 2 сек), принудительный `Kill` и переключатель `Throttle` / `Unthrottle` (`256 kbps`, `+150ms`, `±30ms`) через `PATCH /api/ingress/connections/{connId}/degradation` (`edge_set_connection_degradation`).
+
+## Browser Profile
+
+- `egress_browser_profile` (`default` / `chrome` / `firefox` / `safari`) применяется в `RulesMiddlewareService` (подстановка соответствующего `User-Agent`).
 
 ## Mirror-режим (мультиаккаунты)
 
 - Короткая ссылка: `http://x.com.main.mirror.<suffix>/path` → `HTTP 301` на `https://x-com--main.<suffix>/path`.
-- Канонический хост: `x-com--main.<suffix>` (совпадает с wildcard-сертификатом `*.<suffix>`), хелперы `rewrite_mirror_location` и `scope_set_cookie_to_mirror` изолируют редиректы и cookies по профилю.
+- Канонический хост: `x-com--main.<suffix>` (совпадает с wildcard-сертификатом `*.<suffix>`).
+- В `RulesMiddlewareService` автоматически:
+  - подменяет входящий `Host` на `x.com`,
+  - переписывает `Location` редиректы обратно на `https://x-com--main.<suffix>/...`,
+  - вырезает `Domain=...` из `Set-Cookie` для полной изоляции cookie между профилями.
 
 ## CI и тесты
 

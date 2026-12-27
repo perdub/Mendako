@@ -337,6 +337,26 @@ pub unsafe extern "C" fn edge_kill_connection(handle: *mut EdgeHandle, conn_id: 
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn edge_set_connection_degradation(
+    handle: *mut EdgeHandle,
+    conn_id: u64,
+    profile_json: *const c_char,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let h = unsafe { &*handle };
+        let json = match unsafe { read_c_str(profile_json) } {
+            Ok(s) => s,
+            Err(_) => return -3,
+        };
+        h.engine.set_connection_degradation(conn_id, json)
+    }));
+    res.unwrap_or(-2)
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn edge_get_roto_errors_json(handle: *mut EdgeHandle) -> *mut c_char {
     if handle.is_null() {
         return std::ptr::null_mut();

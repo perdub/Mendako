@@ -32,6 +32,8 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
   const [settings, setSettings] = useState<IngressSettingsDto | null>(null);
   const [caInfo, setCaInfo] = useState<IngressCaInfo | null>(null);
   const [caAlgorithm, setCaAlgorithm] = useState<'ecdsa_p256' | 'ecdsa_p384' | 'rsa_2048'>('ecdsa_p256');
+  const [caCommonName, setCaCommonName] = useState('Mendako Local Intermediate CA');
+  const [caValidityDays, setCaValidityDays] = useState(3650);
   const [reissuingCa, setReissuingCa] = useState(false);
   const [confirmReissueOpen, setConfirmReissueOpen] = useState(false);
   const [downloadingCa, setDownloadingCa] = useState(false);
@@ -352,7 +354,11 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
     setReissuingCa(true);
     setFeedback(null);
     try {
-      const updated = await api.reissueIngressCa({ algorithm: caAlgorithm });
+      const updated = await api.reissueIngressCa({
+        algorithm: caAlgorithm,
+        commonName: caCommonName.trim() || undefined,
+        validityDays: Math.max(30, Math.min(36500, Number(caValidityDays) || 3650)),
+      });
       setCaInfo(updated);
       setConfirmReissueOpen(false);
       setFeedback({ ok: true, text: 'Intermediate CA reissued successfully.' });
@@ -1815,6 +1821,34 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                   certificate. Cached leaf certificates will be invalidated, and clients will need to
                   trust the new <span className="font-mono text-white">mendako-ca.pem</span>.
                 </p>
+                <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="ca-cn-input" className="block text-[10px] uppercase tracking-wider text-zinc-400">
+                      Common Name (CN)
+                    </label>
+                    <input
+                      id="ca-cn-input"
+                      type="text"
+                      value={caCommonName}
+                      onChange={(e) => setCaCommonName(e.target.value)}
+                      className="ui-input mt-1 font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="ca-days-input" className="block text-[10px] uppercase tracking-wider text-zinc-400">
+                      Validity (days)
+                    </label>
+                    <input
+                      id="ca-days-input"
+                      type="number"
+                      min={30}
+                      max={36500}
+                      value={caValidityDays}
+                      onChange={(e) => setCaValidityDays(Number(e.target.value) || 3650)}
+                      className="ui-input mt-1 font-mono text-xs"
+                    />
+                  </div>
+                </div>
               </div>
             </div>
             <div className="flex justify-end gap-2 border-t border-[#2b2b2b] pt-3">

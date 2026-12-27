@@ -531,6 +531,17 @@ namespace Mendako.Services.Ingress
             return ProxyEdgeNative.KillConnection(handle, connId);
         }
 
+        public int SetConnectionDegradation(ulong connId, string profileJson)
+        {
+            var handle = Volatile.Read(ref _engineHandle);
+            if (!_nativeAvailable || handle == 0)
+            {
+                return 1;
+            }
+
+            return ProxyEdgeNative.SetConnectionDegradation(handle, connId, profileJson);
+        }
+
         public string GetRotoErrorsJson()
         {
             var handle = Volatile.Read(ref _engineHandle);

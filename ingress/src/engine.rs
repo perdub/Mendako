@@ -247,6 +247,23 @@ impl EdgeEngine {
         }
     }
 
+    pub fn set_connection_degradation(&self, conn_id: u64, profile_json: &str) -> i32 {
+        let profile: crate::connections::DegradationProfile =
+            match serde_json::from_str(profile_json) {
+                Ok(p) => p,
+                Err(err) => {
+                    warn!(conn_id, error = %err, "Invalid degradation profile JSON");
+                    return -3;
+                }
+            };
+        if self.connections.set_degradation(conn_id, profile) {
+            info!(conn_id, "Updated connection degradation profile via FFI");
+            0
+        } else {
+            1
+        }
+    }
+
     pub fn connection_registry(&self) -> &Arc<ConnectionRegistry> {
         &self.connections
     }
@@ -1413,6 +1430,54 @@ mod tests {
                 "Expected browser ECH GREASE on dns.kursovaya.cv to reach Kestrel, not ECH acceptor"
             );
         });
+
+        engine.stop();
+    }
+
+    #[test]
+    fn engine_sets_connection_degradation_and_rejects_bad_json() {
+        let cfg = serde_json::json!({
+            "schema_version": 2,
+            "listeners": {
+                "http_listen": null,
+                "tls_listen": null,
+                "quic_listen": null,
+                "kestrel_http": "127.0.0.1:5080",
+                "kestrel_https": "127.0.0.1:5443"
+            }
+        })
+        .to_string();
+        let sink = CallbackSink {
+            log_cb: None,
+            event_cb: None,
+            user_data: 0,
+        };
+        let engine = EdgeEngine::start(&cfg, sink).expect("engine start");
+
+        let entry = engine.connections.register(
+            "tls",
+            "127.0.0.1:5555".into(),
+            Some("example.com".into()),
+            "test".into(),
+            "example.com:443".into(),
+            &engine.root_cancel,
+        );
+        assert_eq!(
+            engine.set_connection_degradation(entry.id, "{not json"),
+            -3
+        );
+        assert_eq!(
+            engine.set_connection_degradation(999_999, r#"{"latency_ms":50}"#),
+            1
+        );
+        assert_eq!(
+            engine.set_connection_degradation(
+                entry.id,
+                r#"{"bandwidth_kbps":256,"latency_ms":120,"jitter_ms":20}"#
+            ),
+            0
+        );
+        assert!(entry.throttled.load(Ordering::Relaxed));
 
         engine.stop();
     }
