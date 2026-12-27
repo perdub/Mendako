@@ -579,6 +579,20 @@ export function ProxyScriptsPage({ fixedTab }: { fixedTab?: ProxyScriptsTab } = 
   };
 
   // --- JS Asset helpers ---
+  const syncIdInUrl = useCallback((id: string | null) => {
+    try {
+      const url = new URL(window.location.href);
+      if (id) {
+        url.searchParams.set('id', id);
+      } else {
+        url.searchParams.delete('id');
+      }
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      // ignore invalid URL environments
+    }
+  }, []);
+
   const resetAssetForm = () => {
     setSelectedAssetId(null);
     setAssetSlug('');
@@ -587,9 +601,10 @@ export function ProxyScriptsPage({ fixedTab }: { fixedTab?: ProxyScriptsTab } = 
     setAssetContentType('application/javascript; charset=utf-8');
     setAssetCacheControl('public, max-age=300');
     setAssetContent('');
+    syncIdInUrl(null);
   };
 
-  const selectAsset = (asset: ProxyJsAssetDto) => {
+  const selectAsset = useCallback((asset: ProxyJsAssetDto) => {
     setSelectedAssetId(asset.id);
     setAssetSlug(asset.slug);
     setAssetName(asset.name);
@@ -597,7 +612,8 @@ export function ProxyScriptsPage({ fixedTab }: { fixedTab?: ProxyScriptsTab } = 
     setAssetContentType(asset.contentType || 'application/javascript; charset=utf-8');
     setAssetCacheControl(asset.cacheControl || 'public, max-age=300');
     setAssetContent(asset.content);
-  };
+    syncIdInUrl(asset.id);
+  }, [syncIdInUrl]);
 
   const handleSaveAsset = async () => {
     const cleanSlug = assetSlug.trim();
@@ -667,9 +683,10 @@ export function ProxyScriptsPage({ fixedTab }: { fixedTab?: ProxyScriptsTab } = 
     setScriptPathPattern('');
     setScriptSource('');
     setScriptCompileError(null);
+    syncIdInUrl(null);
   };
 
-  const selectScript = (script: RotoScriptDto) => {
+  const selectScript = useCallback((script: RotoScriptDto) => {
     setSelectedScriptId(script.id);
     setScriptName(script.name);
     setScriptEnabled(script.enabled);
@@ -678,7 +695,20 @@ export function ProxyScriptsPage({ fixedTab }: { fixedTab?: ProxyScriptsTab } = 
     setScriptPathPattern(script.pathPattern ?? '');
     setScriptSource(script.source);
     setScriptCompileError(script.lastCompileError ?? null);
-  };
+    syncIdInUrl(script.id);
+  }, [syncIdInUrl]);
+
+  useEffect(() => {
+    const idFromUrl = new URLSearchParams(window.location.search).get('id');
+    if (!idFromUrl) return;
+    if (activeTab === 'js_assets' && !selectedAssetId) {
+      const found = jsAssets.find((a) => a.id === idFromUrl);
+      if (found) selectAsset(found);
+    } else if (activeTab === 'roto_scripts' && !selectedScriptId) {
+      const found = rotoScripts.find((s) => s.id === idFromUrl);
+      if (found) selectScript(found);
+    }
+  }, [activeTab, jsAssets, rotoScripts, selectedAssetId, selectedScriptId, selectAsset, selectScript]);
 
   const handleSaveScript = async () => {
     if (!scriptName.trim()) {
@@ -1436,8 +1466,8 @@ export function ProxyScriptsPage({ fixedTab }: { fixedTab?: ProxyScriptsTab } = 
           </aside>
 
           {/* Right editor */}
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 lg:p-6">
-            <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col space-y-4">
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 lg:p-5">
+            <div className="flex w-full flex-1 flex-col space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2b2b2b] pb-3">
                 <div>
                   <h2 className="text-sm font-semibold text-white">
@@ -1542,9 +1572,9 @@ export function ProxyScriptsPage({ fixedTab }: { fixedTab?: ProxyScriptsTab } = 
                     {assetContent.split(/\r?\n/).length} lines · {assetContent.length} bytes
                   </span>
                 </div>
-                <div className="overflow-hidden rounded border border-[#2f2f2f] bg-[#1e1e1e]">
+                <div className="min-h-[520px] flex-1 overflow-hidden rounded border border-[#2f2f2f] bg-[#1e1e1e]">
                   <Editor
-                    height="360px"
+                    height="calc(100vh - 340px)"
                     language="javascript"
                     theme="vs-dark"
                     value={assetContent}
@@ -1638,8 +1668,8 @@ export function ProxyScriptsPage({ fixedTab }: { fixedTab?: ProxyScriptsTab } = 
           </aside>
 
           {/* Right editor */}
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 lg:p-6">
-            <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col space-y-4">
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 lg:p-5">
+            <div className="flex w-full flex-1 flex-col space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2b2b2b] pb-3">
                 <div>
                   <h2 className="text-sm font-semibold text-white">
@@ -1750,9 +1780,9 @@ export function ProxyScriptsPage({ fixedTab }: { fixedTab?: ProxyScriptsTab } = 
                     {scriptSource.split(/\r?\n/).length} lines · {scriptSource.length} bytes
                   </span>
                 </div>
-                <div className="overflow-hidden rounded border border-[#2f2f2f] bg-[#1e1e1e]">
+                <div className="min-h-[520px] flex-1 overflow-hidden rounded border border-[#2f2f2f] bg-[#1e1e1e]">
                   <Editor
-                    height="360px"
+                    height="calc(100vh - 340px)"
                     language="roto"
                     theme="vs-dark"
                     beforeMount={registerRotoLanguage}

@@ -316,11 +316,23 @@ async fn handle_tcp_connection(
             return;
         }
 
-        // Full server-side ECH decryption: if client sent outer ECH (0xfe0d) and our
-        // BoringSSL EchServerKeys are loaded, decrypt ClientHelloInner, issue a leaf
-        // cert for the decrypted inner SNI, resolve its real route, and relay over TLS.
+        // Full server-side ECH decryption: ONLY intercept when the incoming outer SNI
+        // matches our configured `ech_public_name`. Otherwise browsers sending TLS 1.3
+        // ECH GREASE (0xfe0d) to Kestrel (e.g. admin panel `dns.kursovaya.cv`) or plain
+        // SNI routes would be mistakenly hijacked into the ECH acceptor.
+        let matches_ech_public_name = table
+            .config
+            .mitm
+            .ech_public_name
+            .as_deref()
+            .map(|p| p.trim().trim_end_matches('.'))
+            .filter(|p| !p.is_empty())
+            .zip(server_name.as_deref().map(|s| s.trim().trim_end_matches('.')))
+            .is_some_and(|(pub_name, sni)| sni.eq_ignore_ascii_case(pub_name));
+
         if let Some(info) = ech_info.as_ref()
             && info.is_outer
+            && matches_ech_public_name
             && table.config.mitm.ech_enabled
             && mitm.has_ech_keys()
         {
