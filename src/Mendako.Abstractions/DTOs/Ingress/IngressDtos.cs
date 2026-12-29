@@ -273,6 +273,19 @@ namespace Mendako.DTOs
         string CacheControl = "public, max-age=300",
         bool Inline = false);
 
+    public sealed record ImportJsAssetFromUrlRequest(
+        string Url,
+        string? ExpectedSha256 = null,
+        string? Slug = null,
+        string? Name = null,
+        bool Inline = false);
+
+    public sealed record ImportJsAssetFromUrlResponse(
+        ProxyJsAssetDto Asset,
+        string Sha256,
+        string SourceUrl,
+        int Bytes);
+
     public sealed record RotoScriptDto(
         string Id,
         string Name,

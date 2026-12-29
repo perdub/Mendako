@@ -1372,6 +1372,23 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
     }),
+  importJsAssetFromUrl: (req: {
+    url: string;
+    expectedSha256?: string | null;
+    slug?: string | null;
+    name?: string | null;
+    inline?: boolean;
+  }) =>
+    requestJson<{
+      asset: ProxyJsAssetDto;
+      sha256: string;
+      sourceUrl: string;
+      bytes: number;
+    }>('/api/ingress/js-assets/import-url', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    }),
   deleteJsAsset: async (id: string): Promise<void> => {
     const response = await fetch(`/api/ingress/js-assets/${encodeURIComponent(id)}`, {
       method: 'DELETE',

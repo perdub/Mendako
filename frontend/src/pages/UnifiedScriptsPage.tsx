@@ -4,6 +4,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Code2,
+  Download,
   FileCode2,
   Play,
   Plus,
@@ -164,6 +165,11 @@ export function UnifiedScriptsPage({ onCompiled }: UnifiedScriptsPageProps) {
   const [jsContentType, setJsContentType] = useState('application/javascript; charset=utf-8');
   const [jsCacheControl, setJsCacheControl] = useState('public, max-age=300');
   const [jsInline, setJsInline] = useState(false);
+
+  const [importOpen, setImportOpen] = useState(false);
+  const [importUrl, setImportUrl] = useState('');
+  const [importSha256, setImportSha256] = useState('');
+  const [importing, setImporting] = useState(false);
 
   const [rotoName, setRotoName] = useState('');
   const [rotoEnabled, setRotoEnabled] = useState(true);
@@ -537,6 +543,67 @@ export function UnifiedScriptsPage({ onCompiled }: UnifiedScriptsPageProps) {
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setImportOpen((v) => !v)}
+            className="flex w-full items-center justify-center gap-1.5 rounded border border-amber-500/30 bg-amber-950/30 px-2 py-1 text-[10px] font-medium text-amber-200 transition hover:border-amber-400 hover:bg-amber-900/40"
+          >
+            <Download className="h-3 w-3" />
+            <span>Import JS / Userscript from URL</span>
+          </button>
+
+          {importOpen && (
+            <div className="space-y-1.5 rounded border border-[#323232] bg-[#141414] p-2">
+              <input
+                type="url"
+                value={importUrl}
+                onChange={(e) => setImportUrl(e.target.value)}
+                placeholder="https://example.com/script.user.js"
+                className="w-full rounded border border-[#323232] bg-[#1c1c1c] px-2 py-1 font-mono text-[10px] text-white placeholder-zinc-500 focus:border-[var(--accent)] focus:outline-none"
+              />
+              <input
+                type="text"
+                value={importSha256}
+                onChange={(e) => setImportSha256(e.target.value)}
+                placeholder="Expected SHA-256 (optional pin)"
+                className="w-full rounded border border-[#323232] bg-[#1c1c1c] px-2 py-1 font-mono text-[10px] text-white placeholder-zinc-500 focus:border-[var(--accent)] focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={importing || !importUrl.trim()}
+                onClick={async () => {
+                  setImporting(true);
+                  setMessage(null);
+                  try {
+                    const res = await api.importJsAssetFromUrl({
+                      url: importUrl.trim(),
+                      expectedSha256: importSha256.trim() || null,
+                    });
+                    await loadList();
+                    setSelectedKey(`js:${res.asset.id}`);
+                    setImportOpen(false);
+                    setImportUrl('');
+                    setImportSha256('');
+                    setMessage({
+                      ok: true,
+                      text: `Imported local copy (${Math.round(res.bytes / 1024) || 1} KB). SHA-256: ${res.sha256}`,
+                    });
+                  } catch (err) {
+                    setMessage({
+                      ok: false,
+                      text: err instanceof Error ? err.message : 'Import failed.',
+                    });
+                  } finally {
+                    setImporting(false);
+                  }
+                }}
+                className="w-full rounded bg-[var(--accent)] px-2 py-1 text-[10px] font-semibold text-[var(--accent-fg)] transition hover:opacity-90 disabled:opacity-40"
+              >
+                {importing ? 'Downloading & verifying...' : 'Save Local Copy'}
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
