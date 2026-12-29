@@ -553,25 +553,29 @@ impl MitmRuntime {
         }
 
         let connect_timeout = Duration::from_secs(connect_timeout_secs);
-        let upstream_tcp = if mode == RouteTargetMode::Socks5 {
-            crate::handlers::socks5::socks5_connect_domain(
-                &target_str,
-                &host_for_route,
-                443,
-                connect_timeout,
-            )
+        let addrs = resolver
+            .load_full()
+            .resolve_target(&target_str, 443, public_only, &table.blocked_origin_ips)
             .await
-            .map_err(|e| format!("ECH SOCKS5 connect failed via '{target_str}': {e}"))?
-        } else {
-            let addrs = resolver
-                .load_full()
-                .resolve_target(&target_str, 443, public_only, &table.blocked_origin_ips)
-                .await
-                .map_err(|e| format!("ECH upstream DNS resolve failed for '{target_str}': {e}"))?;
+            .map_err(|e| format!("ECH upstream DNS resolve failed for '{target_str}': {e}"))?;
+        let mut upstream_tcp =
             connect_tcp_happy_eyeballs_ech(&addrs, outbound_bind.as_deref(), connect_timeout)
                 .await
-                .map_err(|e| format!("ECH upstream TCP connect failed for '{target_str}': {e}"))?
-        };
+                .map_err(|e| format!("ECH upstream TCP connect failed for '{target_str}': {e}"))?;
+
+        if mode == RouteTargetMode::Socks5 {
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                crate::handlers::socks5::socks5_connect_domain(
+                    &mut upstream_tcp,
+                    &host_for_route,
+                    443,
+                ),
+            )
+            .await
+            .map_err(|_| format!("ECH SOCKS5 handshake timed out via '{target_str}'"))?
+            .map_err(|e| format!("ECH SOCKS5 connect failed via '{target_str}': {e}"))?;
+        }
         .map_err(|e| format!("ECH upstream TCP connect failed for '{target_str}': {e}"))?;
 
         let mut conn_builder = SslConnector::builder(SslMethod::tls())

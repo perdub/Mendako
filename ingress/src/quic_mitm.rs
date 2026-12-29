@@ -114,9 +114,7 @@ impl QuicMitmRuntime {
 
         let h3_relay = Http3MitmRelay::new(weak_scope.clone()).with_http_middleware((
             ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
-            RulesMiddlewareLayer::new(rules, roto)
-                .with_mirror_suffix(mirror_suffix)
-                .with_browser_profile(browser_profile),
+            RulesMiddlewareLayer::new(rules, roto),
             ArcLayer::new(),
         ));
 

@@ -82,8 +82,9 @@ jobs:
             /usr/local/cargo/registry
             /usr/local/cargo/git
             ingress/target
-          key: ${{ runner.os }}-cargo-1-${{ hashFiles('ingress/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-v2-${{ hashFiles('ingress/Cargo.toml', 'ingress/build.rs', 'ingress/exports.map') }}
           restore-keys: |
+            ${{ runner.os }}-cargo-v2-
             ${{ runner.os }}-cargo-1-
 
       - name: Show Rust toolchain version
