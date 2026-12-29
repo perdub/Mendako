@@ -857,6 +857,11 @@ where
                 .map_err(BoxError::from)?);
         }
 
+        // 1b. Cross-origin GM_xmlhttpRequest proxy endpoint (SSRF-protected)
+        if path_only == "/__mendako/gm-xhr" {
+            return handle_gm_xhr_proxy(req).await;
+        }
+
         // 1.5. Evaluate hot-reloaded Roto JIT scripts before static rules.
         match self.roto.eval_request(&host, &path) {
             RotoDecision::Allow => {}
@@ -1139,6 +1144,246 @@ fn etag_matches(if_none_match: &str, etag: &str) -> bool {
         }
     }
     false
+}
+
+#[derive(serde::Deserialize)]
+struct GmXhrProxyRequest {
+    url: String,
+    #[serde(default = "default_gm_method")]
+    method: String,
+    #[serde(default)]
+    headers: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    data: Option<String>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+fn default_gm_method() -> String {
+    "GET".to_string()
+}
+
+#[derive(serde::Serialize)]
+struct GmXhrProxyResponse {
+    status: u16,
+    status_text: String,
+    final_url: String,
+    headers: std::collections::HashMap<String, String>,
+    body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn json_gm_xhr_error(status: StatusCode, msg: impl Into<String>) -> Result<Response, BoxError> {
+    let payload = GmXhrProxyResponse {
+        status: status.as_u16(),
+        status_text: status.canonical_reason().unwrap_or("Error").to_string(),
+        final_url: String::new(),
+        headers: std::collections::HashMap::new(),
+        body: String::new(),
+        error: Some(msg.into()),
+    };
+    let json = serde_json::to_vec(&payload).map_err(BoxError::from)?;
+    Response::builder()
+        .status(status)
+        .header(CONTENT_TYPE, "application/json; charset=utf-8")
+        .header(CACHE_CONTROL, "no-store")
+        .body(Body::from(json))
+        .map_err(BoxError::from)
+}
+
+fn parse_gm_target_url(raw: &str) -> Result<(bool, String, u16, String), String> {
+    let trimmed = raw.trim();
+    let (is_tls, rest, default_port) = if let Some(r) = trimmed.strip_prefix("https://") {
+        (true, r, 443u16)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        (false, r, 80u16)
+    } else {
+        return Err("Only http:// and https:// URLs are allowed.".to_string());
+    };
+
+    let (authority, path_and_query) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return Err("Invalid target authority.".to_string());
+    }
+
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let end = bracketed.find(']').ok_or_else(|| "Invalid IPv6 host.".to_string())?;
+        let h = bracketed[..end].to_string();
+        let after = &bracketed[end + 1..];
+        let p = if let Some(port_str) = after.strip_prefix(':') {
+            port_str.parse::<u16>().map_err(|_| "Invalid target port.".to_string())?
+        } else {
+            default_port
+        };
+        (h, p)
+    } else if let Some((h, port_str)) = authority.rsplit_once(':') {
+        let p = port_str.parse::<u16>().map_err(|_| "Invalid target port.".to_string())?;
+        (h.to_string(), p)
+    } else {
+        (authority.to_string(), default_port)
+    };
+
+    if host.trim().is_empty() {
+        return Err("Target host is empty.".to_string());
+    }
+
+    Ok((is_tls, host, port, path_and_query.to_string()))
+}
+
+async fn handle_gm_xhr_proxy(req: Request) -> Result<Response, BoxError> {
+    if req.method() != rama::http::Method::POST {
+        return json_gm_xhr_error(StatusCode::METHOD_NOT_ALLOWED, "Only POST is supported.");
+    }
+
+    let limited = rama::http::body::util::Limited::new(req.into_body(), 2 * 1024 * 1024);
+    let collected = match limited.collect().await {
+        Ok(c) => c,
+        Err(_) => {
+            return json_gm_xhr_error(StatusCode::PAYLOAD_TOO_LARGE, "Request payload exceeds 2 MiB.");
+        }
+    };
+    let payload: GmXhrProxyRequest = match serde_json::from_slice(&collected.to_bytes()) {
+        Ok(p) => p,
+        Err(e) => {
+            return json_gm_xhr_error(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}"));
+        }
+    };
+
+    let (is_tls, host, port, path_and_query) = match parse_gm_target_url(&payload.url) {
+        Ok(v) => v,
+        Err(msg) => return json_gm_xhr_error(StatusCode::BAD_REQUEST, msg),
+    };
+
+    let method = payload.method.trim().to_ascii_uppercase();
+    if !matches!(method.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS") {
+        return json_gm_xhr_error(StatusCode::BAD_REQUEST, "Unsupported HTTP method.");
+    }
+
+    // SSRF protection: resolve host and require strictly public routable IP.
+    let resolved = match tokio::net::lookup_host((host.as_str(), port)).await {
+        Ok(iter) => iter.collect::<Vec<_>>(),
+        Err(e) => {
+            return json_gm_xhr_error(StatusCode::BAD_GATEWAY, format!("DNS resolution failed: {e}"));
+        }
+    };
+    let target_addr = match resolved.into_iter().find(|a| crate::resolver::is_public_routable_ip(a.ip())) {
+        Some(a) => a,
+        None => {
+            return json_gm_xhr_error(StatusCode::FORBIDDEN, "Blocked non-public target address (SSRF guard).");
+        }
+    };
+
+    let timeout = Duration::from_millis(payload.timeout_ms.unwrap_or(15_000).clamp(1_000, 30_000));
+    let mut raw_req = format!(
+        "{method} {path_and_query} HTTP/1.1\r\nHost: {host}{}\r\nConnection: close\r\n",
+        if (is_tls && port == 443) || (!is_tls && port == 80) {
+            String::new()
+        } else {
+            format!(":{port}")
+        }
+    );
+    for (k, v) in &payload.headers {
+        let kl = k.trim().to_ascii_lowercase();
+        if matches!(kl.as_str(), "host" | "connection" | "content-length" | "transfer-encoding") {
+            continue;
+        }
+        if k.contains('\r') || k.contains('\n') || v.contains('\r') || v.contains('\n') {
+            continue;
+        }
+        raw_req.push_str(&format!("{}: {}\r\n", k.trim(), v.trim()));
+    }
+    let body_bytes = payload.data.as_deref().unwrap_or("").as_bytes();
+    if !body_bytes.is_empty() {
+        raw_req.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
+    }
+    raw_req.push_str("\r\n");
+
+    let exec = tokio::time::timeout(timeout, async {
+        use tokio::io::AsyncReadExt;
+        let tcp = TcpStream::connect(target_addr).await.map_err(|e| format!("Connect failed: {e}"))?;
+        let mut resp_bytes = Vec::new();
+
+        if is_tls {
+            let connector = SslConnector::builder(SslMethod::tls())
+                .map_err(|e| format!("TLS builder failed: {e}"))?
+                .build();
+            let cfg = connector.configure().map_err(|e| format!("TLS configure failed: {e}"))?;
+            let mut tls_stream = boring_connect(cfg, Some(&host), tcp)
+                .await
+                .map_err(|e| format!("TLS handshake failed: {e}"))?;
+            tls_stream.write_all(raw_req.as_bytes()).await.map_err(|e| format!("Write failed: {e}"))?;
+            if !body_bytes.is_empty() {
+                tls_stream.write_all(body_bytes).await.map_err(|e| format!("Body write failed: {e}"))?;
+            }
+            tls_stream.flush().await.map_err(|e| format!("Flush failed: {e}"))?;
+            (&mut tls_stream)
+                .take(4 * 1024 * 1024)
+                .read_to_end(&mut resp_bytes)
+                .await
+                .map_err(|e| format!("Read failed: {e}"))?;
+        } else {
+            let mut stream = tcp;
+            stream.write_all(raw_req.as_bytes()).await.map_err(|e| format!("Write failed: {e}"))?;
+            if !body_bytes.is_empty() {
+                stream.write_all(body_bytes).await.map_err(|e| format!("Body write failed: {e}"))?;
+            }
+            stream.flush().await.map_err(|e| format!("Flush failed: {e}"))?;
+            (&mut stream)
+                .take(4 * 1024 * 1024)
+                .read_to_end(&mut resp_bytes)
+                .await
+                .map_err(|e| format!("Read failed: {e}"))?;
+        }
+
+        Ok::<Vec<u8>, String>(resp_bytes)
+    })
+    .await;
+
+    let resp_bytes = match exec {
+        Ok(Ok(b)) => b,
+        Ok(Err(err)) => return json_gm_xhr_error(StatusCode::BAD_GATEWAY, err),
+        Err(_) => return json_gm_xhr_error(StatusCode::GATEWAY_TIMEOUT, "Upstream request timed out."),
+    };
+
+    let (head_bytes, body_slice) = match resp_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+        Some(idx) => (&resp_bytes[..idx], &resp_bytes[idx + 4..]),
+        None => return json_gm_xhr_error(StatusCode::BAD_GATEWAY, "Malformed HTTP response."),
+    };
+
+    let head_str = String::from_utf8_lossy(head_bytes);
+    let mut lines = head_str.lines();
+    let status_line = lines.next().unwrap_or("HTTP/1.1 502 Bad Gateway");
+    let mut parts = status_line.splitn(3, ' ');
+    let _ = parts.next();
+    let status_code = parts.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(502);
+    let status_text = parts.next().unwrap_or("").to_string();
+
+    let mut headers = std::collections::HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+
+    let reply = GmXhrProxyResponse {
+        status: status_code,
+        status_text,
+        final_url: payload.url,
+        headers,
+        body: String::from_utf8_lossy(body_slice).into_owned(),
+        error: None,
+    };
+    let json = serde_json::to_vec(&reply).map_err(BoxError::from)?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, "application/json; charset=utf-8")
+        .header(CACHE_CONTROL, "no-store")
+        .body(Body::from(json))
+        .map_err(BoxError::from)
 }
 
 fn extract_request_host(req: &Request) -> String {

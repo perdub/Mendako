@@ -780,6 +780,7 @@ export function UnifiedScriptsPage({ onCompiled }: UnifiedScriptsPageProps) {
                   { label: 'Net Guard (fetch/XHR/iframe)', url: '/vendor/mendako-net-guard.js', slug: 'mendako-net-guard' },
                   { label: 'Ghostery Adblocker (bundle)', url: '/vendor/ghostery-adblocker.js', slug: 'ghostery-adblocker' },
                   { label: 'Ghostery Bridge', url: '/vendor/ghostery-bridge.js', slug: 'ghostery-bridge' },
+                  { label: 'GM Userscript Shim', url: '/vendor/mendako-gm-shim.js', slug: 'mendako-gm-shim' },
                 ].map((preset) => (
                   <button
                     key={preset.slug}
