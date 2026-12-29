@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::io;
 use std::net::SocketAddr;
 use std::num::NonZeroU64;
@@ -576,7 +575,6 @@ impl MitmRuntime {
             .map_err(|_| format!("ECH SOCKS5 handshake timed out via '{target_str}'"))?
             .map_err(|e| format!("ECH SOCKS5 connect failed via '{target_str}': {e}"))?;
         }
-        .map_err(|e| format!("ECH upstream TCP connect failed for '{target_str}': {e}"))?;
 
         let mut conn_builder = SslConnector::builder(SslMethod::tls())
             .map_err(|e| format!("BoringSSL connector builder failed: {e}"))?;
