@@ -1,5 +1,4 @@
-use std::collections::HashSet;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,7 +45,7 @@ use rama::{
 };
 use tracing::{error, info, warn};
 
-use crate::config::{EdgeProtocol, MitmConfig, RouteDecision, RouterTable};
+use crate::config::{BrowserProfile, EdgeProtocol, MitmConfig, RouteDecision, RouterTable};
 use crate::mitm::RulesMiddlewareLayer;
 use crate::resolver::EdgeResolver;
 use crate::roto_engine::RotoEngine;
@@ -115,7 +114,9 @@ impl QuicMitmRuntime {
 
         let h3_relay = Http3MitmRelay::new(weak_scope.clone()).with_http_middleware((
             ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
-            RulesMiddlewareLayer::new(rules, roto),
+            RulesMiddlewareLayer::new(rules, roto)
+                .with_mirror_suffix(mirror_suffix)
+                .with_browser_profile(browser_profile),
             ArcLayer::new(),
         ));
 
@@ -165,6 +166,8 @@ impl QuicMitmRuntime {
         cfg: &MitmConfig,
         rules: Arc<ArcSwap<CompiledRulesEngine>>,
         roto: RotoEngine,
+        mirror_suffix: Arc<ArcSwap<Option<String>>>,
+        browser_profile: Arc<ArcSwap<BrowserProfile>>,
         router: Arc<ArcSwap<RouterTable>>,
         resolver: Arc<ArcSwap<EdgeResolver>>,
     ) -> Result<Option<Self>, String> {
@@ -172,6 +175,8 @@ impl QuicMitmRuntime {
             cfg,
             rules,
             roto,
+            mirror_suffix,
+            browser_profile,
             router,
             resolver,
             TlsClientConfig::default_http(),
@@ -183,6 +188,8 @@ impl QuicMitmRuntime {
         cfg: &MitmConfig,
         rules: Arc<ArcSwap<CompiledRulesEngine>>,
         roto: RotoEngine,
+        mirror_suffix: Arc<ArcSwap<Option<String>>>,
+        browser_profile: Arc<ArcSwap<BrowserProfile>>,
         router: Arc<ArcSwap<RouterTable>>,
         resolver: Arc<ArcSwap<EdgeResolver>>,
         egress_tls: TlsClientConfig,
@@ -225,7 +232,9 @@ impl QuicMitmRuntime {
 
         let h3_relay = Http3MitmRelay::new(weak_scope.clone()).with_http_middleware((
             ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
-            RulesMiddlewareLayer::new(rules, roto),
+            RulesMiddlewareLayer::new(rules, roto)
+                .with_mirror_suffix(mirror_suffix)
+                .with_browser_profile(browser_profile),
             ArcLayer::new(),
         ));
 
@@ -295,10 +304,9 @@ impl QuicMitmRuntime {
                     }
                 };
 
-                let empty_blocked: HashSet<IpAddr> = HashSet::new();
                 let addrs = match resolver
                     .load_full()
-                    .resolve_target(&target_str, 443, public_only, &empty_blocked)
+                    .resolve_target(&target_str, 443, public_only, &table.blocked_origin_ips)
                     .await
                 {
                     Ok(a) if !a.is_empty() => a,
@@ -461,7 +469,15 @@ mod tests {
             ..MitmConfig::default()
         };
 
-        let rt = QuicMitmRuntime::start(&cfg, rules, roto, router, resolver)
+        let rt = QuicMitmRuntime::start(
+            &cfg,
+            rules,
+            roto,
+            Arc::new(ArcSwap::from_pointee(None)),
+            Arc::new(ArcSwap::from_pointee(BrowserProfile::Default)),
+            router,
+            resolver,
+        )
             .await
             .expect("QUIC MITM start failed")
             .expect("expected Some(QuicMitmRuntime)");
@@ -601,6 +617,8 @@ mod tests {
             &mitm_cfg,
             Arc::clone(&rules),
             roto.clone(),
+            Arc::new(ArcSwap::from_pointee(None)),
+            Arc::new(ArcSwap::from_pointee(BrowserProfile::Default)),
             Arc::clone(&router),
             Arc::clone(&resolver),
             egress_tls,

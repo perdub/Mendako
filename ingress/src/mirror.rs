@@ -132,15 +132,38 @@ pub fn scope_set_cookie_to_mirror(set_cookie: &str) -> String {
 }
 
 /// Rewrite absolute `https://<target_host>` / `http://<target_host>` links inside
-/// HTML/JSON mirror responses back to `https://<canonical_host>`.
+/// HTML/JSON mirror responses back to `https://<canonical_host>`, enforcing host boundary
+/// so subdomains/lookalikes such as `x.com.evil.com` are NOT modified.
 pub fn rewrite_mirror_body_links(body: &[u8], mirror: &MirrorTarget) -> Vec<u8> {
     let Ok(text) = std::str::from_utf8(body) else {
         return body.to_vec();
     };
     let canonical = format!("https://{}", mirror.canonical_host);
-    let mut updated = text.replace(&format!("https://{}", mirror.target_host), &canonical);
-    updated = updated.replace(&format!("http://{}", mirror.target_host), &canonical);
+    let mut updated = replace_origin_with_boundary(text, &format!("https://{}", mirror.target_host), &canonical);
+    updated = replace_origin_with_boundary(&updated, &format!("http://{}", mirror.target_host), &canonical);
     updated.into_bytes()
+}
+
+fn replace_origin_with_boundary(input: &str, needle: &str, replacement: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(idx) = rest.find(needle) {
+        out.push_str(&rest[..idx]);
+        let after_idx = idx + needle.len();
+        let next_ch = rest[after_idx..].chars().next();
+        let is_boundary = matches!(
+            next_ch,
+            None | Some('/' | '"' | '\'' | '?' | '#' | ':' | ' ' | '\t' | '\r' | '\n' | ')' | ',' | ';' | '>')
+        );
+        if is_boundary {
+            out.push_str(replacement);
+        } else {
+            out.push_str(needle);
+        }
+        rest = &rest[after_idx..];
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]
@@ -164,12 +187,12 @@ mod tests {
             "sid=abc; Path=/; HttpOnly; Secure"
         );
         let rewritten = rewrite_mirror_body_links(
-            br#"<a href="https://x.com/settings">s</a>"#,
+            br#"<a href="https://x.com/settings">s</a><a href="https://x.com.evil.com/p">e</a>"#,
             &mirror,
         );
         assert_eq!(
             String::from_utf8(rewritten).unwrap(),
-            r#"<a href="https://x-com--main.dns.kursovaya.cv/settings">s</a>"#
+            r#"<a href="https://x-com--main.dns.kursovaya.cv/settings">s</a><a href="https://x.com.evil.com/p">e</a>"#
         );
     }
 

@@ -297,10 +297,11 @@ async fn handle_tcp_connection(
                 Duration::from_secs(5),
                 Duration::from_secs(300),
                 false,
-                &HashSet::new(),
+                &table.blocked_origin_ips,
                 &resolver,
                 &telemetry,
                 &cancel,
+                None,
             )
             .await;
             telemetry.record_event(TrafficEvent {
@@ -336,6 +337,7 @@ async fn handle_tcp_connection(
             && table.config.mitm.ech_enabled
             && mitm.has_ech_keys()
         {
+            let local_addr = client.local_addr().unwrap_or(peer_addr);
             let conn_entry = connections.register(
                 protocol_label(protocol),
                 peer_addr.to_string(),
@@ -348,6 +350,9 @@ async fn handle_tcp_connection(
                 r = mitm.relay_ech_tcp(
                     client,
                     peek_buf.to_vec(),
+                    peer_addr,
+                    local_addr,
+                    &auth,
                     &router,
                     &resolver,
                     &conn_entry.cancel,
@@ -483,7 +488,7 @@ async fn handle_tcp_connection(
             let public_origin_only = target.is_none();
             let current_resolver = resolver.load_full();
             let connect_res = match current_resolver
-                .resolve_target(&target_str, port, public_origin_only, &empty_blocked)
+                .resolve_target(&target_str, port, public_origin_only, &table.blocked_origin_ips)
                 .await
             {
                 Ok(addrs) => {
@@ -562,6 +567,7 @@ async fn handle_tcp_connection(
                 &resolver,
                 &telemetry,
                 &cancel,
+                None,
             )
             .await;
 
@@ -607,6 +613,14 @@ async fn handle_tcp_connection(
                 return;
             }
 
+            let conn_entry = connections.register(
+                protocol_label(protocol),
+                peer_addr.to_string(),
+                server_name.clone(),
+                rule_name.clone(),
+                target.clone(),
+                &cancel,
+            );
             let default_port = if protocol == EdgeProtocol::Http { 80 } else { 443 };
             let res = forward_to_target(
                 &mut client,
@@ -622,12 +636,14 @@ async fn handle_tcp_connection(
                 Duration::from_secs(connect_timeout_secs),
                 Duration::from_secs(idle_timeout_secs),
                 false,
-                &empty_blocked,
+                &table.blocked_origin_ips,
                 &resolver,
                 &telemetry,
                 &cancel,
+                Some(&conn_entry),
             )
             .await;
+            connections.unregister(conn_entry.id);
 
             if let Err(err) = &res {
                 warn!(%peer_addr, sni = ?server_name, %target, error = %err, "TCP upstream forward failed");
@@ -693,6 +709,7 @@ async fn handle_tcp_connection(
                 &resolver,
                 &telemetry,
                 &cancel,
+                None,
             )
             .await;
 
@@ -790,6 +807,7 @@ async fn forward_to_target(
     resolver: &Arc<ArcSwap<EdgeResolver>>,
     telemetry: &TelemetryHub,
     cancel: &CancellationToken,
+    conn_entry: Option<&Arc<crate::connections::ActiveConnectionEntry>>,
 ) -> io::Result<()> {
     #[cfg(unix)]
     if let Some(uds_path) = target.strip_prefix("unix:") {
@@ -835,7 +853,11 @@ async fn forward_to_target(
         upstream.write_all(initial_bytes).await?;
     }
 
-    pump_streams(client, &mut upstream, idle_timeout, telemetry, cancel).await
+    if let Some(entry) = conn_entry {
+        pump_streams_with_entry(client, &mut upstream, idle_timeout, telemetry, entry).await
+    } else {
+        pump_streams(client, &mut upstream, idle_timeout, telemetry, cancel).await
+    }
 }
 
 struct IdleActivityTracker {

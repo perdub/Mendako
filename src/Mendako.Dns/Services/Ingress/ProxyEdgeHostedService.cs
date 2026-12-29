@@ -642,7 +642,14 @@ namespace Mendako.Services.Ingress
                                 parsed.route_drops,
                                 parsed.bytes_tx,
                                 parsed.bytes_rx,
-                                parsed.dropped_events);
+                                parsed.dropped_events,
+                                parsed.mitm_ready,
+                                parsed.ca_loaded,
+                                parsed.ech_keys_loaded,
+                                parsed.quic_mitm_ready,
+                                parsed.quic_mitm_port,
+                                parsed.leaf_cert_cache_len,
+                                parsed.roto_error_count);
                         }
                     }
                     catch (JsonException)
@@ -848,7 +855,14 @@ namespace Mendako.Services.Ingress
             ulong route_drops,
             ulong bytes_tx,
             ulong bytes_rx,
-            ulong dropped_events);
+            ulong dropped_events,
+            bool mitm_ready = false,
+            bool ca_loaded = false,
+            bool ech_keys_loaded = false,
+            bool quic_mitm_ready = false,
+            ushort quic_mitm_port = 0,
+            int leaf_cert_cache_len = 0,
+            int roto_error_count = 0);
 
         private sealed record NativeTrafficEventPayload(
             string protocol,

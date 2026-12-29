@@ -1329,8 +1329,8 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                       id="mitm-leaf-ttl"
                       type="number"
                       min={1}
-                      max={825}
-                      value={settings.mitmLeafTtlDays ?? 30}
+                      max={30}
+                      value={settings.mitmLeafTtlDays ?? 14}
                       onChange={(e) =>
                         setSettings({ ...settings, mitmLeafTtlDays: Number(e.target.value) })
                       }
@@ -1345,7 +1345,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                       id="mitm-leaf-cache"
                       type="number"
                       min={64}
-                      max={100000}
+                      max={65536}
                       value={settings.mitmLeafCacheCapacity ?? 4096}
                       onChange={(e) =>
                         setSettings({ ...settings, mitmLeafCacheCapacity: Number(e.target.value) })

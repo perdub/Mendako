@@ -172,9 +172,29 @@ pub async fn apply_degradation(entry: &ActiveConnectionEntry, chunk_bytes: usize
         Err(_) => return true,
     };
 
+    if profile.max_duration_sec > 0 {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        if now_ms.saturating_sub(entry.started_unix_ms) >= profile.max_duration_sec.saturating_mul(1_000) {
+            return false;
+        }
+    }
+
     if profile.stall_after_bytes > 0 {
         let total = entry.bytes_tx.load(Ordering::Relaxed) + entry.bytes_rx.load(Ordering::Relaxed);
         if total >= profile.stall_after_bytes {
+            return false;
+        }
+    }
+
+    if profile.loss_pct > 0.0 {
+        let sample = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| (d.subsec_nanos() % 10_000) as f32 / 100.0)
+            .unwrap_or(100.0);
+        if profile.loss_pct >= 100.0 || sample < profile.loss_pct {
             return false;
         }
     }

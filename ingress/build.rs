@@ -23,6 +23,7 @@ fn main() {
             "_edge_clear_cert_cache",
             "_edge_list_connections_json",
             "_edge_kill_connection",
+            "_edge_set_connection_degradation",
             "_edge_get_roto_errors_json",
             "_edge_generate_ech_key_json",
             "_edge_stop",

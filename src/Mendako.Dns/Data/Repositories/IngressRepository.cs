@@ -1206,6 +1206,7 @@ namespace Mendako.Repositories
             position?.Trim().ToLowerInvariant() switch
             {
                 "head_start" => "head_start",
+                "head_end" => "head_end",
                 "body_start" => "body_start",
                 _ => "body_end",
             };

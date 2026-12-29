@@ -20,6 +20,7 @@ pub enum ProxyRuleAction {
 pub enum InjectPosition {
     #[default]
     HeadStart,
+    HeadEnd,
     BodyStart,
     BodyEnd,
 }
@@ -210,6 +211,7 @@ pub fn inject_scripts_into_html(
     let lower = String::from_utf8_lossy(html).to_ascii_lowercase();
     let insert_at = match position {
         InjectPosition::HeadStart => find_tag_end(&lower, "<head"),
+        InjectPosition::HeadEnd => lower.rfind("</head>"),
         InjectPosition::BodyStart => find_tag_end(&lower, "<body"),
         InjectPosition::BodyEnd => lower.rfind("</body>"),
     };
@@ -262,6 +264,9 @@ mod tests {
         let html = b"<html><HEAD><title>t</title></HEAD><body>hi</body></html>";
         let out_head = inject_scripts_into_html(html, &["fix".into()], InjectPosition::HeadStart);
         assert!(String::from_utf8(out_head).unwrap().contains("<HEAD><script src=\"/__mendako/js/fix.js\" defer></script>"));
+
+        let out_head_end = inject_scripts_into_html(html, &["fix".into()], InjectPosition::HeadEnd);
+        assert!(String::from_utf8(out_head_end).unwrap().contains("<script src=\"/__mendako/js/fix.js\" defer></script></HEAD>"));
 
         let out_end = inject_scripts_into_html(html, &["fix".into()], InjectPosition::BodyEnd);
         assert!(String::from_utf8(out_end).unwrap().contains("<script src=\"/__mendako/js/fix.js\" defer></script></body>"));

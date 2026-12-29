@@ -175,7 +175,14 @@ namespace Mendako.DTOs
         ulong RouteDrops,
         ulong BytesTx,
         ulong BytesRx,
-        ulong DroppedEvents = 0);
+        ulong DroppedEvents = 0,
+        bool MitmReady = false,
+        bool CaLoaded = false,
+        bool EchKeysLoaded = false,
+        bool QuicMitmReady = false,
+        ushort QuicMitmPort = 0,
+        int LeafCertCacheLen = 0,
+        int RotoErrorCount = 0);
 
     public sealed record IngressTrafficEventDto(
         string Protocol,

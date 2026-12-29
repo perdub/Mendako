@@ -56,8 +56,9 @@ use rama::{
 use tokio::net::TcpStream;
 use tracing::{info, warn};
 
+use crate::auth::ClientAuthStore;
 use crate::certs::LeafCertStore;
-use crate::config::{BrowserProfile, EdgeProtocol, MitmConfig, RouteDecision, RouterTable};
+use crate::config::{BrowserProfile, EdgeProtocol, MitmConfig, RouteDecision, RouteTargetMode, RouterTable};
 use crate::ech::build_ech_server_keys_from_config;
 use crate::mirror::{
     parse_mirror_host, rewrite_mirror_body_links, rewrite_mirror_location,
@@ -218,6 +219,8 @@ impl MitmRuntime {
             cfg,
             Arc::clone(&self.rules),
             self.roto.clone(),
+            Arc::clone(&self.mirror_suffix),
+            Arc::clone(&self.browser_profile),
             Arc::clone(router),
             Arc::clone(resolver),
         )
@@ -362,7 +365,8 @@ impl MitmRuntime {
                 Arc::clone(&self.browser_profile),
             )?;
             self.active.store(Arc::new(Some(built)));
-            info!("Rebuilt rama MITM relay to clear issuer & acceptor caches");
+            self.quic_mitm.store(Arc::new(None));
+            info!("Rebuilt rama MITM relay and reset QUIC MITM cache");
         }
         Ok(())
     }
@@ -395,6 +399,9 @@ impl MitmRuntime {
         &self,
         client: TcpStream,
         initial_bytes: Vec<u8>,
+        peer_addr: SocketAddr,
+        local_addr: SocketAddr,
+        auth: &ClientAuthStore,
         router: &Arc<ArcSwap<RouterTable>>,
         resolver: &Arc<ArcSwap<EdgeResolver>>,
         cancel: &CancellationToken,
@@ -447,82 +454,124 @@ impl MitmRuntime {
 
         let table = router.load_full();
         let decision = table.resolve(EdgeProtocol::Tls, Some(&host_for_route), false);
-        let (rule_name, target_str, outbound_bind, connect_timeout_secs, public_only) =
-            match decision {
-                RouteDecision::Drop => {
-                    let _ = client_tls.shutdown().await;
-                    return Ok(EchRelayOutcome {
-                        inner_sni: Some(host_for_route),
-                        target: "drop".to_string(),
-                        rule: "drop".to_string(),
-                        status: "dropped",
-                    });
-                }
-                RouteDecision::Terminate {
-                    rule_name,
-                    target,
-                    host,
-                    port,
-                    outbound_bind,
-                    connect_timeout_secs,
-                    ..
-                } => (
-                    rule_name,
-                    target.unwrap_or_else(|| format!("{host}:{port}")),
-                    outbound_bind,
-                    connect_timeout_secs.max(1),
-                    false,
-                ),
-                RouteDecision::Upstream {
-                    rule_name,
-                    target,
-                    outbound_bind,
-                    connect_timeout_secs,
-                    ..
-                } => (
-                    rule_name,
-                    target,
-                    outbound_bind,
-                    connect_timeout_secs.max(1),
-                    false,
-                ),
-                RouteDecision::DynamicOrigin {
-                    rule_name,
-                    host,
-                    port,
-                    outbound_bind,
-                    connect_timeout_secs,
-                    ..
-                } => (
-                    rule_name,
-                    format!("{host}:{port}"),
-                    outbound_bind,
-                    connect_timeout_secs.max(1),
-                    true,
-                ),
-                RouteDecision::Kestrel => (
-                    "kestrel".to_string(),
-                    table.config.listeners.kestrel_https.clone(),
-                    None,
-                    5,
-                    false,
-                ),
-            };
+        let (
+            rule_name,
+            target_str,
+            mode,
+            outbound_bind,
+            connect_timeout_secs,
+            public_only,
+            require_auth,
+        ) = match decision {
+            RouteDecision::Drop => {
+                let _ = client_tls.shutdown().await;
+                return Ok(EchRelayOutcome {
+                    inner_sni: Some(host_for_route),
+                    target: "drop".to_string(),
+                    rule: "drop".to_string(),
+                    status: "dropped",
+                });
+            }
+            RouteDecision::Terminate {
+                rule_name,
+                target,
+                host,
+                port,
+                outbound_bind,
+                connect_timeout_secs,
+                require_auth,
+                ..
+            } => (
+                rule_name,
+                target.unwrap_or_else(|| format!("{host}:{port}")),
+                RouteTargetMode::Terminate,
+                outbound_bind,
+                connect_timeout_secs.max(1),
+                false,
+                require_auth,
+            ),
+            RouteDecision::Upstream {
+                rule_name,
+                target,
+                mode,
+                outbound_bind,
+                connect_timeout_secs,
+                require_auth,
+                ..
+            } => (
+                rule_name,
+                target,
+                mode,
+                outbound_bind,
+                connect_timeout_secs.max(1),
+                false,
+                require_auth,
+            ),
+            RouteDecision::DynamicOrigin {
+                rule_name,
+                host,
+                port,
+                outbound_bind,
+                connect_timeout_secs,
+                require_auth,
+                ..
+            } => (
+                rule_name,
+                format!("{host}:{port}"),
+                RouteTargetMode::Direct,
+                outbound_bind,
+                connect_timeout_secs.max(1),
+                true,
+                require_auth,
+            ),
+            RouteDecision::Kestrel => (
+                "kestrel".to_string(),
+                table.config.listeners.kestrel_https.clone(),
+                RouteTargetMode::Kestrel,
+                None,
+                5,
+                false,
+                false,
+            ),
+        };
 
-        let empty_blocked: HashSet<std::net::IpAddr> = HashSet::new();
-        let addrs = resolver
-            .load_full()
-            .resolve_target(&target_str, 443, public_only, &empty_blocked)
-            .await
-            .map_err(|e| format!("ECH upstream DNS resolve failed for '{target_str}': {e}"))?;
+        if require_auth
+            && !auth.is_authorized(
+                peer_addr.ip(),
+                local_addr.ip(),
+                local_addr.port(),
+                Some(host_for_route.as_str()),
+            )
+        {
+            let _ = client_tls.shutdown().await;
+            return Ok(EchRelayOutcome {
+                inner_sni: Some(host_for_route),
+                target: target_str,
+                rule: rule_name,
+                status: "unauthorized",
+            });
+        }
 
         let connect_timeout = Duration::from_secs(connect_timeout_secs);
-        let upstream_tcp = connect_tcp_happy_eyeballs_ech(
-            &addrs,
-            outbound_bind.as_deref(),
-            connect_timeout,
-        )
-        .await
+        let upstream_tcp = if mode == RouteTargetMode::Socks5 {
+            crate::handlers::socks5::socks5_connect_domain(
+                &target_str,
+                &host_for_route,
+                443,
+                connect_timeout,
+            )
+            .await
+            .map_err(|e| format!("ECH SOCKS5 connect failed via '{target_str}': {e}"))?
+        } else {
+            let addrs = resolver
+                .load_full()
+                .resolve_target(&target_str, 443, public_only, &table.blocked_origin_ips)
+                .await
+                .map_err(|e| format!("ECH upstream DNS resolve failed for '{target_str}': {e}"))?;
+            connect_tcp_happy_eyeballs_ech(&addrs, outbound_bind.as_deref(), connect_timeout)
+                .await
+                .map_err(|e| format!("ECH upstream TCP connect failed for '{target_str}': {e}"))?
+        };
         .map_err(|e| format!("ECH upstream TCP connect failed for '{target_str}': {e}"))?;
 
         let mut conn_builder = SslConnector::builder(SslMethod::tls())
@@ -980,7 +1029,14 @@ where
         }
 
         let (mut parts, body) = resp.into_parts();
-        let collected = body.collect().await.map_err(BoxError::from)?;
+        let limited = rama::http::body::util::Limited::new(body, 8 * 1024 * 1024);
+        let collected = match limited.collect().await {
+            Ok(c) => c,
+            Err(err) => {
+                warn!(error = %err, "Skipping body rewrite: response exceeded 8 MiB limit or failed to read");
+                return Ok(Response::from_parts(parts, Body::empty()));
+            }
+        };
         let mut bytes = collected.to_bytes().to_vec();
 
         if should_rewrite_mirror_body && let Some(ref mirror) = mirror_target {
