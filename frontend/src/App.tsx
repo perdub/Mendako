@@ -30,7 +30,9 @@ import { ClientsPage } from './pages/ClientsPage';
 import { SniConnectionsPage } from './pages/SniConnectionsPage';
 import { SniProxyPage } from './pages/SniProxyPage';
 import { TunnelsPage } from './pages/TunnelsPage';
+import { ProxyScriptsPage } from './pages/ProxyScriptsPage';
 import { ScriptsPage } from './pages/ScriptsPage';
+import { UnifiedScriptsPage } from './pages/UnifiedScriptsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { WikiPage } from './pages/WikiPage';
 import {
@@ -57,6 +59,12 @@ const ROUTE_TITLES: Record<string, string> = {
   '/sniproxy': 'SNI Proxy',
   '/sniconnections': 'SNI Connections',
   '/tunnels': 'Tunnels',
+  '/proxy-rules': 'Proxy Rules',
+  '/js-assets': 'JS Assets',
+  '/roto-scripts': 'Roto Scripts',
+  '/live-connections': 'Live Connections',
+  '/proxy-scripts': 'Proxy Scripts',
+  '/script-studio': 'Script Studio',
   '/scripts': 'Scripts',
   '/certificates': 'Certificates',
   '/logs': 'Logs',
@@ -457,6 +465,10 @@ export default function App() {
             path="/scripts"
             element={<ScriptsPage scripts={scripts} onCompiled={fetchAll} />}
           />
+          <Route
+            path="/script-studio"
+            element={<UnifiedScriptsPage onCompiled={fetchAll} />}
+          />
           <Route path="/dnszones" element={<DnsZonesPage />} />
           <Route
             path="/domainlists"
@@ -475,6 +487,11 @@ export default function App() {
           <Route path="/sniproxy" element={<SniProxyPage serviceStatus={status} />} />
           <Route path="/sniconnections" element={<SniConnectionsPage />} />
           <Route path="/tunnels" element={<TunnelsPage serviceStatus={status} />} />
+          <Route path="/proxy-rules" element={<ProxyScriptsPage fixedTab="rules" />} />
+          <Route path="/js-assets" element={<ProxyScriptsPage fixedTab="js_assets" />} />
+          <Route path="/roto-scripts" element={<ProxyScriptsPage fixedTab="roto_scripts" />} />
+          <Route path="/live-connections" element={<ProxyScriptsPage fixedTab="connections" />} />
+          <Route path="/proxy-scripts" element={<ProxyScriptsPage />} />
           <Route
             path="/certificates"
             element={<CertificatesPage onCertificatesChanged={fetchAll} />}

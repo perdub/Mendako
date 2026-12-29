@@ -27,6 +27,7 @@ namespace Mendako.Services.Ingress
             });
         private readonly ConcurrentQueue<IngressTrafficEventDto> _recentEvents = new();
 
+        private readonly ReaderWriterLockSlim _handleLock = new();
         private nint _engineHandle;
         private GCHandle _selfPin;
         private CancellationTokenSource? _logPumpCts;
@@ -34,6 +35,7 @@ namespace Mendako.Services.Ingress
         private volatile bool _nativeAvailable;
         private volatile string? _lastError;
         private int _configuredAltPort;
+        private string? _configuredEchConfigBase64;
         private string? _lastAnyIpPrefix;
         private System.Diagnostics.Process? _ndppdProcess;
 
@@ -47,7 +49,7 @@ namespace Mendako.Services.Ingress
 
         public bool IsNativeAvailable => _nativeAvailable;
 
-        public bool IsRunning => _engineHandle != 0;
+        public bool IsRunning => Volatile.Read(ref _engineHandle) != 0;
 
         public async Task StartAsync(CancellationToken cancellationToken)
         {
@@ -96,6 +98,7 @@ namespace Mendako.Services.Ingress
                 if (!settings.Enabled)
                 {
                     Volatile.Write(ref _configuredAltPort, 0);
+                    Volatile.Write(ref _configuredEchConfigBase64, null);
                     StopEngineUnsafe();
                     _lastError = null;
                     return;
@@ -103,6 +106,11 @@ namespace Mendako.Services.Ingress
 
                 var altPort = ParseEndpointPort(settings.AltQuicListen) ?? ParseEndpointPort(settings.AltTlsListen) ?? 0;
                 Volatile.Write(ref _configuredAltPort, altPort);
+
+                var echConfigB64 = settings.MitmEchEnabled && !string.IsNullOrWhiteSpace(settings.MitmEchConfigListBase64)
+                    ? settings.MitmEchConfigListBase64.Trim()
+                    : null;
+                Volatile.Write(ref _configuredEchConfigBase64, echConfigB64);
 
                 await EnsureIpv6AnyIpRouteAsync(settings, cancellationToken).ConfigureAwait(false);
 
@@ -473,48 +481,210 @@ namespace Mendako.Services.Ingress
             return p is >= 1 and <= 65535 ? (ushort)p : null;
         }
 
+        public string? GetConfiguredEchConfigBase64()
+        {
+            return Volatile.Read(ref _configuredEchConfigBase64);
+        }
+
         public bool TryAllowClient(IPAddress clientIp, string? sni, int ttlSeconds = 300)
         {
-            var handle = Volatile.Read(ref _engineHandle);
-            if (handle == 0)
-            {
-                return false;
-            }
-
             var ip = clientIp.IsIPv4MappedToIPv6 ? clientIp.MapToIPv4() : clientIp;
             var ttl = ttlSeconds <= 0 ? 300UL : (ulong)ttlSeconds;
-            return ProxyEdgeNative.AllowClient(handle, ip.ToString(), string.IsNullOrWhiteSpace(sni) ? null : sni, ttl) == 0;
+            var normalizedSni = string.IsNullOrWhiteSpace(sni) ? null : sni;
+
+            _handleLock.EnterReadLock();
+            try
+            {
+                var handle = _engineHandle;
+                if (handle == 0)
+                {
+                    return false;
+                }
+
+                return ProxyEdgeNative.AllowClient(handle, ip.ToString(), normalizedSni, ttl) == 0;
+            }
+            finally
+            {
+                _handleLock.ExitReadLock();
+            }
+        }
+
+        public int ClearCertCache()
+        {
+            if (!_nativeAvailable)
+            {
+                return 0;
+            }
+
+            _handleLock.EnterReadLock();
+            try
+            {
+                var handle = _engineHandle;
+                return handle == 0 ? 0 : ProxyEdgeNative.ClearCertCache(handle);
+            }
+            finally
+            {
+                _handleLock.ExitReadLock();
+            }
+        }
+
+        public string ListConnectionsJson()
+        {
+            if (!_nativeAvailable)
+            {
+                return "[]";
+            }
+
+            _handleLock.EnterReadLock();
+            try
+            {
+                var handle = _engineHandle;
+                if (handle == 0)
+                {
+                    return "[]";
+                }
+
+                return ProxyEdgeNative.ConsumeOwnedString(ProxyEdgeNative.ListConnectionsJson(handle)) ?? "[]";
+            }
+            finally
+            {
+                _handleLock.ExitReadLock();
+            }
+        }
+
+        public int KillConnection(ulong connId)
+        {
+            if (!_nativeAvailable)
+            {
+                return 1;
+            }
+
+            _handleLock.EnterReadLock();
+            try
+            {
+                var handle = _engineHandle;
+                return handle == 0 ? 1 : ProxyEdgeNative.KillConnection(handle, connId);
+            }
+            finally
+            {
+                _handleLock.ExitReadLock();
+            }
+        }
+
+        public int SetConnectionDegradation(ulong connId, string profileJson)
+        {
+            if (!_nativeAvailable)
+            {
+                return 1;
+            }
+
+            _handleLock.EnterReadLock();
+            try
+            {
+                var handle = _engineHandle;
+                return handle == 0 ? 1 : ProxyEdgeNative.SetConnectionDegradation(handle, connId, profileJson);
+            }
+            finally
+            {
+                _handleLock.ExitReadLock();
+            }
+        }
+
+        public string GetRotoErrorsJson()
+        {
+            if (!_nativeAvailable)
+            {
+                return "{}";
+            }
+
+            _handleLock.EnterReadLock();
+            try
+            {
+                var handle = _engineHandle;
+                if (handle == 0)
+                {
+                    return "{}";
+                }
+
+                return ProxyEdgeNative.ConsumeOwnedString(ProxyEdgeNative.GetRotoErrorsJson(handle)) ?? "{}";
+            }
+            finally
+            {
+                _handleLock.ExitReadLock();
+            }
+        }
+
+        public string GenerateEchKeyJson(string publicName, byte configId = 1)
+        {
+            if (!_nativeAvailable)
+            {
+                throw new InvalidOperationException("Native library 'mendako_ingress' is not available.");
+            }
+
+            var ptr = ProxyEdgeNative.GenerateEchKeyJson(publicName, configId, out var errPtr);
+            if (ptr == 0)
+            {
+                var err = ProxyEdgeNative.ConsumeOwnedString(errPtr) ?? "Unknown ECH key generation error.";
+                throw new InvalidOperationException(err);
+            }
+
+            return ProxyEdgeNative.ConsumeOwnedString(ptr)
+                ?? throw new InvalidOperationException("Empty ECH key generation response.");
         }
 
         public IPAddress? TryComputeIpv6Token(string? sni, long? unixTs = null)
         {
-            var handle = Volatile.Read(ref _engineHandle);
-            if (handle == 0)
-            {
-                return null;
-            }
-
             var ts = unixTs.HasValue && unixTs.Value > 0
                 ? (ulong)unixTs.Value
                 : (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var ptr = ProxyEdgeNative.ComputeIpv6Token(handle, string.IsNullOrWhiteSpace(sni) ? null : sni, ts);
-            var raw = ProxyEdgeNative.ConsumeOwnedString(ptr);
+            var normalizedSni = string.IsNullOrWhiteSpace(sni) ? null : sni;
+
+            string? raw;
+            _handleLock.EnterReadLock();
+            try
+            {
+                var handle = _engineHandle;
+                if (handle == 0)
+                {
+                    return null;
+                }
+
+                var ptr = ProxyEdgeNative.ComputeIpv6Token(handle, normalizedSni, ts);
+                raw = ProxyEdgeNative.ConsumeOwnedString(ptr);
+            }
+            finally
+            {
+                _handleLock.ExitReadLock();
+            }
+
             return IPAddress.TryParse(raw, out var ip) ? ip : null;
         }
 
         public IPAddress? TryComputeIpv4Target(string? sni, long? unixTs = null)
         {
-            var handle = Volatile.Read(ref _engineHandle);
-            if (handle == 0)
-            {
-                return null;
-            }
-
             var ts = unixTs.HasValue && unixTs.Value > 0
                 ? (ulong)unixTs.Value
                 : (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var ptr = ProxyEdgeNative.ComputeIpv4Target(handle, string.IsNullOrWhiteSpace(sni) ? null : sni, ts);
-            var raw = ProxyEdgeNative.ConsumeOwnedString(ptr);
+            var normalizedSni = string.IsNullOrWhiteSpace(sni) ? null : sni;
+
+            string? raw;
+            _handleLock.EnterReadLock();
+            try
+            {
+                var handle = _engineHandle;
+                if (handle == 0)
+                {
+                    return null;
+                }
+
+                var ptr = ProxyEdgeNative.ComputeIpv4Target(handle, normalizedSni, ts);
+                raw = ProxyEdgeNative.ConsumeOwnedString(ptr);
+            }
+            finally
+            {
+                _handleLock.ExitReadLock();
+            }
+
             return IPAddress.TryParse(raw, out var ip) ? ip : null;
         }
 
@@ -537,39 +707,60 @@ namespace Mendako.Services.Ingress
         public IngressStatusDto GetStatusSnapshot()
         {
             IngressRuntimeStatsDto stats = new(0, 0, 0, 0, 0, 0, 0, 0, 0);
-            if (_engineHandle != 0)
+            string? json = null;
+            bool running;
+
+            _handleLock.EnterReadLock();
+            try
             {
-                var jsonPtr = ProxyEdgeNative.GetStatsJson(_engineHandle);
-                var json = ProxyEdgeNative.ConsumeOwnedString(jsonPtr);
-                if (!string.IsNullOrWhiteSpace(json))
+                var handle = _engineHandle;
+                running = handle != 0;
+                if (running)
                 {
-                    try
+                    var jsonPtr = ProxyEdgeNative.GetStatsJson(handle);
+                    json = ProxyEdgeNative.ConsumeOwnedString(jsonPtr);
+                }
+            }
+            finally
+            {
+                _handleLock.ExitReadLock();
+            }
+
+            if (!string.IsNullOrWhiteSpace(json))
+            {
+                try
+                {
+                    var parsed = JsonSerializer.Deserialize<NativeStatsPayload>(json, WebJson);
+                    if (parsed is not null)
                     {
-                        var parsed = JsonSerializer.Deserialize<NativeStatsPayload>(json, WebJson);
-                        if (parsed is not null)
-                        {
-                            stats = new IngressRuntimeStatsDto(
-                                parsed.active_tcp_conns,
-                                parsed.total_tcp_conns,
-                                parsed.active_udp_sessions,
-                                parsed.total_udp_sessions,
-                                parsed.active_tunnels,
-                                parsed.route_drops,
-                                parsed.bytes_tx,
-                                parsed.bytes_rx,
-                                parsed.dropped_events);
-                        }
+                        stats = new IngressRuntimeStatsDto(
+                            parsed.active_tcp_conns,
+                            parsed.total_tcp_conns,
+                            parsed.active_udp_sessions,
+                            parsed.total_udp_sessions,
+                            parsed.active_tunnels,
+                            parsed.route_drops,
+                            parsed.bytes_tx,
+                            parsed.bytes_rx,
+                            parsed.dropped_events,
+                            parsed.mitm_ready,
+                            parsed.ca_loaded,
+                            parsed.ech_keys_loaded,
+                            parsed.quic_mitm_ready,
+                            parsed.quic_mitm_port,
+                            parsed.leaf_cert_cache_len,
+                            parsed.roto_error_count);
                     }
-                    catch (JsonException)
-                    {
-                        // Ignore malformed stats snapshot
-                    }
+                }
+                catch (JsonException)
+                {
+                    // Ignore malformed stats snapshot
                 }
             }
 
             return new IngressStatusDto(
                 NativeLibraryLoaded: _nativeAvailable,
-                EngineRunning: _engineHandle != 0,
+                EngineRunning: running,
                 LastError: _lastError,
                 KestrelHttpEndpoint: KestrelHttpEndpoint,
                 KestrelHttpsEndpoint: KestrelHttpsEndpoint,
@@ -623,6 +814,7 @@ namespace Mendako.Services.Ingress
             StopEngineUnsafe();
             _logPumpCts?.Cancel();
             _logPumpCts?.Dispose();
+            _handleLock.Dispose();
             _lifecycleLock.Dispose();
         }
 
@@ -650,10 +842,21 @@ namespace Mendako.Services.Ingress
         {
             StopNdppdUnsafe();
 
-            if (_engineHandle != 0)
+            nint handleToStop;
+            _handleLock.EnterWriteLock();
+            try
             {
-                ProxyEdgeNative.Stop(_engineHandle);
+                handleToStop = _engineHandle;
                 _engineHandle = 0;
+            }
+            finally
+            {
+                _handleLock.ExitWriteLock();
+            }
+
+            if (handleToStop != 0)
+            {
+                ProxyEdgeNative.Stop(handleToStop);
             }
 
             if (_selfPin.IsAllocated)
@@ -763,7 +966,14 @@ namespace Mendako.Services.Ingress
             ulong route_drops,
             ulong bytes_tx,
             ulong bytes_rx,
-            ulong dropped_events);
+            ulong dropped_events,
+            bool mitm_ready = false,
+            bool ca_loaded = false,
+            bool ech_keys_loaded = false,
+            bool quic_mitm_ready = false,
+            ushort quic_mitm_port = 0,
+            int leaf_cert_cache_len = 0,
+            int roto_error_count = 0);
 
         private sealed record NativeTrafficEventPayload(
             string protocol,

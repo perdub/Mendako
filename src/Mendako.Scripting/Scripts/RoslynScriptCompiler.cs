@@ -8,11 +8,16 @@ namespace Mendako.Scripts
     internal static class RoslynScriptCompiler
     {
         [MethodImpl(MethodImplOptions.NoInlining)]
-        public static byte[] EmitAssemblyBytes(string sourceCode, string assemblyName, string globalUsings)
+        public static byte[] EmitAssemblyBytes(
+            string sourceCode,
+            string assemblyName,
+            string globalUsings,
+            IReadOnlyList<string>? extraReferencePaths = null)
         {
-            var syntaxTree = CSharpSyntaxTree.ParseText(sourceCode, new CSharpParseOptions(LanguageVersion.Latest));
+            var cleanedSource = ScriptNuGetResolver.StripDirectives(sourceCode);
+            var syntaxTree = CSharpSyntaxTree.ParseText(cleanedSource, new CSharpParseOptions(LanguageVersion.Latest));
             var usings = CSharpSyntaxTree.ParseText(globalUsings, new CSharpParseOptions(LanguageVersion.Latest));
-            var references = GetMetadataReferences();
+            var references = GetMetadataReferences(extraReferencePaths);
 
             var compilation = CSharpCompilation.Create(
                 assemblyName,
@@ -38,6 +43,10 @@ namespace Mendako.Scripts
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static IReadOnlyList<MetadataReference> GetMetadataReferences()
+            => GetMetadataReferences(null);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static IReadOnlyList<MetadataReference> GetMetadataReferences(IReadOnlyList<string>? extraReferencePaths)
         {
             var context = DependencyContext.Default!;
             var comparer = OperatingSystem.IsWindows()
@@ -50,6 +59,14 @@ namespace Mendako.Scripts
                 foreach (var path in library.ResolveReferencePaths().Where(File.Exists))
                 {
                     paths.Add(Path.GetFullPath(path));
+                }
+            }
+
+            if (extraReferencePaths is not null)
+            {
+                foreach (var extra in extraReferencePaths.Where(File.Exists))
+                {
+                    paths.Add(Path.GetFullPath(extra));
                 }
             }
 

@@ -54,7 +54,8 @@ type ChapterId =
   | 'operations'
   | 'scenarios'
   | 'troubleshooting'
-  | 'script-api';
+  | 'script-api'
+  | 'service-addresses';
 
 const CHAPTERS: { id: ChapterId; num: string; title: string; subtitle: string; icon: typeof Workflow }[] = [
   { id: 'overview', num: '1', title: '1. Overview & Pipeline', subtitle: 'How DNS Pipeline drives queries', icon: Workflow },
@@ -71,6 +72,7 @@ const CHAPTERS: { id: ChapterId; num: string; title: string; subtitle: string; i
   { id: 'scenarios', num: '12', title: '12. End-to-End Scenarios', subtitle: '4 complete pipeline blueprints', icon: BookOpen },
   { id: 'troubleshooting', num: '13', title: '13. Troubleshooting & Security', subtitle: 'TLS, DoH, AXFR, dual-stack', icon: Wrench },
   { id: 'script-api', num: '14', title: '14. Script API & Attributes', subtitle: 'IpIntel, ListManager, ARSoft docs', icon: Code2 },
+  { id: 'service-addresses', num: '15', title: '15. Service Addresses, Mirror & ECH', subtitle: '*.address, Mirror hosts, MITM & ECH', icon: Shield },
 ];
 
 const NODE_CATEGORY_ORDER: NodeDocEntry['category'][] = [
@@ -1593,6 +1595,146 @@ public sealed class GeoGuardScript : DnsScript
                         </a>
                       </li>
                     </ul>
+                  </div>
+                </section>
+              )}
+
+              {activeChapter === 'service-addresses' && (
+                <section className="space-y-5">
+                  <div>
+                    <h2 className="text-lg font-semibold text-white">15. Service Addresses, Mirror Hosts &amp; ECH Proxy</h2>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      Complete reference for dynamic <code className="text-zinc-200">*.address.&lt;zone&gt;</code> DNS reflection records, isolated mirror domains, RAM-served JS injection assets, and end-to-end <code className="text-zinc-200">rama</code> BoringSSL MITM / ECH proxy setup.
+                    </p>
+                  </div>
+
+                  {/* 1. Dynamic Reflection Records */}
+                  <div className="space-y-3 rounded border border-[#2d2d2d] bg-[#1a1a1a] p-4">
+                    <h3 className="text-sm font-semibold text-white">1. Dynamic Reflection Records (<code className="text-[var(--accent)]">*.address.{effectiveEnv.domain}</code>)</h3>
+                    <p className="text-xs text-zinc-300">
+                      Any authoritative zone served by <code className="text-zinc-200">AuthoritativeDnsStore</code> automatically synthesizes <code className="text-zinc-200">A</code> and <code className="text-zinc-200">AAAA</code> answers for hostnames ending with <code className="text-zinc-200">.address.{effectiveEnv.domain}</code>. This is useful for local/staging apps, callbacks, OAuth testing, and pointing mirror/proxy tests at arbitrary IP addresses without creating static DNS records.
+                    </p>
+                    <div className="overflow-x-auto rounded border border-[#2a2a2a]">
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-[#2a2a2a] bg-[#141414] text-zinc-400">
+                          <tr>
+                            <th className="px-3 py-2 font-medium">Format</th>
+                            <th className="px-3 py-2 font-medium">Example Query</th>
+                            <th className="px-3 py-2 font-medium">DNS Answer</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#252525] text-zinc-300">
+                          <tr>
+                            <td className="px-3 py-2 font-medium text-white">Dotted IPv4</td>
+                            <td className="px-3 py-2 font-mono text-[11px]">1.2.3.4.address.{effectiveEnv.domain}</td>
+                            <td className="px-3 py-2 font-mono text-[11px] text-emerald-400">A 1.2.3.4</td>
+                          </tr>
+                          <tr>
+                            <td className="px-3 py-2 font-medium text-white">Subdomain + Dotted IPv4</td>
+                            <td className="px-3 py-2 font-mono text-[11px]">app.1.2.3.4.address.{effectiveEnv.domain}</td>
+                            <td className="px-3 py-2 font-mono text-[11px] text-emerald-400">A 1.2.3.4</td>
+                          </tr>
+                          <tr>
+                            <td className="px-3 py-2 font-medium text-white">Dashed IPv4 (single label)</td>
+                            <td className="px-3 py-2 font-mono text-[11px]">1-2-3-4.address.{effectiveEnv.domain}</td>
+                            <td className="px-3 py-2 font-mono text-[11px] text-emerald-400">A 1.2.3.4</td>
+                          </tr>
+                          <tr>
+                            <td className="px-3 py-2 font-medium text-white">Dashed IPv6 (<code className="text-zinc-200">--</code> → <code className="text-zinc-200">::</code>)</td>
+                            <td className="px-3 py-2 font-mono text-[11px]">2001-db8--1.address.{effectiveEnv.domain}</td>
+                            <td className="px-3 py-2 font-mono text-[11px] text-sky-400">AAAA 2001:db8::1</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                    <p className="text-[11px] text-zinc-400">
+                      Dashed IPv4 strictly requires 4 decimal octets (<code className="text-zinc-200">0..255</code>); shorthand forms like <code className="text-zinc-200">1-2.address.{effectiveEnv.domain}</code> are rejected.
+                    </p>
+                  </div>
+
+                  {/* 2. Mirror Hostnames */}
+                  <div className="space-y-3 rounded border border-[#2d2d2d] bg-[#1a1a1a] p-4">
+                    <h3 className="text-sm font-semibold text-white">2. Mirror Proxy Hostnames &amp; Profile Isolation</h3>
+                    <p className="text-xs text-zinc-300">
+                      When <code className="text-zinc-200">mirror_domain_suffix</code> is configured (e.g. <code className="text-zinc-200">{effectiveEnv.domain}</code>), <code className="text-zinc-200">mendako_ingress</code> supports isolated multi-profile browser mirroring under a single wildcard TLS certificate (<code className="text-zinc-200">*.{effectiveEnv.domain}</code>).
+                    </p>
+                    <ul className="list-disc space-y-1.5 pl-4 text-xs text-zinc-300">
+                      <li>
+                        <strong className="text-white">Shortcut URL</strong> (redirects with <code className="text-zinc-200">301</code> to the canonical single-label host): <code className="text-zinc-200">x.com.main.mirror.{effectiveEnv.domain}</code> or <code className="text-zinc-200">x.com.mirror.{effectiveEnv.domain}</code> (default profile: <code className="text-zinc-200">default</code>).
+                      </li>
+                      <li>
+                        <strong className="text-white">Canonical single-label host</strong>: <code className="text-zinc-200">x-com--main.{effectiveEnv.domain}</code> (matches <code className="text-zinc-200">*.{effectiveEnv.domain}</code> TLS certificates without multi-level wildcard issues).
+                      </li>
+                      <li>
+                        <strong className="text-white">Hyphenated domains</strong>: literal hyphens (<code className="text-zinc-200">-</code>) are escaped as triple hyphens (<code className="text-zinc-200">---</code>), so <code className="text-zinc-200">my-site.com</code> encodes reversibly to <code className="text-zinc-200">my---site-com--main.{effectiveEnv.domain}</code>.
+                      </li>
+                      <li>
+                        <strong className="text-white">Isolation guarantees</strong>: <code className="text-zinc-200">Domain=</code> is stripped from <code className="text-zinc-200">Set-Cookie</code>, upstream <code className="text-zinc-200">Location</code> redirects are rewritten to the canonical mirror host, and HTML/JSON links are rewritten case-insensitively with host-boundary checks (so <code className="text-zinc-200">x.com.evil.com</code> is untouched).
+                      </li>
+                    </ul>
+                  </div>
+
+                  {/* 3. Internal JS Assets */}
+                  <div className="space-y-3 rounded border border-[#2d2d2d] bg-[#1a1a1a] p-4">
+                    <h3 className="text-sm font-semibold text-white">3. Internal JS Injection Assets</h3>
+                    <p className="text-xs text-zinc-300">
+                      JS assets uploaded for MITM proxy rules are stored in RAM and served directly from same-origin paths:
+                    </p>
+                    <p className="rounded bg-[#141414] px-3 py-2 font-mono text-[11px] text-emerald-300">
+                      /__mendako/js/&lt;slug&gt;.js
+                    </p>
+                    <p className="text-xs text-zinc-400">
+                      Slugs are sanitized to <code className="text-zinc-200">[a-z0-9_-]</code> (lowercase). HTML injection supports <code className="text-zinc-200">head_start</code>, <code className="text-zinc-200">head_end</code>, <code className="text-zinc-200">body_start</code>, and <code className="text-zinc-200">body_end</code>. Responses exceeding the 8 MiB MITM rewrite limit return <code className="text-zinc-200">502 Bad Gateway</code> with framing headers cleared rather than silently truncating.
+                    </p>
+                  </div>
+
+                  {/* 4. Proxy & MITM Setup */}
+                  <div className="space-y-3 rounded border border-[#2d2d2d] bg-[#1a1a1a] p-4">
+                    <h3 className="text-sm font-semibold text-white">4. Configuring SNI Proxy, MITM &amp; ECH (<code className="text-[var(--accent)]">rama</code> BoringSSL)</h3>
+                    <ol className="list-decimal space-y-2 pl-4 text-xs text-zinc-300">
+                      <li>
+                        <strong className="text-white">Enable Ingress &amp; Listeners</strong>: Go to <em>Ingress</em>, enable the native <code className="text-zinc-200">mendako_ingress</code> engine, and confirm TCP/UDP <code className="text-zinc-200">:443</code> (plus optional alt-ports).
+                      </li>
+                      <li>
+                        <strong className="text-white">Choose Route Mode</strong>:
+                        <ul className="mt-1 list-disc space-y-1 pl-4 text-zinc-400">
+                          <li><code className="text-zinc-200">Direct</code> / <code className="text-zinc-200">Upstream</code> — L4 SNI/QUIC passthrough without terminating TLS.</li>
+                          <li><code className="text-zinc-200">Socks5</code> — chains upstream connections through a configured SOCKS5 proxy.</li>
+                          <li><code className="text-zinc-200">Terminate</code> — full TLS / HTTP/3 MITM using an Intermediate CA loaded into RAM (supports proxy rules, JS injection, Roto JIT scripts, and Mirror rewriting).</li>
+                          <li><code className="text-zinc-200">DynamicOrigin</code> — resolves SNI dynamically with SSRF protection (blocks loopback, private, and configured blocked origin IPs).</li>
+                        </ul>
+                      </li>
+                      <li>
+                        <strong className="text-white">Load Intermediate CA (for MITM)</strong>: Upload your Intermediate CA certificate + private key PEM in Ingress settings (held in RAM only), and install the Root CA on trusted client devices. Leaf certificates are issued on the fly and cached in memory.
+                      </li>
+                      <li>
+                        <strong className="text-white">Enable ECH (Encrypted Client Hello)</strong>:
+                        <ul className="mt-1 list-disc space-y-1 pl-4 text-zinc-400">
+                          <li>Generate an ECH keypair with your cover <code className="text-zinc-200">public_name</code> (e.g. <code className="text-zinc-200">cover.{effectiveEnv.domain}</code>) and <code className="text-zinc-200">config_id</code>.</li>
+                          <li>Key rotation is zero-downtime: keep the previous key active so in-flight clients still decrypt while DNS advertises only the current <code className="text-zinc-200">ech=&lt;base64&gt;</code> config list.</li>
+                          <li>In the DNS Pipeline, enable the <em>HTTPS / SNI Proxy Target</em> node so Type 65 <code className="text-zinc-200">HTTPS</code> records advertise your <code className="text-zinc-200">ech=</code> parameter and optional alt-port.</li>
+                          <li>Outer ECH grease for non-public names passes straight to Kestrel; real outer ECH matching <code className="text-zinc-200">public_name</code> is decrypted by BoringSSL and routed using the inner SNI (including <code className="text-zinc-200">require_auth</code> enforcement).</li>
+                        </ul>
+                      </li>
+                      <li>
+                        <strong className="text-white">Live Connections &amp; Degradation</strong>: Active TCP, DynamicOrigin, and UDS connections appear in Live Connections with byte counters, instant kill, and validated degradation profiles (<code className="text-zinc-200">bandwidth_kbps</code>, <code className="text-zinc-200">latency_ms</code>, <code className="text-zinc-200">jitter_ms</code>, <code className="text-zinc-200">loss_pct</code> <code className="text-zinc-200">0..100</code>, <code className="text-zinc-200">max_duration_sec</code>, <code className="text-zinc-200">stall_after_bytes</code>).
+                      </li>
+                    </ol>
+                  </div>
+
+                  {/* 5. Verification Commands */}
+                  <div className="space-y-3 rounded border border-[#2d2d2d] bg-[#1a1a1a] p-4">
+                    <h3 className="text-sm font-semibold text-white">5. Quick Verification Commands</h3>
+                    <CodeBlock
+                      title="Verify service reflection records (A / AAAA)"
+                      language="bash"
+                      code={`# Dotted & dashed IPv4 reflection\ndig @${effectiveEnv.ipv4} 1.2.3.4.address.${effectiveEnv.domain} A +short\ndig @${effectiveEnv.ipv4} 1-2-3-4.address.${effectiveEnv.domain} A +short\n\n# Dashed IPv6 reflection (-- expands to ::)\ndig @${effectiveEnv.ipv4} 2001-db8--1.address.${effectiveEnv.domain} AAAA +short`}
+                    />
+                    <CodeBlock
+                      title="Verify HTTPS RR (Type 65) and ECH / HTTP/3"
+                      language="bash"
+                      code={`# Inspect advertised HTTPS record & ech= config list\ndig @${effectiveEnv.ipv4} app.${effectiveEnv.domain} HTTPS +short\n\n# Test ECH handshake with curl built with --ech support\ncurl-ech --ech hard --ech "ecl:<BASE64_ECH_CONFIG_LIST>" https://app.${effectiveEnv.domain}/\n\n# Test HTTP/3 MITM with trusted Root CA\ncurl-ech --http3-only --cacert /path/to/root-ca.pem https://app.${effectiveEnv.domain}/`}
+                    />
                   </div>
                 </section>
               )}

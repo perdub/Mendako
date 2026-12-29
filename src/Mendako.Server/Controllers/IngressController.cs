@@ -192,6 +192,349 @@ namespace Mendako.Controllers
             }
         }
 
+        [HttpGet("ca")]
+        public async Task<ActionResult<IngressCaInfoDto>> GetCaInfo(CancellationToken cancellationToken)
+        {
+            var info = await repository.GetCaInfoAsync(cancellationToken).ConfigureAwait(false);
+            return Ok(info);
+        }
+
+        [HttpPost("ca/reissue")]
+        public async Task<ActionResult<IngressCaInfoDto>> ReissueCa(
+            [FromBody] ReissueIngressCaRequest? request,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var info = await repository.ReissueCaAsync(
+                    request?.Algorithm,
+                    request?.CommonName,
+                    request?.ValidityDays ?? 3650,
+                    cancellationToken).ConfigureAwait(false);
+                edgeService.ClearCertCache();
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return Ok(info);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpGet("ca/cert")]
+        public async Task<IActionResult> DownloadCaCert(CancellationToken cancellationToken)
+        {
+            var pair = await repository.GetCaPemPairAsync(cancellationToken).ConfigureAwait(false);
+            if (pair is null)
+            {
+                return NotFound(new ApiErrorDto("MITM Intermediate CA certificate has not been generated yet."));
+            }
+
+            var bytes = System.Text.Encoding.UTF8.GetBytes(pair.Value.CertPem);
+            return File(bytes, "application/x-pem-file", "mendako-ca.pem");
+        }
+
+        [HttpGet("rules")]
+        public async Task<ActionResult<IReadOnlyList<ProxyRuleDto>>> GetRules(CancellationToken cancellationToken)
+        {
+            var rules = await repository.GetProxyRulesAsync(cancellationToken).ConfigureAwait(false);
+            return Ok(rules);
+        }
+
+        [HttpPost("rules")]
+        public async Task<ActionResult<ProxyRuleDto>> CreateRule(
+            [FromBody] UpsertProxyRuleRequest request,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var created = await repository.UpsertProxyRuleAsync(null, request, cancellationToken).ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return Ok(created);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpPut("rules/{id}")]
+        public async Task<ActionResult<ProxyRuleDto>> UpdateRule(
+            string id,
+            [FromBody] UpsertProxyRuleRequest request,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var updated = await repository.UpsertProxyRuleAsync(id, request, cancellationToken).ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return Ok(updated);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpDelete("rules/{id}")]
+        public async Task<ActionResult> DeleteRule(string id, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await repository.DeleteProxyRuleAsync(id, cancellationToken).ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return NoContent();
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpGet("js-assets")]
+        public async Task<ActionResult<IReadOnlyList<ProxyJsAssetDto>>> GetJsAssets(CancellationToken cancellationToken)
+        {
+            var assets = await repository.GetJsAssetsAsync(cancellationToken).ConfigureAwait(false);
+            return Ok(assets);
+        }
+
+        [HttpPost("js-assets")]
+        public async Task<ActionResult<ProxyJsAssetDto>> CreateJsAsset(
+            [FromBody] UpsertProxyJsAssetRequest request,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var created = await repository.UpsertJsAssetAsync(null, request, cancellationToken).ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return Ok(created);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpPut("js-assets/{id}")]
+        public async Task<ActionResult<ProxyJsAssetDto>> UpdateJsAsset(
+            string id,
+            [FromBody] UpsertProxyJsAssetRequest request,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var updated = await repository.UpsertJsAssetAsync(id, request, cancellationToken).ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return Ok(updated);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpDelete("js-assets/{id}")]
+        public async Task<ActionResult> DeleteJsAsset(string id, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await repository.DeleteJsAssetAsync(id, cancellationToken).ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return NoContent();
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpGet("roto-scripts")]
+        public async Task<ActionResult<IReadOnlyList<RotoScriptDto>>> GetRotoScripts(CancellationToken cancellationToken)
+        {
+            var scripts = await repository.GetRotoScriptsAsync(cancellationToken).ConfigureAwait(false);
+            return Ok(scripts);
+        }
+
+        [HttpPost("roto-scripts")]
+        public async Task<ActionResult<RotoScriptDto>> CreateRotoScript(
+            [FromBody] UpsertRotoScriptRequest request,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var created = await repository.UpsertRotoScriptAsync(null, request, cancellationToken).ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return Ok(created);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpPut("roto-scripts/{id}")]
+        public async Task<ActionResult<RotoScriptDto>> UpdateRotoScript(
+            string id,
+            [FromBody] UpsertRotoScriptRequest request,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var updated = await repository.UpsertRotoScriptAsync(id, request, cancellationToken).ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return Ok(updated);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpDelete("roto-scripts/{id}")]
+        public async Task<ActionResult> DeleteRotoScript(string id, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await repository.DeleteRotoScriptAsync(id, cancellationToken).ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                return NoContent();
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpPost("ech/generate")]
+        public async Task<ActionResult> GenerateEchKey(
+            [FromBody] GenerateEchKeyRequest? request,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                var settings = await repository.GetSettingsAsync(cancellationToken).ConfigureAwait(false);
+                var publicName = string.IsNullOrWhiteSpace(request?.PublicName)
+                    ? settings.MitmEchPublicName
+                    : request.PublicName.Trim();
+                if (string.IsNullOrWhiteSpace(publicName))
+                {
+                    return BadRequest(new ApiErrorDto("ECH public name is required."));
+                }
+
+                var configId = request?.ConfigId ?? (byte)Random.Shared.Next(1, 255);
+                var json = edgeService.GenerateEchKeyJson(publicName, configId);
+                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                var root = doc.RootElement;
+                if (root.TryGetProperty("error", out var errProp))
+                {
+                    return BadRequest(new ApiErrorDto(errProp.GetString() ?? "ECH key generation failed."));
+                }
+
+                var echConfigB64 = root.GetProperty("ech_config_base64").GetString() ?? string.Empty;
+                var echConfigListB64 = root.GetProperty("ech_config_list_base64").GetString() ?? string.Empty;
+                var privKeyB64 = root.GetProperty("private_key_base64").GetString() ?? string.Empty;
+                var returnedPublicName = root.GetProperty("public_name").GetString() ?? publicName;
+                var returnedConfigId = root.GetProperty("config_id").GetByte();
+
+                await repository
+                    .SaveEchKeyPairAsync(returnedPublicName, echConfigB64, echConfigListB64, privKeyB64, cancellationToken)
+                    .ConfigureAwait(false);
+                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+
+                return Ok(new
+                {
+                    config_id = returnedConfigId,
+                    public_name = returnedPublicName,
+                    ech_config_base64 = echConfigB64,
+                    ech_config_list_base64 = echConfigListB64,
+                });
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(new ApiErrorDto(ex.Message));
+            }
+        }
+
+        [HttpGet("roto-scripts/errors")]
+        public ActionResult GetRotoCompileErrors()
+        {
+            var json = edgeService.GetRotoErrorsJson();
+            return Content(json, "application/json");
+        }
+
+        [HttpGet("connections")]
+        public ActionResult GetActiveConnections()
+        {
+            var json = edgeService.ListConnectionsJson();
+            return Content(json, "application/json");
+        }
+
+        [HttpDelete("connections/{connId:long}")]
+        public ActionResult KillConnection(long connId)
+        {
+            if (connId <= 0)
+            {
+                return BadRequest(new ApiErrorDto("Connection id must be positive."));
+            }
+
+            var rc = edgeService.KillConnection((ulong)connId);
+            return rc switch
+            {
+                0 => NoContent(),
+                1 => NotFound(new ApiErrorDto($"Connection '{connId}' not found.")),
+                _ => StatusCode(500, new ApiErrorDto($"Native kill_connection failed with code {rc}.")),
+            };
+        }
+
+        [HttpPatch("connections/{connId:long}/degradation")]
+        public ActionResult SetConnectionDegradation(
+            long connId,
+            [FromBody] System.Text.Json.JsonElement profile)
+        {
+            if (connId <= 0)
+            {
+                return BadRequest(new ApiErrorDto("Connection id must be positive."));
+            }
+
+            if (profile.ValueKind != System.Text.Json.JsonValueKind.Object)
+            {
+                return BadRequest(new ApiErrorDto("Degradation profile must be a JSON object."));
+            }
+
+            if (profile.TryGetProperty("loss_pct", out var lossProp))
+            {
+                if (lossProp.ValueKind != System.Text.Json.JsonValueKind.Number
+                    || !lossProp.TryGetDouble(out var lossVal)
+                    || !double.IsFinite(lossVal)
+                    || lossVal < 0.0
+                    || lossVal > 100.0)
+                {
+                    return BadRequest(new ApiErrorDto("loss_pct must be a finite number between 0 and 100."));
+                }
+            }
+
+            foreach (var intField in new[] { "bandwidth_kbps", "latency_ms", "jitter_ms", "max_duration_sec", "stall_after_bytes" })
+            {
+                if (profile.TryGetProperty(intField, out var prop))
+                {
+                    if (prop.ValueKind != System.Text.Json.JsonValueKind.Number || !prop.TryGetUInt64(out _))
+                    {
+                        return BadRequest(new ApiErrorDto($"{intField} must be a non-negative integer."));
+                    }
+                }
+            }
+
+            var json = profile.GetRawText();
+            var rc = edgeService.SetConnectionDegradation((ulong)connId, json);
+            return rc switch
+            {
+                0 => NoContent(),
+                1 => NotFound(new ApiErrorDto($"Connection '{connId}' not found.")),
+                -3 => BadRequest(new ApiErrorDto("Invalid degradation profile payload.")),
+                _ => StatusCode(500, new ApiErrorDto($"Native set_connection_degradation failed with code {rc}.")),
+            };
+        }
+
         private static SniRouteDto ToRouteDto(SniRoute r, IReadOnlyDictionary<Guid, string> listNames) =>
             ToRouteDto(r, r.DomainListId.HasValue && listNames.TryGetValue(r.DomainListId.Value, out var name) ? name : null);
 

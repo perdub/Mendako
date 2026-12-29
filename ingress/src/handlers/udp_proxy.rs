@@ -17,6 +17,7 @@ use tracing::{debug, info, warn};
 
 use crate::auth::ClientAuthStore;
 use crate::config::{EdgeProtocol, RouteDecision, RouteTargetMode, RouterTable};
+use crate::mitm::MitmRuntime;
 use crate::protocol::quic::{extract_initial_crypto_from_datagram, CryptoStreamReassembler};
 use crate::protocol::tls::ClientHelloParseResult;
 use crate::resolver::EdgeResolver;
@@ -84,6 +85,7 @@ pub fn spawn_quic_listener(
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
+    mitm: Arc<MitmRuntime>,
     telemetry: TelemetryHub,
     accept_tracker: TaskTracker,
     accept_cancel: CancellationToken,
@@ -99,8 +101,8 @@ pub fn spawn_quic_listener(
     });
     info!(listen = %listen_addr, "QUIC/UDP ingress listener started");
 
-    let sessions: Arc<DashMap<SocketAddr, Arc<UdpNatSession>>> = Arc::new(DashMap::new());
-    let in_flight: Arc<DashMap<SocketAddr, Arc<PendingClientSlot>>> = Arc::new(DashMap::new());
+    let sessions: Arc<DashMap<(SocketAddr, IpAddr), Arc<UdpNatSession>>> = Arc::new(DashMap::new());
+    let in_flight: Arc<DashMap<(SocketAddr, IpAddr), Arc<PendingClientSlot>>> = Arc::new(DashMap::new());
     let origin = Instant::now();
 
     accept_tracker.spawn(async move {
@@ -114,8 +116,9 @@ pub fn spawn_quic_listener(
                 recv = recv_udp_with_dst(&listener, &mut buf, fallback_local) => {
                     match recv {
                         Ok((len, client_addr, local_dst_ip)) => {
+                            let session_key = (client_addr, local_dst_ip);
                             let now_ms = origin.elapsed().as_millis() as u64;
-                            let existing_sock = sessions.get(&client_addr).map(|session| {
+                            let existing_sock = sessions.get(&session_key).map(|session| {
                                 session.last_active_ms.store(now_ms, Ordering::Relaxed);
                                 Arc::clone(&session.upstream_socket)
                             });
@@ -131,7 +134,7 @@ pub fn spawn_quic_listener(
                                 continue;
                             }
 
-                            let existing_slot = in_flight.get(&client_addr).map(|e| Arc::clone(e.value()));
+                            let existing_slot = in_flight.get(&session_key).map(|e| Arc::clone(e.value()));
                             if let Some(slot) = existing_slot {
                                 let forward_sock = {
                                     let mut guard = slot.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -169,11 +172,12 @@ pub fn spawn_quic_listener(
                                 }),
                                 notify: Notify::new(),
                             });
-                            in_flight.insert(client_addr, Arc::clone(&slot));
+                            in_flight.insert(session_key, Arc::clone(&slot));
 
                             let router = Arc::clone(&router);
                             let resolver = Arc::clone(&resolver);
                             let auth = Arc::clone(&auth);
+                            let mitm = Arc::clone(&mitm);
                             let telemetry = telemetry.clone();
                             let sessions = Arc::clone(&sessions);
                             let in_flight = Arc::clone(&in_flight);
@@ -194,6 +198,7 @@ pub fn spawn_quic_listener(
                                     router,
                                     resolver,
                                     auth,
+                                    mitm,
                                     telemetry,
                                     sessions,
                                     in_flight,
@@ -227,24 +232,26 @@ async fn handle_client_quic_handshake(
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
+    mitm: Arc<MitmRuntime>,
     telemetry: TelemetryHub,
-    sessions: Arc<DashMap<SocketAddr, Arc<UdpNatSession>>>,
-    in_flight: Arc<DashMap<SocketAddr, Arc<PendingClientSlot>>>,
+    sessions: Arc<DashMap<(SocketAddr, IpAddr), Arc<UdpNatSession>>>,
+    in_flight: Arc<DashMap<(SocketAddr, IpAddr), Arc<PendingClientSlot>>>,
     tracker: TaskTracker,
     cancel: CancellationToken,
 ) {
+    let session_key = (client_addr, local_dst_ip);
     struct InFlightCleanup<'a> {
-        map: &'a DashMap<SocketAddr, Arc<PendingClientSlot>>,
-        addr: SocketAddr,
+        map: &'a DashMap<(SocketAddr, IpAddr), Arc<PendingClientSlot>>,
+        key: (SocketAddr, IpAddr),
     }
     impl Drop for InFlightCleanup<'_> {
         fn drop(&mut self) {
-            self.map.remove(&self.addr);
+            self.map.remove(&self.key);
         }
     }
     let _cleanup = InFlightCleanup {
         map: &in_flight,
-        addr: client_addr,
+        key: session_key,
     };
 
     let table = router.load_full();
@@ -342,6 +349,38 @@ async fn handle_client_quic_handshake(
                 status: "dropped",
             });
             return;
+        }
+        RouteDecision::Terminate {
+            rule_name,
+            target,
+            host,
+            port,
+            idle_timeout_secs,
+            require_auth,
+            ..
+        } => {
+            if let Some(quic_mitm_addr) = mitm.quic_mitm_addr() {
+                (
+                    quic_mitm_addr.to_string(),
+                    None,
+                    format!("quic_mitm:{rule_name}"),
+                    Duration::from_secs(idle_timeout_secs.clamp(15, 86_400)).min(max_udp_idle),
+                    false,
+                    require_auth,
+                )
+            } else {
+                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+                telemetry.record_event(TrafficEvent {
+                    protocol: "quic",
+                    client: client_addr.to_string(),
+                    server_name,
+                    has_ech,
+                    target: target.unwrap_or_else(|| format!("{host}:{port}")),
+                    rule: rule_name,
+                    status: "terminate_unavailable",
+                });
+                return;
+            }
         }
         RouteDecision::Kestrel => {
             // Kestrel behind ingress serves HTTP/1.1+HTTP/2 on TCP; drop QUIC UDP so browser uses TCP :443 cleanly
@@ -499,7 +538,7 @@ async fn handle_client_quic_handshake(
         last_active_ms: AtomicU64::new(now_ms),
     });
 
-    if sessions.insert(client_addr, Arc::clone(&session)).is_none() {
+    if sessions.insert(session_key, Arc::clone(&session)).is_none() {
         telemetry.counters.active_udp_sessions.fetch_add(1, Ordering::Relaxed);
     }
     telemetry.counters.total_udp_sessions.fetch_add(1, Ordering::Relaxed);
@@ -547,7 +586,7 @@ async fn handle_client_quic_handshake(
             }
         }
 
-        if sessions.remove_if(&client_addr, |_, cur| Arc::ptr_eq(cur, &session)).is_some() {
+        if sessions.remove_if(&session_key, |_, cur| Arc::ptr_eq(cur, &session)).is_some() {
             telemetry.counters.active_udp_sessions.fetch_sub(1, Ordering::Relaxed);
         }
     });

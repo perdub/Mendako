@@ -62,6 +62,13 @@ pub struct EdgeStatsSnapshot {
     pub dropped_events: u64,
     pub bytes_tx: u64,
     pub bytes_rx: u64,
+    pub mitm_ready: bool,
+    pub ca_loaded: bool,
+    pub ech_keys_loaded: bool,
+    pub quic_mitm_ready: bool,
+    pub quic_mitm_port: u16,
+    pub leaf_cert_cache_len: usize,
+    pub roto_error_count: usize,
 }
 
 impl EdgeStatsCounters {
@@ -76,6 +83,13 @@ impl EdgeStatsCounters {
             dropped_events: self.dropped_events.load(Ordering::Relaxed),
             bytes_tx: self.bytes_tx.load(Ordering::Relaxed),
             bytes_rx: self.bytes_rx.load(Ordering::Relaxed),
+            mitm_ready: false,
+            ca_loaded: false,
+            ech_keys_loaded: false,
+            quic_mitm_ready: false,
+            quic_mitm_port: 0,
+            leaf_cert_cache_len: 0,
+            roto_error_count: 0,
         }
     }
 }

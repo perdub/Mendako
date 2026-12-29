@@ -104,6 +104,32 @@ namespace Mendako.Services
                 return true;
             }
 
+            // Dynamic IP reflection records:
+            //   1.2.3.4.address.<zone>      -> A 1.2.3.4
+            //   1-2-3-4.address.<zone>      -> A 1.2.3.4
+            //   2001-db8--1.address.<zone>  -> AAAA 2001:db8::1
+            if (TryParseAddressSubdomain(relativeName, out var embeddedIp))
+            {
+                var ttl = Math.Max(60, zone.MinimumTtl > 0 ? zone.MinimumTtl : 300);
+                var isV4 = embeddedIp.AddressFamily == AddressFamily.InterNetwork;
+                if (isV4 && (qType == RecordType.A || qType == RecordType.Any))
+                {
+                    msg.AnswerRecords.Add(new ARecord(qName, ttl, embeddedIp));
+                }
+                else if (!isV4 && (qType == RecordType.Aaaa || qType == RecordType.Any))
+                {
+                    msg.AnswerRecords.Add(new AaaaRecord(qName, ttl, embeddedIp));
+                }
+                else
+                {
+                    // NODATA (RFC 2308) for mismatched family/type
+                    msg.AuthorityRecords.Add(BuildSoaRecord(zone));
+                }
+
+                response = msg;
+                return true;
+            }
+
             // Check if relativeName is an empty non-terminal (subdomain exists below it, e.g. a.b.zone exists and query is b.zone)
             var prefixDot = $".{relativeName}";
             if (zone.RecordsByOwner.Keys.Any(k => k.EndsWith(prefixDot, StringComparison.Ordinal)))
@@ -576,6 +602,82 @@ namespace Mendako.Services
                 zone.Expire,
                 zone.MinimumTtl,
                 byOwner);
+        }
+
+        internal static bool TryParseAddressSubdomain(string relativeName, out IPAddress address)
+        {
+            address = IPAddress.None;
+            if (string.IsNullOrWhiteSpace(relativeName))
+            {
+                return false;
+            }
+
+            const string marker = ".address";
+            if (!relativeName.EndsWith(marker, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var before = relativeName[..^marker.Length];
+            if (string.IsNullOrEmpty(before))
+            {
+                return false;
+            }
+
+            // 1. Direct dotted IPv4 (e.g. "1.2.3.4" or "app.1.2.3.4")
+            if (TryParseTrailingDottedIpv4(before, out address))
+            {
+                return true;
+            }
+
+            // 2. Last label dashed IPv4 (e.g. "1-2-3-4") or dashed IPv6 (e.g. "2001-db8--1")
+            var lastDot = before.LastIndexOf('.');
+            var candidate = lastDot >= 0 ? before[(lastDot + 1)..] : before;
+            if (string.IsNullOrEmpty(candidate) || !candidate.Contains('-'))
+            {
+                return false;
+            }
+
+            // Try dashed IPv4: exactly 4 numeric octets separated by '-'
+            var v4Parts = candidate.Split('-');
+            if (v4Parts.Length == 4
+                && byte.TryParse(v4Parts[0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var o1)
+                && byte.TryParse(v4Parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var o2)
+                && byte.TryParse(v4Parts[2], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var o3)
+                && byte.TryParse(v4Parts[3], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var o4))
+            {
+                address = new IPAddress([o1, o2, o3, o4]);
+                return true;
+            }
+
+            // Try dashed IPv6: replace '-' with ':' (so "--" naturally becomes "::")
+            var v6Candidate = candidate.Replace('-', ':');
+            if (IPAddress.TryParse(v6Candidate, out var ip6) && ip6.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                address = ip6;
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool TryParseTrailingDottedIpv4(string before, out IPAddress address)
+        {
+            address = IPAddress.None;
+            var labels = before.Split('.');
+            if (labels.Length < 4)
+            {
+                return false;
+            }
+
+            var candidate = $"{labels[^4]}.{labels[^3]}.{labels[^2]}.{labels[^1]}";
+            if (IPAddress.TryParse(candidate, out var parsed) && parsed.AddressFamily == AddressFamily.InterNetwork)
+            {
+                address = parsed;
+                return true;
+            }
+
+            return false;
         }
 
         internal static string NormalizeRelativeName(string rawName, string zoneName)

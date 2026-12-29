@@ -21,8 +21,12 @@ use crate::auth::ClientAuthStore;
 use crate::config::{
     EdgeProtocol, ProxyProtocolMode, RouteDecision, RouteTargetMode, RouterTable,
 };
+use crate::connections::ConnectionRegistry;
+use crate::ech::{ech_cover_fallback_target, parse_ech_extension};
 use crate::handlers::proxy_proto::encode_proxy_protocol_header;
 use crate::handlers::socks5::socks5_connect_domain;
+use crate::mirror::{build_mirror_redirect_response, parse_mirror_host};
+use crate::mitm::MitmRuntime;
 use crate::protocol::http::{parse_http_head, HttpHeadParseResult};
 use crate::protocol::tls::{parse_tls_record_client_hello, ClientHelloParseResult};
 use crate::resolver::EdgeResolver;
@@ -35,6 +39,8 @@ pub fn spawn_tcp_listener(
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
+    mitm: Arc<MitmRuntime>,
+    connections: Arc<ConnectionRegistry>,
     telemetry: TelemetryHub,
     accept_tracker: TaskTracker,
     accept_cancel: CancellationToken,
@@ -58,6 +64,8 @@ pub fn spawn_tcp_listener(
                             let router = Arc::clone(&router);
                             let resolver = Arc::clone(&resolver);
                             let auth = Arc::clone(&auth);
+                            let mitm = Arc::clone(&mitm);
+                            let connections = Arc::clone(&connections);
                             let telemetry = telemetry.clone();
                             let active_cancel = conn_cancel.clone();
                             conn_tracker.spawn(async move {
@@ -68,6 +76,8 @@ pub fn spawn_tcp_listener(
                                     router,
                                     resolver,
                                     auth,
+                                    mitm,
+                                    connections,
                                     telemetry,
                                     active_cancel,
                                 ).await;
@@ -236,6 +246,8 @@ async fn handle_tcp_connection(
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
+    mitm: Arc<MitmRuntime>,
+    connections: Arc<ConnectionRegistry>,
     telemetry: TelemetryHub,
     cancel: CancellationToken,
 ) {
@@ -263,6 +275,150 @@ async fn handle_tcp_connection(
         }
     };
 
+    // Transparent L4 fallback (REALITY-style) for plain probes hitting our ECH public_name:
+    // forward raw ClientHello directly to the real cover origin so it presents its real cert & signature.
+    if protocol == EdgeProtocol::Tls && !is_acme_challenge {
+        let ech_info = parse_ech_extension(&peek_buf);
+        if let Some(cover_target) =
+            ech_cover_fallback_target(&table.config.mitm, server_name.as_deref(), ech_info.as_ref())
+        {
+            let local_addr = client.local_addr().unwrap_or(peer_addr);
+            let res = forward_to_target(
+                &mut client,
+                &peek_buf,
+                peer_addr,
+                local_addr,
+                cover_target,
+                RouteTargetMode::Direct,
+                ProxyProtocolMode::None,
+                None,
+                server_name.as_deref(),
+                443,
+                Duration::from_secs(5),
+                Duration::from_secs(300),
+                false,
+                &table.blocked_origin_ips,
+                &resolver,
+                &telemetry,
+                &cancel,
+                None,
+            )
+            .await;
+            telemetry.record_event(TrafficEvent {
+                protocol: protocol_label(protocol),
+                client: peer_addr.to_string(),
+                server_name,
+                has_ech,
+                target: cover_target.to_string(),
+                rule: "ech_cover_fallback".to_string(),
+                status: if res.is_ok() { "ok" } else { "error" },
+            });
+            telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+            return;
+        }
+
+        // Full server-side ECH decryption: ONLY intercept when the incoming outer SNI
+        // matches our configured `ech_public_name`. Otherwise browsers sending TLS 1.3
+        // ECH GREASE (0xfe0d) to Kestrel (e.g. admin panel `dns.kursovaya.cv`) or plain
+        // SNI routes would be mistakenly hijacked into the ECH acceptor.
+        let matches_ech_public_name = table
+            .config
+            .mitm
+            .ech_public_name
+            .as_deref()
+            .map(|p| p.trim().trim_end_matches('.'))
+            .filter(|p| !p.is_empty())
+            .zip(server_name.as_deref().map(|s| s.trim().trim_end_matches('.')))
+            .is_some_and(|(pub_name, sni)| sni.eq_ignore_ascii_case(pub_name));
+
+        if let Some(info) = ech_info.as_ref()
+            && info.is_outer
+            && matches_ech_public_name
+            && table.config.mitm.ech_enabled
+            && mitm.has_ech_keys()
+        {
+            let local_addr = client.local_addr().unwrap_or(peer_addr);
+            let conn_entry = connections.register(
+                protocol_label(protocol),
+                peer_addr.to_string(),
+                server_name.clone(),
+                "ech_terminate".to_string(),
+                "ech".to_string(),
+                &cancel,
+            );
+            let res = tokio::select! {
+                r = mitm.relay_ech_tcp(
+                    client,
+                    peek_buf.to_vec(),
+                    peer_addr,
+                    local_addr,
+                    &auth,
+                    &router,
+                    &resolver,
+                    &conn_entry.cancel,
+                ) => r,
+                _ = conn_entry.cancel.cancelled() => Err("killed by operator".to_string()),
+            };
+            connections.unregister(conn_entry.id);
+
+            match res {
+                Ok(outcome) => {
+                    telemetry.record_event(TrafficEvent {
+                        protocol: protocol_label(protocol),
+                        client: peer_addr.to_string(),
+                        server_name: outcome.inner_sni.or(server_name),
+                        has_ech: true,
+                        target: outcome.target,
+                        rule: outcome.rule,
+                        status: outcome.status,
+                    });
+                }
+                Err(err) => {
+                    warn!(%peer_addr, outer_sni = ?server_name, error = %err, "ECH relay failed");
+                    telemetry.record_event(TrafficEvent {
+                        protocol: protocol_label(protocol),
+                        client: peer_addr.to_string(),
+                        server_name,
+                        has_ech: true,
+                        target: "ech_error".to_string(),
+                        rule: "ech_terminate".to_string(),
+                        status: "ech_error",
+                    });
+                }
+            }
+            telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+            return;
+        }
+    }
+
+    // Fast-path HTTP 301 redirect for multi-label mirror shortcuts:
+    // http://x.com.main.mirror.dns.kursovaya.cv/path -> https://x-com--main.dns.kursovaya.cv/path
+    if protocol == EdgeProtocol::Http
+        && !is_acme_challenge
+        && let (Some(host), Some(suffix)) = (
+            server_name.as_deref(),
+            table.config.mitm.mirror_domain_suffix.as_deref(),
+        )
+        && let Some(mirror) = parse_mirror_host(host, suffix)
+        && mirror.needs_redirect
+    {
+        let path_and_query = extract_http_request_target(&peek_buf).unwrap_or("/");
+        let resp = build_mirror_redirect_response(&mirror.canonical_host, path_and_query);
+        let _ = client.write_all(&resp).await;
+        let _ = client.shutdown().await;
+        telemetry.record_event(TrafficEvent {
+            protocol: protocol_label(protocol),
+            client: peer_addr.to_string(),
+            server_name,
+            has_ech,
+            target: format!("https://{}{}", mirror.canonical_host, path_and_query),
+            rule: "mirror_redirect".to_string(),
+            status: "redirect_301",
+        });
+        telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+        return;
+    }
+
     let decision = table.resolve(protocol, server_name.as_deref(), is_acme_challenge);
     let local_addr = client.local_addr().unwrap_or(peer_addr);
     let empty_blocked: HashSet<IpAddr> = HashSet::new();
@@ -278,6 +434,111 @@ async fn handle_tcp_connection(
                 target: "drop".to_string(),
                 rule: "drop".to_string(),
                 status: "dropped",
+            });
+        }
+        RouteDecision::Terminate {
+            rule_name,
+            target,
+            host,
+            port,
+            outbound_bind,
+            connect_timeout_secs,
+            require_auth,
+            ..
+        } => {
+            let target_str = target.clone().unwrap_or_else(|| format!("{host}:{port}"));
+            if require_auth
+                && !auth.is_authorized(
+                    peer_addr.ip(),
+                    local_addr.ip(),
+                    local_addr.port(),
+                    server_name.as_deref(),
+                )
+            {
+                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+                telemetry.record_event(TrafficEvent {
+                    protocol: protocol_label(protocol),
+                    client: peer_addr.to_string(),
+                    server_name,
+                    has_ech,
+                    target: target_str,
+                    rule: rule_name,
+                    status: "unauthorized",
+                });
+                telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+                return;
+            }
+
+            if !mitm.is_ready() {
+                warn!(%peer_addr, sni = ?server_name, rule = %rule_name, "Terminate route matched but rama MITM relay is not ready");
+                telemetry.counters.route_drops.fetch_add(1, Ordering::Relaxed);
+                telemetry.record_event(TrafficEvent {
+                    protocol: protocol_label(protocol),
+                    client: peer_addr.to_string(),
+                    server_name,
+                    has_ech,
+                    target: target_str,
+                    rule: rule_name,
+                    status: "mitm_unavailable",
+                });
+                telemetry.counters.active_tcp_conns.fetch_sub(1, Ordering::Relaxed);
+                return;
+            }
+
+            let public_origin_only = target.is_none();
+            let current_resolver = resolver.load_full();
+            let connect_res = match current_resolver
+                .resolve_target(&target_str, port, public_origin_only, &table.blocked_origin_ips)
+                .await
+            {
+                Ok(addrs) => {
+                    connect_tcp_happy_eyeballs(
+                        &addrs,
+                        outbound_bind.as_deref(),
+                        Duration::from_secs(connect_timeout_secs),
+                    )
+                    .await
+                }
+                Err(e) => Err(io::Error::other(e.to_string())),
+            };
+
+            let conn_entry = connections.register(
+                protocol_label(protocol),
+                peer_addr.to_string(),
+                server_name.clone(),
+                rule_name.clone(),
+                target_str.clone(),
+                &cancel,
+            );
+            let status = match connect_res {
+                Ok(upstream) => {
+                    let relay_res = tokio::select! {
+                        res = mitm.relay_tcp(client, peek_buf.to_vec(), upstream) => res,
+                        _ = conn_entry.cancel.cancelled() => Err("killed by operator".to_string()),
+                    };
+                    match relay_res {
+                        Ok(()) => "mitm_ok",
+                        Err(err) => {
+                            warn!(%peer_addr, sni = ?server_name, rule = %rule_name, error = %err, "rama MITM relay ended");
+                            "mitm_error"
+                        }
+                    }
+                }
+                Err(err) => {
+                    warn!(%peer_addr, sni = ?server_name, %target_str, error = %err, "Terminate upstream connect failed");
+                    "error"
+                }
+            };
+            connections.unregister(conn_entry.id);
+
+            telemetry.record_event(TrafficEvent {
+                protocol: protocol_label(protocol),
+                client: peer_addr.to_string(),
+                server_name,
+                has_ech,
+                target: target_str,
+                rule: rule_name,
+                status,
             });
         }
         RouteDecision::Kestrel => {
@@ -306,6 +567,7 @@ async fn handle_tcp_connection(
                 &resolver,
                 &telemetry,
                 &cancel,
+                None,
             )
             .await;
 
@@ -351,6 +613,14 @@ async fn handle_tcp_connection(
                 return;
             }
 
+            let conn_entry = connections.register(
+                protocol_label(protocol),
+                peer_addr.to_string(),
+                server_name.clone(),
+                rule_name.clone(),
+                target.clone(),
+                &cancel,
+            );
             let default_port = if protocol == EdgeProtocol::Http { 80 } else { 443 };
             let res = forward_to_target(
                 &mut client,
@@ -366,12 +636,14 @@ async fn handle_tcp_connection(
                 Duration::from_secs(connect_timeout_secs),
                 Duration::from_secs(idle_timeout_secs),
                 false,
-                &empty_blocked,
+                &table.blocked_origin_ips,
                 &resolver,
                 &telemetry,
                 &cancel,
+                Some(&conn_entry),
             )
             .await;
+            connections.unregister(conn_entry.id);
 
             if let Err(err) = &res {
                 warn!(%peer_addr, sni = ?server_name, %target, error = %err, "TCP upstream forward failed");
@@ -419,6 +691,14 @@ async fn handle_tcp_connection(
                 return;
             }
 
+            let conn_entry = connections.register(
+                protocol_label(protocol),
+                peer_addr.to_string(),
+                server_name.clone(),
+                rule_name.clone(),
+                target_str.clone(),
+                &cancel,
+            );
             let res = forward_to_target(
                 &mut client,
                 &peek_buf,
@@ -436,9 +716,11 @@ async fn handle_tcp_connection(
                 &table.blocked_origin_ips,
                 &resolver,
                 &telemetry,
-                &cancel,
+                &conn_entry.cancel,
+                Some(&conn_entry),
             )
             .await;
+            connections.unregister(conn_entry.id);
 
             if let Err(err) = &res {
                 warn!(%peer_addr, %host, port, error = %err, "TCP dynamic origin forward failed");
@@ -507,6 +789,14 @@ async fn peek_protocol_header(
     }
 }
 
+fn extract_http_request_target(buf: &[u8]) -> Option<&str> {
+    let end = buf.iter().position(|&b| b == b'\r' || b == b'\n').unwrap_or(buf.len());
+    let first_line = std::str::from_utf8(&buf[..end]).ok()?;
+    let mut parts = first_line.split_whitespace();
+    let _method = parts.next()?;
+    parts.next()
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn forward_to_target(
     client: &mut TcpStream,
@@ -526,6 +816,7 @@ async fn forward_to_target(
     resolver: &Arc<ArcSwap<EdgeResolver>>,
     telemetry: &TelemetryHub,
     cancel: &CancellationToken,
+    conn_entry: Option<&Arc<crate::connections::ActiveConnectionEntry>>,
 ) -> io::Result<()> {
     #[cfg(unix)]
     if let Some(uds_path) = target.strip_prefix("unix:") {
@@ -538,6 +829,10 @@ async fn forward_to_target(
         }
         if !initial_bytes.is_empty() {
             upstream.write_all(initial_bytes).await?;
+        }
+        if let Some(entry) = conn_entry {
+            return pump_streams_with_entry(client, &mut upstream, idle_timeout, telemetry, entry)
+                .await;
         }
         return pump_streams(client, &mut upstream, idle_timeout, telemetry, cancel).await;
     }
@@ -571,7 +866,11 @@ async fn forward_to_target(
         upstream.write_all(initial_bytes).await?;
     }
 
-    pump_streams(client, &mut upstream, idle_timeout, telemetry, cancel).await
+    if let Some(entry) = conn_entry {
+        pump_streams_with_entry(client, &mut upstream, idle_timeout, telemetry, entry).await
+    } else {
+        pump_streams(client, &mut upstream, idle_timeout, telemetry, cancel).await
+    }
 }
 
 struct IdleActivityTracker {
@@ -717,6 +1016,131 @@ where
                 }
             }
         }
+    }
+}
+
+/// Bidirectional TCP pump that actively enforces a live `ConnectionRegistry`
+/// `DegradationProfile` (latency, jitter, bandwidth kbps, stall_after_bytes)
+/// and updates `bytes_tx` / `bytes_rx` on the entry in real time.
+pub async fn pump_streams_with_entry<A, B>(
+    a: &mut A,
+    b: &mut B,
+    idle_timeout: Duration,
+    telemetry: &TelemetryHub,
+    entry: &Arc<crate::connections::ActiveConnectionEntry>,
+) -> io::Result<()>
+where
+    A: AsyncRead + AsyncWrite + Unpin,
+    B: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut buf_a = vec![0u8; 8192];
+    let mut buf_b = vec![0u8; 8192];
+    let mut last_active = Instant::now();
+    let check_interval = (idle_timeout / 4).clamp(Duration::from_millis(250), Duration::from_secs(15));
+    let mut ticker = tokio::time::interval(check_interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    let mut a_eof = false;
+    let mut b_eof = false;
+
+    while !(a_eof && b_eof) {
+        tokio::select! {
+            _ = entry.cancel.cancelled() => return Ok(()),
+            res = a.read(&mut buf_a), if !a_eof => {
+                let n = res?;
+                if n == 0 {
+                    a_eof = true;
+                    let _ = b.shutdown().await;
+                    continue;
+                }
+                last_active = Instant::now();
+                entry.bytes_tx.fetch_add(n as u64, Ordering::Relaxed);
+                telemetry.counters.bytes_tx.fetch_add(n as u64, Ordering::Relaxed);
+                if !crate::connections::apply_degradation(entry, n).await {
+                    return Ok(());
+                }
+                b.write_all(&buf_a[..n]).await?;
+            }
+            res = b.read(&mut buf_b), if !b_eof => {
+                let n = res?;
+                if n == 0 {
+                    b_eof = true;
+                    let _ = a.shutdown().await;
+                    continue;
+                }
+                last_active = Instant::now();
+                entry.bytes_rx.fetch_add(n as u64, Ordering::Relaxed);
+                telemetry.counters.bytes_rx.fetch_add(n as u64, Ordering::Relaxed);
+                if !crate::connections::apply_degradation(entry, n).await {
+                    return Ok(());
+                }
+                a.write_all(&buf_b[..n]).await?;
+            }
+            _ = ticker.tick() => {
+                if last_active.elapsed() >= idle_timeout {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod degradation_tests {
+    use super::*;
+    use crate::connections::{ConnectionRegistry, DegradationProfile};
+    use crate::telemetry::CallbackSink;
+
+    #[tokio::test]
+    async fn pump_streams_with_entry_enforces_latency_and_stall() {
+        let (telemetry, _rx) = TelemetryHub::new(CallbackSink {
+            log_cb: None,
+            event_cb: None,
+            user_data: 0,
+        });
+        let reg = ConnectionRegistry::new();
+        let parent = CancellationToken::new();
+        let entry = reg.register(
+            "tls",
+            "127.0.0.1:1".into(),
+            Some("test.local".into()),
+            "shaping".into(),
+            "test.local:443".into(),
+            &parent,
+        );
+        reg.set_degradation(
+            entry.id,
+            DegradationProfile {
+                latency_ms: 40,
+                stall_after_bytes: 6,
+                ..Default::default()
+            },
+        );
+
+        let (mut cli_a, mut srv_a) = tokio::io::duplex(1024);
+        let (mut cli_b, mut srv_b) = tokio::io::duplex(1024);
+
+        let entry_clone = Arc::clone(&entry);
+        let pump_task = tokio::spawn(async move {
+            pump_streams_with_entry(&mut srv_a, &mut srv_b, Duration::from_secs(5), &telemetry, &entry_clone)
+                .await
+        });
+
+        let started = Instant::now();
+        // 1. First 4 bytes (< stall_after_bytes=6): delayed by 40ms latency, then forwarded.
+        cli_a.write_all(b"0123").await.unwrap();
+        let mut out = [0u8; 16];
+        let n1 = cli_b.read(&mut out).await.unwrap();
+        assert_eq!(&out[..n1], b"0123");
+        assert!(started.elapsed() >= Duration::from_millis(35));
+
+        // 2. Next 4 bytes (total 8 >= stall_after_bytes=6): stalls/closes without forwarding.
+        cli_a.write_all(b"4567").await.unwrap();
+        let _ = pump_task.await.unwrap();
+        assert_eq!(entry.bytes_tx.load(Ordering::Relaxed), 8);
+        let n2 = cli_b.read(&mut out).await.unwrap_or(0);
+        assert_eq!(n2, 0, "Connection must stall before forwarding past threshold");
     }
 }
 

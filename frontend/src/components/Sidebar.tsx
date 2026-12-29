@@ -9,6 +9,7 @@ import {
   Code2,
   Database,
   Download,
+  FileCode2,
   Globe,
   Home,
   Clock,
@@ -205,6 +206,15 @@ export function Sidebar({
                 </NavLink>
 
                 <NavLink
+                  to="/script-studio"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
+                >
+                  <FileCode2 className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>Script Studio</span>}
+                </NavLink>
+
+                <NavLink
                   to="/dnszones"
                   onClick={onCloseMobileMenu}
                   className={linkClass}
@@ -306,6 +316,42 @@ export function Sidebar({
                 >
                   <ArrowLeftRight className="h-4 w-4 shrink-0" />
                   {sidebarOpen && <span>Tunnels</span>}
+                </NavLink>
+
+                <NavLink
+                  to="/proxy-rules"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
+                >
+                  <Shield className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>Proxy Rules</span>}
+                </NavLink>
+
+                <NavLink
+                  to="/js-assets"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
+                >
+                  <Code2 className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>JS Assets</span>}
+                </NavLink>
+
+                <NavLink
+                  to="/roto-scripts"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
+                >
+                  <FileCode2 className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>Roto Scripts</span>}
+                </NavLink>
+
+                <NavLink
+                  to="/live-connections"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
+                >
+                  <Activity className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>Live Connections</span>}
                 </NavLink>
               </div>
             )}

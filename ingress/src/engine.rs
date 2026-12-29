@@ -5,14 +5,18 @@ use arc_swap::ArcSwap;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::auth::ClientAuthStore;
+use crate::certs::LeafCertStore;
 use crate::config::{DnsResolverConfig, EdgeConfig, EdgeProtocol, ListenersConfig, RouterTable};
+use crate::connections::ConnectionRegistry;
 use crate::handlers::raw_tunnel::TunnelManager;
 use crate::handlers::tcp_proxy::spawn_tcp_listener;
 use crate::handlers::udp_proxy::spawn_quic_listener;
+use crate::mitm::MitmRuntime;
 use crate::resolver::EdgeResolver;
+use crate::rules::CompiledRulesEngine;
 use crate::telemetry::{CallbackSink, EdgeStatsSnapshot, TelemetryHub, TrafficEvent};
 use crate::update_log_level;
 
@@ -29,6 +33,9 @@ pub struct EdgeEngine {
     router: Arc<ArcSwap<RouterTable>>,
     resolver: Arc<ArcSwap<EdgeResolver>>,
     auth: Arc<ClientAuthStore>,
+    certs: LeafCertStore,
+    mitm: Arc<MitmRuntime>,
+    connections: Arc<ConnectionRegistry>,
     last_dns_cfg: Mutex<DnsResolverConfig>,
     primary_guard: Mutex<Option<PrimaryListenersGuard>>,
     tunnels: Mutex<TunnelManager>,
@@ -109,6 +116,20 @@ impl EdgeEngine {
         let resolver = Arc::new(ArcSwap::from_pointee(initial_resolver));
         let router = Arc::new(ArcSwap::from_pointee(table));
         let auth = Arc::new(ClientAuthStore::new(&config.auth, &config.listeners));
+        let certs = LeafCertStore::new();
+        if let Err(err) = certs.configure(&config.mitm) {
+            error!(error = %err, "Failed configuring MITM Intermediate CA");
+        }
+        let mitm = Arc::new(MitmRuntime::new_with_certs(certs.clone()));
+        mitm.update_rules(CompiledRulesEngine::compile(&config.proxy_rules, &config.js_assets));
+        mitm.roto_engine().reload(&config.roto_scripts);
+        if let Err(err) = mitm.configure(&config.mitm) {
+            error!(error = %err, "Failed initializing rama MITM relay");
+        }
+        if let Err(err) = runtime.block_on(mitm.configure_quic(&config.mitm, &router, &resolver)) {
+            error!(error = %err, "Failed initializing rama QUIC/HTTP3 MITM relay");
+        }
+        let connections = Arc::new(ConnectionRegistry::new());
 
         // Background auth whitelist expiration sweeper (30s)
         {
@@ -139,6 +160,9 @@ impl EdgeEngine {
             router,
             resolver,
             auth,
+            certs,
+            mitm,
+            connections,
             last_dns_cfg: Mutex::new(dns_cfg),
             primary_guard: Mutex::new(None),
             tunnels: Mutex::new(TunnelManager::default()),
@@ -162,7 +186,22 @@ impl EdgeEngine {
 
         self.apply_listeners_and_tunnels(&config)?;
         self.auth.update(&config.auth, &config.listeners);
+        if let Err(err) = self.certs.configure(&config.mitm) {
+            error!(error = %err, "Failed reconfiguring MITM Intermediate CA");
+        }
+        self.mitm.update_rules(CompiledRulesEngine::compile(&config.proxy_rules, &config.js_assets));
+        self.mitm.roto_engine().reload(&config.roto_scripts);
+        if let Err(err) = self.mitm.configure(&config.mitm) {
+            error!(error = %err, "Failed reconfiguring rama MITM relay");
+        }
         self.router.store(Arc::new(table));
+        if let Err(err) = self.runtime.block_on(self.mitm.configure_quic(
+            &config.mitm,
+            &self.router,
+            &self.resolver,
+        )) {
+            error!(error = %err, "Failed reconfiguring rama QUIC/HTTP3 MITM relay");
+        }
 
         info!(
             sni_rules = config.sni_routes.len(),
@@ -176,8 +215,71 @@ impl EdgeEngine {
         &self.auth
     }
 
+    pub fn cert_store(&self) -> &LeafCertStore {
+        &self.certs
+    }
+
     pub fn stats_snapshot(&self) -> EdgeStatsSnapshot {
-        self.telemetry.counters.snapshot()
+        let mut snap = self.telemetry.counters.snapshot();
+        snap.mitm_ready = self.mitm.is_ready();
+        snap.ca_loaded = self.certs.has_ca();
+        snap.ech_keys_loaded = self.mitm.has_ech_keys();
+        let quic_addr = self.mitm.quic_mitm_addr();
+        snap.quic_mitm_ready = quic_addr.is_some();
+        snap.quic_mitm_port = quic_addr.map(|a| a.port()).unwrap_or(0);
+        snap.leaf_cert_cache_len = self.certs.len();
+        snap.roto_error_count = self.mitm.roto_engine().errors_snapshot().len();
+        snap
+    }
+
+    pub fn clear_cert_cache(&self) -> i32 {
+        let cleared = self.certs.clear();
+        if let Err(err) = self.mitm.clear_cache() {
+            error!(error = %err, "Failed clearing rama MITM relay cache");
+            return -1;
+        }
+        info!(cleared, "Leaf certificate cache & rama MITM caches cleared via FFI");
+        0
+    }
+
+    pub fn list_connections_json(&self) -> String {
+        let items = self.connections.snapshot();
+        serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    pub fn kill_connection(&self, conn_id: u64) -> i32 {
+        if self.connections.kill(conn_id) {
+            info!(conn_id, "Killed active connection via FFI");
+            0
+        } else {
+            1
+        }
+    }
+
+    pub fn set_connection_degradation(&self, conn_id: u64, profile_json: &str) -> i32 {
+        let profile: crate::connections::DegradationProfile =
+            match serde_json::from_str(profile_json) {
+                Ok(p) => p,
+                Err(err) => {
+                    warn!(conn_id, error = %err, "Invalid degradation profile JSON");
+                    return -3;
+                }
+            };
+        if self.connections.set_degradation(conn_id, profile) {
+            info!(conn_id, "Updated connection degradation profile via FFI");
+            0
+        } else {
+            1
+        }
+    }
+
+    pub fn connection_registry(&self) -> &Arc<ConnectionRegistry> {
+        &self.connections
+    }
+
+    pub fn roto_errors_json(&self) -> String {
+        let errs = self.mitm.roto_engine().errors_snapshot();
+        serde_json::to_string(&errs).unwrap_or_else(|_| "{}".to_string())
     }
 
     pub fn stop(self) {
@@ -250,6 +352,8 @@ impl EdgeEngine {
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
+                            Arc::clone(&self.mitm),
+                            Arc::clone(&self.connections),
                             self.telemetry.clone(),
                             accept_tracker.clone(),
                             accept_cancel.clone(),
@@ -276,6 +380,8 @@ impl EdgeEngine {
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
+                            Arc::clone(&self.mitm),
+                            Arc::clone(&self.connections),
                             self.telemetry.clone(),
                             accept_tracker.clone(),
                             accept_cancel.clone(),
@@ -302,6 +408,8 @@ impl EdgeEngine {
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
+                            Arc::clone(&self.mitm),
+                            Arc::clone(&self.connections),
                             self.telemetry.clone(),
                             accept_tracker.clone(),
                             accept_cancel.clone(),
@@ -327,6 +435,7 @@ impl EdgeEngine {
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
+                            Arc::clone(&self.mitm),
                             self.telemetry.clone(),
                             accept_tracker.clone(),
                             accept_cancel.clone(),
@@ -352,6 +461,7 @@ impl EdgeEngine {
                             Arc::clone(&self.router),
                             Arc::clone(&self.resolver),
                             Arc::clone(&self.auth),
+                            Arc::clone(&self.mitm),
                             self.telemetry.clone(),
                             accept_tracker.clone(),
                             accept_cancel.clone(),
@@ -715,6 +825,668 @@ mod tests {
             let n2 = tokio::time::timeout(Duration::from_secs(2), tcp2.read(&mut r2)).await.unwrap().unwrap();
             assert_eq!(&r2[..n2], b"AUTH_OK");
         });
+
+        engine.stop();
+    }
+
+    #[test]
+    fn ech_proxy_end_to_end_through_edge_engine() {
+        use crate::ech::{base64_decode, generate_ech_key};
+        use rama::tls::boring::core::{
+            pkey::PKey,
+            ssl::{SslAcceptor, SslConnector, SslMethod, SslVerifyMode, SslVersion},
+            tokio::{accept as boring_accept, connect as boring_connect},
+            x509::X509,
+        };
+        use rcgen::{
+            BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
+            KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
+        };
+
+        let make_ca = || {
+            let mut params = CertificateParams::default();
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            let mut dn = DistinguishedName::new();
+            dn.push(DnType::CommonName, "Mendako ECH E2E CA");
+            params.distinguished_name = dn;
+            params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+            let cert = params.self_signed(&key).unwrap();
+            (cert.pem(), key.serialize_pem())
+        };
+        let make_origin_acceptor = |host: &str| {
+            let params = CertificateParams::new(vec![host.to_string()]).unwrap();
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+            let cert = params.self_signed(&key).unwrap();
+            let mut builder =
+                SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+            builder
+                .set_min_proto_version(Some(SslVersion::TLS1_3))
+                .unwrap();
+            builder
+                .set_max_proto_version(Some(SslVersion::TLS1_3))
+                .unwrap();
+            builder
+                .set_certificate(&X509::from_pem(cert.pem().as_bytes()).unwrap())
+                .unwrap();
+            builder
+                .set_private_key(
+                    &PKey::private_key_from_pem(key.serialize_pem().as_bytes()).unwrap(),
+                )
+                .unwrap();
+            builder.build()
+        };
+
+        let (ca_cert_pem, ca_key_pem) = make_ca();
+        let ech_key = generate_ech_key("ech.cover.test", 0x33).expect("generate ECH key");
+        let ech_config_list = base64_decode(&ech_key.ech_config_list_base64).unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (secret_port, cover_port) = rt.block_on(async {
+            // 1. Secret inner upstream server (should only be reached after ECH decryption)
+            let secret_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let secret_port = secret_listener.local_addr().unwrap().port();
+            let secret_acceptor = make_origin_acceptor("secret.inner.test");
+            tokio::spawn(async move {
+                if let Ok((tcp, _)) = secret_listener.accept().await
+                    && let Ok(mut tls) = boring_accept(&secret_acceptor, tcp).await
+                {
+                    let mut buf = [0u8; 2048];
+                    let _ = tls.read(&mut buf).await;
+                    let body = "ECH_INNER_OK";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = tls.write_all(resp.as_bytes()).await;
+                    let _ = tls.shutdown().await;
+                }
+            });
+
+            // 2. Cover fallback origin server (reached by plain probe with no ECH)
+            let cover_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let cover_port = cover_listener.local_addr().unwrap().port();
+            let cover_acceptor = make_origin_acceptor("ech.cover.test");
+            tokio::spawn(async move {
+                if let Ok((tcp, _)) = cover_listener.accept().await
+                    && let Ok(mut tls) = boring_accept(&cover_acceptor, tcp).await
+                {
+                    let mut buf = [0u8; 2048];
+                    let _ = tls.read(&mut buf).await;
+                    let body = "COVER_ORIGIN_OK";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = tls.write_all(resp.as_bytes()).await;
+                    let _ = tls.shutdown().await;
+                }
+            });
+
+            (secret_port, cover_port)
+        });
+
+        let proxy_tls_port = free_tcp_port();
+        let cfg = serde_json::json!({
+            "schema_version": 2,
+            "listeners": {
+                "http_listen": null,
+                "tls_listen": format!("127.0.0.1:{proxy_tls_port}"),
+                "quic_listen": null,
+                "kestrel_http": "127.0.0.1:5080",
+                "kestrel_https": "127.0.0.1:5443"
+            },
+            "mitm": {
+                "enabled": true,
+                "ca_cert_pem": ca_cert_pem,
+                "ca_key_pem": ca_key_pem,
+                "leaf_ttl_days": 7,
+                "leaf_cache_capacity": 64,
+                "ech_enabled": true,
+                "ech_public_name": "ech.cover.test",
+                "ech_config_base64": ech_key.ech_config_base64,
+                "ech_config_list_base64": ech_key.ech_config_list_base64,
+                "ech_private_key_base64": ech_key.private_key_base64,
+                "ech_fallback_address": format!("127.0.0.1:{cover_port}")
+            },
+            "sni_routes": [{
+                "id": "r-ech-inner",
+                "name": "ECH Inner Terminate",
+                "enabled": true,
+                "pattern": ".inner.test",
+                "protocols": ["tls"],
+                "target": format!("127.0.0.1:{secret_port}"),
+                "mode": "terminate"
+            }]
+        })
+        .to_string();
+
+        let sink = CallbackSink {
+            log_cb: None,
+            event_cb: None,
+            user_data: 0,
+        };
+        let engine = EdgeEngine::start(&cfg, sink).expect("EdgeEngine start failed");
+
+        rt.block_on(async {
+            // 1. Real ECH client -> EdgeEngine decrypts inner SNI = secret.inner.test -> proxies to secret origin
+            let mut conn_builder = SslConnector::builder(SslMethod::tls()).unwrap();
+            conn_builder.set_verify(SslVerifyMode::NONE);
+            conn_builder
+                .set_min_proto_version(Some(SslVersion::TLS1_3))
+                .unwrap();
+            conn_builder
+                .set_max_proto_version(Some(SslVersion::TLS1_3))
+                .unwrap();
+            let connector = conn_builder.build();
+            let mut ech_client_cfg = connector.configure().unwrap().verify_hostname(false);
+            ech_client_cfg
+                .set_ech_config_list(&ech_config_list)
+                .unwrap();
+
+            let tcp = TcpStream::connect(format!("127.0.0.1:{proxy_tls_port}"))
+                .await
+                .unwrap();
+            let mut tls = tokio::time::timeout(
+                Duration::from_secs(10),
+                boring_connect(ech_client_cfg, Some("secret.inner.test"), tcp),
+            )
+            .await
+            .expect("ECH proxy TLS handshake timed out")
+            .expect("ECH proxy TLS handshake failed");
+
+            assert!(
+                tls.ssl().ech_accepted(),
+                "Expected client to observe ECH accepted by EdgeEngine"
+            );
+            let issuer = format!("{:?}", tls.ssl().peer_certificate().unwrap().issuer_name());
+            assert!(
+                issuer.contains("Mendako ECH E2E CA"),
+                "Expected dynamically issued leaf cert from Mendako CA, got: {issuer}"
+            );
+
+            tls.write_all(
+                b"GET / HTTP/1.1\r\nHost: secret.inner.test\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            let mut resp = String::new();
+            let _ = tls.read_to_string(&mut resp).await;
+            assert!(
+                resp.contains("200 OK") && resp.contains("ECH_INNER_OK"),
+                "Unexpected ECH proxied response: {resp}"
+            );
+
+            // 2. Plain probe WITHOUT ECH hitting ech.cover.test -> transparent L4 fallback to cover origin
+            let plain_cfg = connector.configure().unwrap().verify_hostname(false);
+            let tcp2 = TcpStream::connect(format!("127.0.0.1:{proxy_tls_port}"))
+                .await
+                .unwrap();
+            let mut tls2 = tokio::time::timeout(
+                Duration::from_secs(10),
+                boring_connect(plain_cfg, Some("ech.cover.test"), tcp2),
+            )
+            .await
+            .expect("Cover fallback handshake timed out")
+            .expect("Cover fallback handshake failed");
+
+            let cover_issuer =
+                format!("{:?}", tls2.ssl().peer_certificate().unwrap().issuer_name());
+            assert!(
+                !cover_issuer.contains("Mendako ECH E2E CA"),
+                "Cover probe should reach real cover origin directly, got: {cover_issuer}"
+            );
+
+            tls2.write_all(b"GET / HTTP/1.1\r\nHost: ech.cover.test\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut resp2 = String::new();
+            let _ = tls2.read_to_string(&mut resp2).await;
+            assert!(
+                resp2.contains("200 OK") && resp2.contains("COVER_ORIGIN_OK"),
+                "Unexpected cover fallback response: {resp2}"
+            );
+        });
+
+        engine.stop();
+    }
+
+    #[test]
+    #[ignore = "Requires CURL_ECH_BIN pointing to curl built with --ech (runs in CI rust-check)"]
+    fn ech_proxy_with_real_curl_ech() {
+        use crate::ech::generate_ech_key;
+        use rama::tls::boring::core::{
+            pkey::PKey,
+            ssl::{SslAcceptor, SslMethod, SslVersion},
+            tokio::accept as boring_accept,
+            x509::X509,
+        };
+        use rcgen::{
+            BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
+            KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
+        };
+        use std::process::Command;
+
+        let curl_bin = std::env::var("CURL_ECH_BIN")
+            .unwrap_or_else(|_| "/usr/local/bin/curl-ech".to_string());
+        assert!(
+            std::path::Path::new(&curl_bin).exists(),
+            "CURL_ECH_BIN '{curl_bin}' does not exist"
+        );
+
+        let make_ca = || {
+            let mut params = CertificateParams::default();
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            let mut dn = DistinguishedName::new();
+            dn.push(DnType::CommonName, "Mendako Curl ECH CA");
+            params.distinguished_name = dn;
+            params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+            let cert = params.self_signed(&key).unwrap();
+            (cert.pem(), key.serialize_pem())
+        };
+        let make_origin_acceptor = |host: &str| {
+            let params = CertificateParams::new(vec![host.to_string()]).unwrap();
+            let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+            let cert = params.self_signed(&key).unwrap();
+            let mut builder =
+                SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).unwrap();
+            builder
+                .set_min_proto_version(Some(SslVersion::TLS1_3))
+                .unwrap();
+            builder
+                .set_max_proto_version(Some(SslVersion::TLS1_3))
+                .unwrap();
+            builder
+                .set_certificate(&X509::from_pem(cert.pem().as_bytes()).unwrap())
+                .unwrap();
+            builder
+                .set_private_key(
+                    &PKey::private_key_from_pem(key.serialize_pem().as_bytes()).unwrap(),
+                )
+                .unwrap();
+            builder.build()
+        };
+
+        let (ca_cert_pem, ca_key_pem) = make_ca();
+        let ech_key = generate_ech_key("ech.cover.test", 0x42).expect("generate ECH key");
+
+        let ca_path = std::env::temp_dir().join(format!(
+            "mendako-curl-ech-ca-{}.pem",
+            std::process::id()
+        ));
+        std::fs::write(&ca_path, &ca_cert_pem).expect("write temp CA cert");
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (secret_port, cover_port) = rt.block_on(async {
+            let secret_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let secret_port = secret_listener.local_addr().unwrap().port();
+            let secret_acceptor = make_origin_acceptor("secret.inner.test");
+            tokio::spawn(async move {
+                while let Ok((tcp, _)) = secret_listener.accept().await {
+                    let acc = secret_acceptor.clone();
+                    tokio::spawn(async move {
+                        if let Ok(mut tls) = boring_accept(&acc, tcp).await {
+                            let mut buf = [0u8; 4096];
+                            let _ = tls.read(&mut buf).await;
+                            let body = "CURL_ECH_INNER_OK";
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = tls.write_all(resp.as_bytes()).await;
+                            let _ = tls.shutdown().await;
+                        }
+                    });
+                }
+            });
+
+            let cover_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let cover_port = cover_listener.local_addr().unwrap().port();
+            let cover_acceptor = make_origin_acceptor("ech.cover.test");
+            tokio::spawn(async move {
+                while let Ok((tcp, _)) = cover_listener.accept().await {
+                    let acc = cover_acceptor.clone();
+                    tokio::spawn(async move {
+                        if let Ok(mut tls) = boring_accept(&acc, tcp).await {
+                            let mut buf = [0u8; 4096];
+                            let _ = tls.read(&mut buf).await;
+                            let body = "CURL_COVER_ORIGIN_OK";
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = tls.write_all(resp.as_bytes()).await;
+                            let _ = tls.shutdown().await;
+                        }
+                    });
+                }
+            });
+
+            (secret_port, cover_port)
+        });
+
+        let proxy_tls_port = free_tcp_port();
+        let cfg = serde_json::json!({
+            "schema_version": 2,
+            "listeners": {
+                "http_listen": null,
+                "tls_listen": format!("127.0.0.1:{proxy_tls_port}"),
+                "quic_listen": null,
+                "kestrel_http": "127.0.0.1:5080",
+                "kestrel_https": "127.0.0.1:5443"
+            },
+            "mitm": {
+                "enabled": true,
+                "ca_cert_pem": ca_cert_pem,
+                "ca_key_pem": ca_key_pem,
+                "leaf_ttl_days": 7,
+                "leaf_cache_capacity": 64,
+                "ech_enabled": true,
+                "ech_public_name": "ech.cover.test",
+                "ech_config_base64": ech_key.ech_config_base64,
+                "ech_config_list_base64": ech_key.ech_config_list_base64,
+                "ech_private_key_base64": ech_key.private_key_base64,
+                "ech_fallback_address": format!("127.0.0.1:{cover_port}")
+            },
+            "sni_routes": [{
+                "id": "r-curl-ech",
+                "name": "Curl ECH Inner Terminate",
+                "enabled": true,
+                "pattern": ".inner.test",
+                "protocols": ["tls"],
+                "target": format!("127.0.0.1:{secret_port}"),
+                "mode": "terminate"
+            }],
+            "proxy_rules": [{
+                "id": "pr-ech-hdr",
+                "name": "ECH MITM Header",
+                "enabled": true,
+                "priority": 1,
+                "host_pattern": "secret\\.inner\\.test$",
+                "action": "modify",
+                "set_response_headers": {
+                    "x-mendako-ech-mitm": "1"
+                }
+            }]
+        })
+        .to_string();
+
+        let sink = CallbackSink {
+            log_cb: None,
+            event_cb: None,
+            user_data: 0,
+        };
+        let engine = EdgeEngine::start(&cfg, sink).expect("EdgeEngine start failed");
+
+        // 1. Real curl-ech with strict --ech hard + ecl:<base64> and real CA verification (--cacert)
+        let ech_arg = format!("ecl:{}", ech_key.ech_config_list_base64);
+        let resolve_inner = format!("secret.inner.test:{proxy_tls_port}:127.0.0.1");
+        let url_inner = format!("https://secret.inner.test:{proxy_tls_port}/");
+
+        let out_ech = Command::new(&curl_bin)
+            .args([
+                "-v",
+                "-i",
+                "-sS",
+                "--noproxy",
+                "*",
+                "--max-time",
+                "10",
+                "--http1.1",
+                "--cacert",
+                ca_path.to_str().unwrap(),
+                "--resolve",
+                &resolve_inner,
+                "--ech",
+                &ech_arg,
+                "--ech",
+                "hard",
+                &url_inner,
+            ])
+            .output()
+            .expect("failed to execute curl-ech");
+
+        let stdout_ech = String::from_utf8_lossy(&out_ech.stdout);
+        let stderr_ech = String::from_utf8_lossy(&out_ech.stderr);
+        println!("=== curl-ech ECH stdout ===\n{stdout_ech}");
+        println!("=== curl-ech ECH stderr ===\n{stderr_ech}");
+
+        assert!(
+            out_ech.status.success(),
+            "curl-ech with --ech hard failed (exit {:?}):\n{stderr_ech}",
+            out_ech.status.code()
+        );
+        assert!(
+            stdout_ech.contains("CURL_ECH_INNER_OK"),
+            "Expected CURL_ECH_INNER_OK from secret upstream, got: {stdout_ech}"
+        );
+        assert!(
+            stdout_ech.to_ascii_lowercase().contains("x-mendako-ech-mitm: 1"),
+            "Expected MITM-injected header x-mendako-ech-mitm: 1 through ECH relay, got:\n{stdout_ech}"
+        );
+        let stderr_lower = stderr_ech.to_ascii_lowercase();
+        assert!(
+            stderr_lower.contains("ech:") && (stderr_lower.contains("succeeded") || stderr_lower.contains("accepted")),
+            "Expected curl-ech verbose output to confirm ECH succeeded/accepted:\n{stderr_ech}"
+        );
+
+        // 2. Plain curl-ech WITHOUT ECH hitting ech.cover.test -> transparent L4 fallback to cover origin
+        let resolve_cover = format!("ech.cover.test:{proxy_tls_port}:127.0.0.1");
+        let url_cover = format!("https://ech.cover.test:{proxy_tls_port}/");
+
+        let out_cover = Command::new(&curl_bin)
+            .args([
+                "-v",
+                "-i",
+                "-sS",
+                "--noproxy",
+                "*",
+                "--max-time",
+                "10",
+                "--http1.1",
+                "-k",
+                "--resolve",
+                &resolve_cover,
+                &url_cover,
+            ])
+            .output()
+            .expect("failed to execute curl-ech for cover fallback");
+
+        let stdout_cover = String::from_utf8_lossy(&out_cover.stdout);
+        let stderr_cover = String::from_utf8_lossy(&out_cover.stderr);
+        println!("=== curl-ech cover fallback stdout ===\n{stdout_cover}");
+        println!("=== curl-ech cover fallback stderr ===\n{stderr_cover}");
+
+        assert!(
+            out_cover.status.success(),
+            "curl-ech cover fallback failed (exit {:?}):\n{stderr_cover}",
+            out_cover.status.code()
+        );
+        assert!(
+            stdout_cover.contains("CURL_COVER_ORIGIN_OK"),
+            "Expected CURL_COVER_ORIGIN_OK from cover origin, got: {stdout_cover}"
+        );
+
+        let _ = std::fs::remove_file(&ca_path);
+        engine.stop();
+    }
+
+    #[test]
+    fn ech_grease_on_non_public_name_routes_to_kestrel_not_ech_acceptor() {
+        use crate::ech::generate_ech_key;
+        use rcgen::{
+            BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
+            KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
+        };
+
+        let mut ca_params = CertificateParams::default();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, "Mendako GREASE Test CA");
+        ca_params.distinguished_name = dn;
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let ca_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+        let ech_key = generate_ech_key("ya.ru", 0x61).expect("generate ECH key");
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let kestrel_port = rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                while let Ok((mut s, _)) = listener.accept().await {
+                    let mut buf = [0u8; 2048];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    if n > 0 {
+                        let _ = s.write_all(b"KESTREL_OK").await;
+                    }
+                }
+            });
+            port
+        });
+
+        let proxy_tls_port = free_tcp_port();
+        let cfg = serde_json::json!({
+            "schema_version": 2,
+            "listeners": {
+                "http_listen": null,
+                "tls_listen": format!("127.0.0.1:{proxy_tls_port}"),
+                "quic_listen": null,
+                "kestrel_http": "127.0.0.1:5080",
+                "kestrel_https": format!("127.0.0.1:{kestrel_port}")
+            },
+            "mitm": {
+                "enabled": true,
+                "ca_cert_pem": ca_cert.pem(),
+                "ca_key_pem": ca_key.serialize_pem(),
+                "leaf_ttl_days": 7,
+                "leaf_cache_capacity": 64,
+                "ech_enabled": true,
+                "ech_public_name": "ya.ru",
+                "ech_config_base64": ech_key.ech_config_base64,
+                "ech_config_list_base64": ech_key.ech_config_list_base64,
+                "ech_private_key_base64": ech_key.private_key_base64
+            },
+            "sni_routes": []
+        })
+        .to_string();
+
+        let sink = CallbackSink {
+            log_cb: None,
+            event_cb: None,
+            user_data: 0,
+        };
+        let engine = EdgeEngine::start(&cfg, sink).expect("EdgeEngine start failed");
+
+        rt.block_on(async {
+            // Build a TLS ClientHello with SNI=dns.kursovaya.cv + synthetic outer ECH (0xfe0d, type=0)
+            // simulating browser ECH GREASE hitting the admin panel.
+            let host = b"dns.kursovaya.cv";
+            let mut sni_ext = Vec::new();
+            sni_ext.extend_from_slice(&0x0000u16.to_be_bytes()); // server_name
+            let name_len = host.len() as u16;
+            sni_ext.extend_from_slice(&(name_len + 5).to_be_bytes());
+            sni_ext.extend_from_slice(&(name_len + 3).to_be_bytes());
+            sni_ext.push(0x00); // host_name
+            sni_ext.extend_from_slice(&name_len.to_be_bytes());
+            sni_ext.extend_from_slice(host);
+
+            let mut ech_body = vec![0x00, 0x00, 0x01, 0x00, 0x01, 0x99]; // outer, config_id=0x99 (GREASE)
+            ech_body.extend_from_slice(&[0x00, 0x04, 1, 2, 3, 4]);
+            ech_body.extend_from_slice(&[0x00, 0x04, 5, 6, 7, 8]);
+            let mut ech_ext = Vec::new();
+            ech_ext.extend_from_slice(&0xfe0du16.to_be_bytes());
+            ech_ext.extend_from_slice(&(ech_body.len() as u16).to_be_bytes());
+            ech_ext.extend_from_slice(&ech_body);
+
+            let mut exts = Vec::new();
+            exts.extend_from_slice(&sni_ext);
+            exts.extend_from_slice(&ech_ext);
+
+            let mut hs = Vec::new();
+            hs.push(0x01); // ClientHello
+            hs.extend_from_slice(&[0x00, 0x00, 0x00]); // length placeholder
+            hs.extend_from_slice(&[0x03, 0x03]); // TLS 1.2 legacy
+            hs.extend_from_slice(&[0xbb; 32]); // random
+            hs.push(0x00); // session_id_len
+            hs.extend_from_slice(&[0x00, 0x02, 0x13, 0x01]); // cipher_suites
+            hs.extend_from_slice(&[0x01, 0x00]); // compression
+            hs.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+            hs.extend_from_slice(&exts);
+            let hs_len = hs.len() - 4;
+            hs[1] = ((hs_len >> 16) & 0xff) as u8;
+            hs[2] = ((hs_len >> 8) & 0xff) as u8;
+            hs[3] = (hs_len & 0xff) as u8;
+            let rec = wrap_tls_record(&hs);
+
+            let mut tcp = TcpStream::connect(format!("127.0.0.1:{proxy_tls_port}"))
+                .await
+                .unwrap();
+            tcp.write_all(&rec).await.unwrap();
+            let mut out = [0u8; 32];
+            let n = tokio::time::timeout(Duration::from_secs(3), tcp.read(&mut out))
+                .await
+                .expect("GREASE request timed out")
+                .expect("GREASE request failed");
+            assert_eq!(
+                &out[..n],
+                b"KESTREL_OK",
+                "Expected browser ECH GREASE on dns.kursovaya.cv to reach Kestrel, not ECH acceptor"
+            );
+        });
+
+        engine.stop();
+    }
+
+    #[test]
+    fn engine_sets_connection_degradation_and_rejects_bad_json() {
+        let cfg = serde_json::json!({
+            "schema_version": 2,
+            "listeners": {
+                "http_listen": null,
+                "tls_listen": null,
+                "quic_listen": null,
+                "kestrel_http": "127.0.0.1:5080",
+                "kestrel_https": "127.0.0.1:5443"
+            }
+        })
+        .to_string();
+        let sink = CallbackSink {
+            log_cb: None,
+            event_cb: None,
+            user_data: 0,
+        };
+        let engine = EdgeEngine::start(&cfg, sink).expect("engine start");
+
+        let entry = engine.connections.register(
+            "tls",
+            "127.0.0.1:5555".into(),
+            Some("example.com".into()),
+            "test".into(),
+            "example.com:443".into(),
+            &engine.root_cancel,
+        );
+        assert_eq!(
+            engine.set_connection_degradation(entry.id, "{not json"),
+            -3
+        );
+        assert_eq!(
+            engine.set_connection_degradation(999_999, r#"{"latency_ms":50}"#),
+            1
+        );
+        assert_eq!(
+            engine.set_connection_degradation(
+                entry.id,
+                r#"{"bandwidth_kbps":256,"latency_ms":120,"jitter_ms":20}"#
+            ),
+            0
+        );
+        assert!(entry.throttled.load(std::sync::atomic::Ordering::Relaxed));
 
         engine.stop();
     }
