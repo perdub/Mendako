@@ -831,11 +831,28 @@ where
                 .cache_control
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or("public, max-age=300");
+                .unwrap_or("public, max-age=86400, stale-while-revalidate=604800");
+            let etag = compute_js_asset_etag(asset.content.as_bytes());
+            let if_none_match = req
+                .headers()
+                .get(rama::http::header::IF_NONE_MATCH)
+                .and_then(|v| v.to_str().ok());
+            if let Some(inm) = if_none_match
+                && etag_matches(inm, &etag)
+            {
+                return Ok(Response::builder()
+                    .status(StatusCode::NOT_MODIFIED)
+                    .header(rama::http::header::ETAG, etag)
+                    .header(CACHE_CONTROL, cc)
+                    .body(Body::empty())
+                    .map_err(BoxError::from)?);
+            }
             return Ok(Response::builder()
                 .status(StatusCode::OK)
                 .header(CONTENT_TYPE, ct)
                 .header(CACHE_CONTROL, cc)
+                .header(rama::http::header::ETAG, etag)
+                .header("x-content-type-options", "nosniff")
                 .body(Body::from(asset.content.clone()))
                 .map_err(BoxError::from)?);
         }
@@ -1094,6 +1111,34 @@ fn uri_path_and_query(uri: &Uri) -> String {
         Some(q) => format!("{p}?{}", q.as_encoded_str()),
         None => p,
     }
+}
+
+fn compute_js_asset_etag(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(18);
+    hex.push('"');
+    for b in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex.push('"');
+    hex
+}
+
+fn etag_matches(if_none_match: &str, etag: &str) -> bool {
+    let target = etag.trim().strip_prefix("W/").unwrap_or(etag.trim());
+    for candidate in if_none_match.split(',') {
+        let c = candidate.trim();
+        if c == "*" {
+            return true;
+        }
+        let normalized = c.strip_prefix("W/").unwrap_or(c);
+        if normalized == target {
+            return true;
+        }
+    }
+    false
 }
 
 fn extract_request_host(req: &Request) -> String {
