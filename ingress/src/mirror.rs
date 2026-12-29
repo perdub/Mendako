@@ -53,7 +53,7 @@ pub fn parse_mirror_host(raw_host: &str, mirror_suffix: &str) -> Option<MirrorTa
             (&labels[..], "default")
         };
         let target_host = domain_labels.join(".");
-        let encoded_domain = target_host.replace('.', "-");
+        let encoded_domain = encode_mirror_domain(&target_host);
         let canonical_host = format!("{encoded_domain}--{profile}.{suffix}");
         return Some(MirrorTarget {
             target_host,
@@ -65,11 +65,11 @@ pub fn parse_mirror_host(raw_host: &str, mirror_suffix: &str) -> Option<MirrorTa
 
     // Form 2: canonical single-label host `<encoded-domain>--<profile>.<suffix>`
     if !prefix.contains('.')
-        && let Some((encoded_domain, profile)) = prefix.split_once("--")
+        && let Some((encoded_domain, profile)) = prefix.rsplit_once("--")
         && !encoded_domain.is_empty()
         && !profile.is_empty()
     {
-        let target_host = encoded_domain.replace('-', ".");
+        let target_host = decode_mirror_domain(encoded_domain);
         return Some(MirrorTarget {
             target_host,
             profile: profile.to_string(),
@@ -81,12 +81,38 @@ pub fn parse_mirror_host(raw_host: &str, mirror_suffix: &str) -> Option<MirrorTa
     None
 }
 
+fn encode_mirror_domain(domain: &str) -> String {
+    domain.replace('-', "---").replace('.', "-")
+}
+
+fn decode_mirror_domain(encoded: &str) -> String {
+    encoded
+        .split("---")
+        .map(|part| part.replace('-', "."))
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 /// Build an HTTP 301 redirect response for multi-label mirror shortcuts.
 pub fn build_mirror_redirect_response(canonical_host: &str, path_and_query: &str) -> Vec<u8> {
-    let path = if path_and_query.is_empty() {
+    let trimmed = path_and_query.trim();
+    let path = if trimmed.is_empty() {
         "/"
+    } else if let Some(rest) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+    {
+        match rest.find('/') {
+            Some(idx) => &rest[idx..],
+            None => "/",
+        }
+    } else if trimmed.starts_with('/') {
+        trimmed
     } else {
-        path_and_query
+        return format!(
+            "HTTP/1.1 301 Moved Permanently\r\nLocation: https://{canonical_host}/{trimmed}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes();
     };
     let location = format!("https://{canonical_host}{path}");
     format!(
@@ -100,12 +126,20 @@ pub fn build_mirror_redirect_response(canonical_host: &str, path_and_query: &str
 pub fn rewrite_mirror_location(location: &str, mirror: &MirrorTarget) -> Option<String> {
     let trimmed = location.trim();
     for scheme in ["https://", "http://"] {
-        if let Some(rest) = trimmed.strip_prefix(scheme) {
+        if trimmed.len() >= scheme.len() && trimmed[..scheme.len()].eq_ignore_ascii_case(scheme) {
+            let rest = &trimmed[scheme.len()..];
             let (authority, path) = match rest.find('/') {
                 Some(idx) => (&rest[..idx], &rest[idx..]),
                 None => (rest, "/"),
             };
-            let host = authority.split(':').next().unwrap_or(authority);
+            let host = if authority.starts_with('[') {
+                authority
+                    .find(']')
+                    .map(|end| &authority[..=end])
+                    .unwrap_or(authority)
+            } else {
+                authority.split(':').next().unwrap_or(authority)
+            };
             if host.eq_ignore_ascii_case(&mirror.target_host) {
                 return Some(format!("https://{}{}", mirror.canonical_host, path));
             }
@@ -145,24 +179,38 @@ pub fn rewrite_mirror_body_links(body: &[u8], mirror: &MirrorTarget) -> Vec<u8> 
 }
 
 fn replace_origin_with_boundary(input: &str, needle: &str, replacement: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(idx) = rest.find(needle) {
-        out.push_str(&rest[..idx]);
-        let after_idx = idx + needle.len();
-        let next_ch = rest[after_idx..].chars().next();
-        let is_boundary = matches!(
-            next_ch,
-            None | Some('/' | '"' | '\'' | '?' | '#' | ':' | ' ' | '\t' | '\r' | '\n' | ')' | ',' | ';' | '>')
-        );
-        if is_boundary {
-            out.push_str(replacement);
-        } else {
-            out.push_str(needle);
-        }
-        rest = &rest[after_idx..];
+    if needle.is_empty() {
+        return input.to_string();
     }
-    out.push_str(rest);
+    let needle_lower = needle.to_ascii_lowercase();
+    let needle_bytes = needle_lower.as_bytes();
+    let input_bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+
+    while cursor + needle_bytes.len() <= input_bytes.len() {
+        if input_bytes[cursor..cursor + needle_bytes.len()]
+            .eq_ignore_ascii_case(needle_bytes)
+        {
+            let after_idx = cursor + needle_bytes.len();
+            let next_ch = input[after_idx..].chars().next();
+            let is_boundary = matches!(
+                next_ch,
+                None | Some('/' | '"' | '\'' | '?' | '#' | ':' | ' ' | '\t' | '\r' | '\n' | ')' | ',' | ';' | '>')
+            );
+            if is_boundary {
+                out.push_str(replacement);
+            } else {
+                out.push_str(&input[cursor..after_idx]);
+            }
+            cursor = after_idx;
+        } else {
+            let ch = input[cursor..].chars().next().unwrap();
+            out.push(ch);
+            cursor += ch.len_utf8();
+        }
+    }
+    out.push_str(&input[cursor..]);
     out
 }
 

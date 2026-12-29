@@ -194,6 +194,7 @@ impl EdgeEngine {
         if let Err(err) = self.mitm.configure(&config.mitm) {
             error!(error = %err, "Failed reconfiguring rama MITM relay");
         }
+        self.router.store(Arc::new(table));
         if let Err(err) = self.runtime.block_on(self.mitm.configure_quic(
             &config.mitm,
             &self.router,
@@ -201,7 +202,6 @@ impl EdgeEngine {
         )) {
             error!(error = %err, "Failed reconfiguring rama QUIC/HTTP3 MITM relay");
         }
-        self.router.store(Arc::new(table));
 
         info!(
             sni_rules = config.sni_routes.len(),

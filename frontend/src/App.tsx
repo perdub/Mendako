@@ -32,6 +32,7 @@ import { SniProxyPage } from './pages/SniProxyPage';
 import { TunnelsPage } from './pages/TunnelsPage';
 import { ProxyScriptsPage } from './pages/ProxyScriptsPage';
 import { ScriptsPage } from './pages/ScriptsPage';
+import { UnifiedScriptsPage } from './pages/UnifiedScriptsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { WikiPage } from './pages/WikiPage';
 import {
@@ -63,6 +64,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/roto-scripts': 'Roto Scripts',
   '/live-connections': 'Live Connections',
   '/proxy-scripts': 'Proxy Scripts',
+  '/script-studio': 'Script Studio',
   '/scripts': 'Scripts',
   '/certificates': 'Certificates',
   '/logs': 'Logs',
@@ -462,6 +464,10 @@ export default function App() {
           <Route
             path="/scripts"
             element={<ScriptsPage scripts={scripts} onCompiled={fetchAll} />}
+          />
+          <Route
+            path="/script-studio"
+            element={<UnifiedScriptsPage onCompiled={fetchAll} />}
           />
           <Route path="/dnszones" element={<DnsZonesPage />} />
           <Route

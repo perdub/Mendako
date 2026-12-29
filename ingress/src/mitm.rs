@@ -364,8 +364,7 @@ impl MitmRuntime {
                 Arc::clone(&self.browser_profile),
             )?;
             self.active.store(Arc::new(Some(built)));
-            self.quic_mitm.store(Arc::new(None));
-            info!("Rebuilt rama MITM relay and reset QUIC MITM cache");
+            info!("Rebuilt rama MITM relay (kept live QUIC MITM listener running)");
         }
         Ok(())
     }
@@ -563,12 +562,17 @@ impl MitmRuntime {
                 .map_err(|e| format!("ECH upstream TCP connect failed for '{target_str}': {e}"))?;
 
         if mode == RouteTargetMode::Socks5 {
+            let dst_port = if local_addr.port() > 0 {
+                local_addr.port()
+            } else {
+                443
+            };
             tokio::time::timeout(
                 Duration::from_secs(30),
                 crate::handlers::socks5::socks5_connect_domain(
                     &mut upstream_tcp,
                     &host_for_route,
-                    443,
+                    dst_port,
                 ),
             )
             .await
@@ -1036,7 +1040,14 @@ where
             Ok(c) => c,
             Err(err) => {
                 warn!(error = %err, "Skipping body rewrite: response exceeded 8 MiB limit or failed to read");
-                return Ok(Response::from_parts(parts, Body::empty()));
+                parts.status = rama::http::StatusCode::BAD_GATEWAY;
+                parts.headers.remove(CONTENT_LENGTH);
+                parts.headers.remove(rama::http::header::CONTENT_ENCODING);
+                parts.headers.remove(rama::http::header::TRANSFER_ENCODING);
+                return Ok(Response::from_parts(
+                    parts,
+                    Body::from("Response body exceeded 8 MiB MITM rewrite limit or upstream read failed"),
+                ));
             }
         };
         let mut bytes = collected.to_bytes().to_vec();

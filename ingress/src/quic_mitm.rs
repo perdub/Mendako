@@ -338,13 +338,16 @@ impl QuicMitmRuntime {
                 Ok::<(), BoxError>(())
             }));
 
+        // Note: udp_proxy forwards all Terminate QUIC flows over loopback (127.0.0.1),
+        // so raise per-source limits well above 32/64 while keeping global > per-source
+        // to satisfy rama's anti-starvation check.
         let admission = QuicAssociationAdmission::try_new(AssociationLimits {
-            active: rama::utils::macros::nonzero!(256),
-            active_per_source: rama::utils::macros::nonzero!(32),
-            sources: rama::utils::macros::nonzero!(1536),
-            tuples: rama::utils::macros::nonzero!(2048),
-            starts_per_window: rama::utils::macros::nonzero!(512),
-            starts_per_source_window: rama::utils::macros::nonzero!(64),
+            active: rama::utils::macros::nonzero!(512),
+            active_per_source: rama::utils::macros::nonzero!(256),
+            sources: rama::utils::macros::nonzero!(3072),
+            tuples: rama::utils::macros::nonzero!(4096),
+            starts_per_window: rama::utils::macros::nonzero!(1024),
+            starts_per_source_window: rama::utils::macros::nonzero!(512),
             window: Duration::from_secs(1),
             quarantine: Duration::from_secs(2),
         })

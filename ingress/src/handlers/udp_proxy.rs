@@ -101,8 +101,8 @@ pub fn spawn_quic_listener(
     });
     info!(listen = %listen_addr, "QUIC/UDP ingress listener started");
 
-    let sessions: Arc<DashMap<SocketAddr, Arc<UdpNatSession>>> = Arc::new(DashMap::new());
-    let in_flight: Arc<DashMap<SocketAddr, Arc<PendingClientSlot>>> = Arc::new(DashMap::new());
+    let sessions: Arc<DashMap<(SocketAddr, IpAddr), Arc<UdpNatSession>>> = Arc::new(DashMap::new());
+    let in_flight: Arc<DashMap<(SocketAddr, IpAddr), Arc<PendingClientSlot>>> = Arc::new(DashMap::new());
     let origin = Instant::now();
 
     accept_tracker.spawn(async move {
@@ -116,8 +116,9 @@ pub fn spawn_quic_listener(
                 recv = recv_udp_with_dst(&listener, &mut buf, fallback_local) => {
                     match recv {
                         Ok((len, client_addr, local_dst_ip)) => {
+                            let session_key = (client_addr, local_dst_ip);
                             let now_ms = origin.elapsed().as_millis() as u64;
-                            let existing_sock = sessions.get(&client_addr).map(|session| {
+                            let existing_sock = sessions.get(&session_key).map(|session| {
                                 session.last_active_ms.store(now_ms, Ordering::Relaxed);
                                 Arc::clone(&session.upstream_socket)
                             });
@@ -133,7 +134,7 @@ pub fn spawn_quic_listener(
                                 continue;
                             }
 
-                            let existing_slot = in_flight.get(&client_addr).map(|e| Arc::clone(e.value()));
+                            let existing_slot = in_flight.get(&session_key).map(|e| Arc::clone(e.value()));
                             if let Some(slot) = existing_slot {
                                 let forward_sock = {
                                     let mut guard = slot.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -171,7 +172,7 @@ pub fn spawn_quic_listener(
                                 }),
                                 notify: Notify::new(),
                             });
-                            in_flight.insert(client_addr, Arc::clone(&slot));
+                            in_flight.insert(session_key, Arc::clone(&slot));
 
                             let router = Arc::clone(&router);
                             let resolver = Arc::clone(&resolver);
@@ -233,23 +234,24 @@ async fn handle_client_quic_handshake(
     auth: Arc<ClientAuthStore>,
     mitm: Arc<MitmRuntime>,
     telemetry: TelemetryHub,
-    sessions: Arc<DashMap<SocketAddr, Arc<UdpNatSession>>>,
-    in_flight: Arc<DashMap<SocketAddr, Arc<PendingClientSlot>>>,
+    sessions: Arc<DashMap<(SocketAddr, IpAddr), Arc<UdpNatSession>>>,
+    in_flight: Arc<DashMap<(SocketAddr, IpAddr), Arc<PendingClientSlot>>>,
     tracker: TaskTracker,
     cancel: CancellationToken,
 ) {
+    let session_key = (client_addr, local_dst_ip);
     struct InFlightCleanup<'a> {
-        map: &'a DashMap<SocketAddr, Arc<PendingClientSlot>>,
-        addr: SocketAddr,
+        map: &'a DashMap<(SocketAddr, IpAddr), Arc<PendingClientSlot>>,
+        key: (SocketAddr, IpAddr),
     }
     impl Drop for InFlightCleanup<'_> {
         fn drop(&mut self) {
-            self.map.remove(&self.addr);
+            self.map.remove(&self.key);
         }
     }
     let _cleanup = InFlightCleanup {
         map: &in_flight,
-        addr: client_addr,
+        key: session_key,
     };
 
     let table = router.load_full();
@@ -536,7 +538,7 @@ async fn handle_client_quic_handshake(
         last_active_ms: AtomicU64::new(now_ms),
     });
 
-    if sessions.insert(client_addr, Arc::clone(&session)).is_none() {
+    if sessions.insert(session_key, Arc::clone(&session)).is_none() {
         telemetry.counters.active_udp_sessions.fetch_add(1, Ordering::Relaxed);
     }
     telemetry.counters.total_udp_sessions.fetch_add(1, Ordering::Relaxed);
@@ -584,7 +586,7 @@ async fn handle_client_quic_handshake(
             }
         }
 
-        if sessions.remove_if(&client_addr, |_, cur| Arc::ptr_eq(cur, &session)).is_some() {
+        if sessions.remove_if(&session_key, |_, cur| Arc::ptr_eq(cur, &session)).is_some() {
             telemetry.counters.active_udp_sessions.fetch_sub(1, Ordering::Relaxed);
         }
     });

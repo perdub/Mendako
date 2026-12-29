@@ -639,10 +639,14 @@ namespace Mendako.Services
             }
 
             // Try dashed IPv4: exactly 4 numeric octets separated by '-'
-            var v4Candidate = candidate.Replace('-', '.');
-            if (IPAddress.TryParse(v4Candidate, out var ip4) && ip4.AddressFamily == AddressFamily.InterNetwork)
+            var v4Parts = candidate.Split('-');
+            if (v4Parts.Length == 4
+                && byte.TryParse(v4Parts[0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var o1)
+                && byte.TryParse(v4Parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var o2)
+                && byte.TryParse(v4Parts[2], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var o3)
+                && byte.TryParse(v4Parts[3], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var o4))
             {
-                address = ip4;
+                address = new IPAddress([o1, o2, o3, o4]);
                 return true;
             }
 

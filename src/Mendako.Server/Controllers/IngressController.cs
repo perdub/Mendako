@@ -496,6 +496,34 @@ namespace Mendako.Controllers
                 return BadRequest(new ApiErrorDto("Connection id must be positive."));
             }
 
+            if (profile.ValueKind != System.Text.Json.JsonValueKind.Object)
+            {
+                return BadRequest(new ApiErrorDto("Degradation profile must be a JSON object."));
+            }
+
+            if (profile.TryGetProperty("loss_pct", out var lossProp))
+            {
+                if (lossProp.ValueKind != System.Text.Json.JsonValueKind.Number
+                    || !lossProp.TryGetDouble(out var lossVal)
+                    || !double.IsFinite(lossVal)
+                    || lossVal < 0.0
+                    || lossVal > 100.0)
+                {
+                    return BadRequest(new ApiErrorDto("loss_pct must be a finite number between 0 and 100."));
+                }
+            }
+
+            foreach (var intField in new[] { "bandwidth_kbps", "latency_ms", "jitter_ms", "max_duration_sec", "stall_after_bytes" })
+            {
+                if (profile.TryGetProperty(intField, out var prop))
+                {
+                    if (prop.ValueKind != System.Text.Json.JsonValueKind.Number || !prop.TryGetUInt64(out _))
+                    {
+                        return BadRequest(new ApiErrorDto($"{intField} must be a non-negative integer."));
+                    }
+                }
+            }
+
             var json = profile.GetRawText();
             var rc = edgeService.SetConnectionDegradation((ulong)connId, json);
             return rc switch

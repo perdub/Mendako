@@ -206,6 +206,15 @@ export function Sidebar({
                 </NavLink>
 
                 <NavLink
+                  to="/script-studio"
+                  onClick={onCloseMobileMenu}
+                  className={linkClass}
+                >
+                  <FileCode2 className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span>Script Studio</span>}
+                </NavLink>
+
+                <NavLink
                   to="/dnszones"
                   onClick={onCloseMobileMenu}
                   className={linkClass}

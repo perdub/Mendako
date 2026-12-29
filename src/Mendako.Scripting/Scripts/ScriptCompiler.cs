@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
@@ -72,6 +72,12 @@ namespace Mendako.Scripts
 
             var hash = ComputeContentHash(sourceCode);
             var targetDir = cacheDirectory;
+            var nugetCacheDir = string.IsNullOrWhiteSpace(targetDir)
+                ? ScriptNuGetResolver.GetDefaultCacheDirectory()
+                : Path.Combine(targetDir, "nuget");
+            var extraRefs = ScriptNuGetResolver.ResolveAsync(sourceCode, nugetCacheDir, _logger)
+                .GetAwaiter()
+                .GetResult();
 
             if (!string.IsNullOrWhiteSpace(targetDir))
             {
@@ -80,12 +86,12 @@ namespace Mendako.Scripts
                 {
                     var cachedBytes = File.ReadAllBytes(cachedDll);
                     using var cachedStream = new MemoryStream(cachedBytes);
-                    var cachedKey = LoadFromStream(cachedStream, $"mendako.runtime.plugin.{hash[..12]}");
+                    var cachedKey = LoadFromStream(cachedStream, $"mendako.runtime.plugin.{hash[..12]}", extraRefs);
                     return (cachedKey, _assemblies[cachedKey], hash, true);
                 }
             }
 
-            var assemblyBytes = CompileWithRoslyn(sourceCode, $"mendako.runtime.plugin.{Guid.NewGuid():N}");
+            var assemblyBytes = CompileWithRoslyn(sourceCode, $"mendako.runtime.plugin.{Guid.NewGuid():N}", extraRefs);
             if (!string.IsNullOrWhiteSpace(targetDir))
             {
                 Directory.CreateDirectory(targetDir);
@@ -96,7 +102,7 @@ namespace Mendako.Scripts
             }
 
             using var stream = new MemoryStream(assemblyBytes);
-            var key = LoadFromStream(stream, $"mendako.runtime.plugin.{hash[..12]}");
+            var key = LoadFromStream(stream, $"mendako.runtime.plugin.{hash[..12]}", extraRefs);
             return (key, _assemblies[key], hash, false);
         }
 
@@ -242,21 +248,73 @@ namespace Mendako.Scripts
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static byte[] CompileWithRoslyn(string sourceCode, string assemblyName)
+        private static byte[] CompileWithRoslyn(
+            string sourceCode,
+            string assemblyName,
+            IReadOnlyList<string>? extraReferencePaths = null)
         {
             // Keep Microsoft.CodeAnalysis in a separate non-inlined assembly/type boundary so startup and cached DLL loads do not load Roslyn.
-            return RoslynScriptCompiler.EmitAssemblyBytes(sourceCode, assemblyName, GlobalUsings);
+            return RoslynScriptCompiler.EmitAssemblyBytes(sourceCode, assemblyName, GlobalUsings, extraReferencePaths);
         }
 
-        private object LoadFromStream(Stream stream, string? contextName = null)
+        private object LoadFromStream(
+            Stream stream,
+            string? contextName = null,
+            IReadOnlyList<string>? extraReferencePaths = null)
         {
-            var context = new AssemblyLoadContext(contextName, isCollectible: true);
+            var context = new ScriptAssemblyLoadContext(contextName, extraReferencePaths);
             var assembly = context.LoadFromStream(stream);
 
             var key = new object();
             _contexts.TryAdd(key, context);
             _assemblies.TryAdd(key, assembly);
             return key;
+        }
+
+        private sealed class ScriptAssemblyLoadContext : AssemblyLoadContext
+        {
+            private readonly Dictionary<string, string> _dependencyPaths;
+
+            public ScriptAssemblyLoadContext(string? name, IReadOnlyList<string>? extraReferencePaths)
+                : base(name, isCollectible: true)
+            {
+                _dependencyPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                if (extraReferencePaths is not null)
+                {
+                    foreach (var path in extraReferencePaths.Where(File.Exists))
+                    {
+                        var simpleName = Path.GetFileNameWithoutExtension(path);
+                        if (!string.IsNullOrWhiteSpace(simpleName))
+                        {
+                            _dependencyPaths[simpleName] = Path.GetFullPath(path);
+                        }
+                    }
+                }
+            }
+
+            protected override Assembly? Load(AssemblyName assemblyName)
+            {
+                var name = assemblyName.Name;
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    return null;
+                }
+
+                // Prefer host-loaded assemblies for shared contracts and runtime identity.
+                var existing = Default.Assemblies.FirstOrDefault(a =>
+                    string.Equals(a.GetName().Name, name, StringComparison.OrdinalIgnoreCase));
+                if (existing is not null)
+                {
+                    return existing;
+                }
+
+                if (_dependencyPaths.TryGetValue(name, out var dllPath) && File.Exists(dllPath))
+                {
+                    return LoadFromAssemblyPath(dllPath);
+                }
+
+                return null;
+            }
         }
     }
 }

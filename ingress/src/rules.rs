@@ -168,12 +168,10 @@ impl CompiledRulesEngine {
             }
         }
         if let Some(rest) = path.strip_prefix("/__mendako/js/") {
-            let slug = rest
-                .split('?')
-                .next()
-                .unwrap_or(rest)
-                .trim_end_matches(".js")
-                .trim()
+            let raw = rest.split('?').next().unwrap_or(rest).trim();
+            let slug = raw
+                .strip_suffix(".js")
+                .unwrap_or(raw)
                 .to_ascii_lowercase();
             if let Some(asset) = self.js_assets.get(&slug) {
                 return Some(Arc::clone(asset));
@@ -197,7 +195,12 @@ pub fn inject_scripts_into_html(
 
     let mut snippet = String::new();
     for slug in slugs {
-        let clean = slug.trim().to_ascii_lowercase();
+        let clean: String = slug
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
         if !clean.is_empty() {
             snippet.push_str(&format!(
                 "<script src=\"/__mendako/js/{clean}.js\" defer></script>"

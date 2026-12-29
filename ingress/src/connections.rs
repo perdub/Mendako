@@ -102,6 +102,7 @@ impl ConnectionRegistry {
             let active = profile.bandwidth_kbps > 0
                 || profile.latency_ms > 0
                 || profile.loss_pct > 0.0
+                || profile.max_duration_sec > 0
                 || profile.stall_after_bytes > 0;
             entry.throttled.store(active, Ordering::Relaxed);
             if let Ok(mut g) = entry.degradation.lock() {
@@ -190,10 +191,7 @@ pub async fn apply_degradation(entry: &ActiveConnectionEntry, chunk_bytes: usize
     }
 
     if profile.loss_pct > 0.0 {
-        let sample = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| (d.subsec_nanos() % 10_000) as f32 / 100.0)
-            .unwrap_or(100.0);
+        let sample = (next_degradation_rand() % 10_000) as f32 / 100.0;
         if profile.loss_pct >= 100.0 || sample < profile.loss_pct {
             return false;
         }
@@ -201,10 +199,7 @@ pub async fn apply_degradation(entry: &ActiveConnectionEntry, chunk_bytes: usize
 
     let mut delay_ms = profile.latency_ms;
     if profile.jitter_ms > 0 {
-        let seed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.subsec_nanos() as u64)
-            .unwrap_or(0);
+        let seed = next_degradation_rand();
         delay_ms = delay_ms.saturating_add(seed % (profile.jitter_ms + 1));
     }
 
@@ -219,6 +214,24 @@ pub async fn apply_degradation(entry: &ActiveConnectionEntry, chunk_bytes: usize
     }
 
     true
+}
+
+fn next_degradation_rand() -> u64 {
+    static STATE: AtomicU64 = AtomicU64::new(0);
+    let mut s = STATE.load(Ordering::Relaxed);
+    if s == 0 {
+        s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9e37_79b9_7f4a_7c15)
+            | 1;
+    }
+    let mut x = s;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    STATE.store(x, Ordering::Relaxed);
+    x
 }
 
 #[cfg(test)]

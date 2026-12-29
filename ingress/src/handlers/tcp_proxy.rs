@@ -691,6 +691,14 @@ async fn handle_tcp_connection(
                 return;
             }
 
+            let conn_entry = connections.register(
+                protocol_label(protocol),
+                peer_addr.to_string(),
+                server_name.clone(),
+                rule_name.clone(),
+                target_str.clone(),
+                &cancel,
+            );
             let res = forward_to_target(
                 &mut client,
                 &peek_buf,
@@ -708,10 +716,11 @@ async fn handle_tcp_connection(
                 &table.blocked_origin_ips,
                 &resolver,
                 &telemetry,
-                &cancel,
-                None,
+                &conn_entry.cancel,
+                Some(&conn_entry),
             )
             .await;
+            connections.unregister(conn_entry.id);
 
             if let Err(err) = &res {
                 warn!(%peer_addr, %host, port, error = %err, "TCP dynamic origin forward failed");
@@ -820,6 +829,10 @@ async fn forward_to_target(
         }
         if !initial_bytes.is_empty() {
             upstream.write_all(initial_bytes).await?;
+        }
+        if let Some(entry) = conn_entry {
+            return pump_streams_with_entry(client, &mut upstream, idle_timeout, telemetry, entry)
+                .await;
         }
         return pump_streams(client, &mut upstream, idle_timeout, telemetry, cancel).await;
     }
