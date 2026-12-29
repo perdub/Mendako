@@ -75,17 +75,41 @@ jobs:
           /usr/local/bin/curl-ech -V
           /usr/local/bin/curl-ech --help all | grep -i -- '--ech'
 
-      - name: Cache Cargo registry and target
-        uses: actions/cache@v4
+      - name: Restore Cargo sources cache (registry + git/rama)
+        id: cache-cargo-src
+        uses: actions/cache/restore@v4
         with:
           path: |
-            /usr/local/cargo/registry
-            /usr/local/cargo/git
-            ingress/target
-          key: ${{ runner.os }}-cargo-v2-${{ hashFiles('ingress/Cargo.toml', 'ingress/build.rs', 'ingress/exports.map') }}
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
+            /usr/local/cargo/git/db
+          key: ${{ runner.os }}-cargo-src-v1-${{ hashFiles('ingress/Cargo.toml') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-v2-
-            ${{ runner.os }}-cargo-1-
+            ${{ runner.os }}-cargo-src-v1-
+
+      - name: Restore debug target deps cache (rama, BoringSSL, cranelift)
+        id: cache-debug-deps
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ingress/target/debug/deps
+            ingress/target/debug/build
+            ingress/target/debug/.fingerprint
+          key: ${{ runner.os }}-cargo-debug-deps-v1-${{ hashFiles('ingress/Cargo.toml', 'ingress/build.rs') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-debug-deps-v1-
+
+      - name: Restore fast-dev target deps cache (rama, BoringSSL, cranelift)
+        id: cache-fastdev-deps
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ingress/target/fast-dev/deps
+            ingress/target/fast-dev/build
+            ingress/target/fast-dev/.fingerprint
+          key: ${{ runner.os }}-cargo-fastdev-deps-v1-${{ hashFiles('ingress/Cargo.toml', 'ingress/build.rs') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-fastdev-deps-v1-
 
       - name: Show Rust toolchain version
         run: rustc --version && cargo --version
@@ -105,8 +129,38 @@ jobs:
           echo "=== Running QuicMitmRuntime HTTP/3 MITM E2E test with REAL curl-ech (--http3-only --cacert) ==="
           cargo test --lib http3_mitm_with_real_curl_h3 -- --ignored --nocapture
 
+      - name: Save Cargo sources cache
+        if: always() && steps.cache-cargo-src.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
+            /usr/local/cargo/git/db
+          key: ${{ steps.cache-cargo-src.outputs.cache-primary-key }}
+
+      - name: Save debug target deps cache
+        if: always() && steps.cache-debug-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ingress/target/debug/deps
+            ingress/target/debug/build
+            ingress/target/debug/.fingerprint
+          key: ${{ steps.cache-debug-deps.outputs.cache-primary-key }}
+
       - name: Build fast-dev cdylib
         run: cargo build --profile fast-dev
+
+      - name: Save fast-dev target deps cache
+        if: always() && steps.cache-fastdev-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ingress/target/fast-dev/deps
+            ingress/target/fast-dev/build
+            ingress/target/fast-dev/.fingerprint
+          key: ${{ steps.cache-fastdev-deps.outputs.cache-primary-key }}
 
       - name: Verify exported C ABI symbols
         run: |
