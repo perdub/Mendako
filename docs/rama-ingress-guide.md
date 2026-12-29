@@ -71,7 +71,7 @@ curl-ech -v -i --noproxy '*' \
 - **`/proxy-rules`** — декларативные правила (`block`, `redirect`, `modify`, `inject_js`, `strip_csp`, `replace_body`).
 - **`/js-assets`** — JS-файлы в RAM, доступные по `https://<slug>.internal-proxy/` или `/__mendako/js/<slug>.js`. Полноразмерный Monaco Editor + `?id=` в URL.
 - **`/roto-scripts`** — JIT-скрипты `Roto` (`fn allow(url: String) -> bool`, `fn rewrite(url: String) -> String`) с горячей перекомпиляцией без падения старого скрипта при ошибке. Полноразмерный Monaco Editor + автокомплит + `?id=` в URL.
-- **`/live-connections`** — список активных соединений (автообновление раз в 2 сек), принудительный `Kill` и переключатель `Throttle` / `Unthrottle` (`256 kbps`, `+150ms`, `±30ms`) через `PATCH /api/ingress/connections/{connId}/degradation` (`edge_set_connection_degradation`).
+- **`/live-connections`** — список активных соединений (автообновление раз в 2 сек), принудительный `Kill` и настраиваемый шейпинг (`Bandwidth kbps`, `Latency ms`, `Jitter ±ms`, `Stall After bytes`) через `PATCH /api/ingress/connections/{connId}/degradation` (`edge_set_connection_degradation`). В TCP-потоке поддерживается реальное применение через `pump_streams_with_entry` / `apply_degradation`.
 
 ## Browser Profile
 
@@ -84,7 +84,12 @@ curl-ech -v -i --noproxy '*' \
 - В `RulesMiddlewareService` автоматически:
   - подменяет входящий `Host` на `x.com`,
   - переписывает `Location` редиректы обратно на `https://x-com--main.<suffix>/...`,
-  - вырезает `Domain=...` из `Set-Cookie` для полной изоляции cookie между профилями.
+  - вырезает `Domain=...` из `Set-Cookie` для полной изоляции cookie между профилями,
+  - переписывает абсолютные ссылки `http(s)://x.com/...` внутри HTML/JSON ответов на `https://x-com--main.<suffix>/...`.
+
+## Диагностика в `stats_snapshot`
+
+`EdgeStatsSnapshot` теперь возвращает состояние подсистем: `mitm_ready`, `ca_loaded`, `ech_keys_loaded`, `quic_mitm_ready`, `quic_mitm_port`, `leaf_cert_cache_len`, `roto_error_count`.
 
 ## CI и тесты
 

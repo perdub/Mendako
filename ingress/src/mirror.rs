@@ -131,6 +131,18 @@ pub fn scope_set_cookie_to_mirror(set_cookie: &str) -> String {
         .join("; ")
 }
 
+/// Rewrite absolute `https://<target_host>` / `http://<target_host>` links inside
+/// HTML/JSON mirror responses back to `https://<canonical_host>`.
+pub fn rewrite_mirror_body_links(body: &[u8], mirror: &MirrorTarget) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(body) else {
+        return body.to_vec();
+    };
+    let canonical = format!("https://{}", mirror.canonical_host);
+    let mut updated = text.replace(&format!("https://{}", mirror.target_host), &canonical);
+    updated = updated.replace(&format!("http://{}", mirror.target_host), &canonical);
+    updated.into_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,6 +162,14 @@ mod tests {
         assert_eq!(
             scope_set_cookie_to_mirror("sid=abc; Domain=.x.com; Path=/; HttpOnly; Secure"),
             "sid=abc; Path=/; HttpOnly; Secure"
+        );
+        let rewritten = rewrite_mirror_body_links(
+            br#"<a href="https://x.com/settings">s</a>"#,
+            &mirror,
+        );
+        assert_eq!(
+            String::from_utf8(rewritten).unwrap(),
+            r#"<a href="https://x-com--main.dns.kursovaya.cv/settings">s</a>"#
         );
     }
 

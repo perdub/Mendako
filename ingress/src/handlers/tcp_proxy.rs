@@ -984,6 +984,126 @@ where
     }
 }
 
+/// Bidirectional TCP pump that actively enforces a live `ConnectionRegistry`
+/// `DegradationProfile` (latency, jitter, bandwidth kbps, stall_after_bytes)
+/// and updates `bytes_tx` / `bytes_rx` on the entry in real time.
+pub async fn pump_streams_with_entry<A, B>(
+    a: &mut A,
+    b: &mut B,
+    idle_timeout: Duration,
+    telemetry: &TelemetryHub,
+    entry: &Arc<crate::connections::ActiveConnectionEntry>,
+) -> io::Result<()>
+where
+    A: AsyncRead + AsyncWrite + Unpin,
+    B: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut buf_a = vec![0u8; 8192];
+    let mut buf_b = vec![0u8; 8192];
+    let mut last_active = Instant::now();
+    let check_interval = (idle_timeout / 4).clamp(Duration::from_millis(250), Duration::from_secs(15));
+    let mut ticker = tokio::time::interval(check_interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    let mut a_eof = false;
+    let mut b_eof = false;
+
+    while !(a_eof && b_eof) {
+        tokio::select! {
+            _ = entry.cancel.cancelled() => return Ok(()),
+            res = a.read(&mut buf_a), if !a_eof => {
+                let n = res?;
+                if n == 0 {
+                    a_eof = true;
+                    let _ = b.shutdown().await;
+                    continue;
+                }
+                last_active = Instant::now();
+                entry.bytes_tx.fetch_add(n as u64, Ordering::Relaxed);
+                telemetry.counters.bytes_tx.fetch_add(n as u64, Ordering::Relaxed);
+                if !crate::connections::apply_degradation(entry, n).await {
+                    return Ok(());
+                }
+                b.write_all(&buf_a[..n]).await?;
+            }
+            res = b.read(&mut buf_b), if !b_eof => {
+                let n = res?;
+                if n == 0 {
+                    b_eof = true;
+                    let _ = a.shutdown().await;
+                    continue;
+                }
+                last_active = Instant::now();
+                entry.bytes_rx.fetch_add(n as u64, Ordering::Relaxed);
+                telemetry.counters.bytes_rx.fetch_add(n as u64, Ordering::Relaxed);
+                if !crate::connections::apply_degradation(entry, n).await {
+                    return Ok(());
+                }
+                a.write_all(&buf_b[..n]).await?;
+            }
+            _ = ticker.tick() => {
+                if last_active.elapsed() >= idle_timeout {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod degradation_tests {
+    use super::*;
+    use crate::connections::{ConnectionRegistry, DegradationProfile};
+    use crate::telemetry::CallbackSink;
+
+    #[tokio::test]
+    async fn pump_streams_with_entry_enforces_latency_and_stall() {
+        let (telemetry, _rx) = TelemetryHub::new(CallbackSink {
+            log_cb: None,
+            event_cb: None,
+            user_data: 0,
+        });
+        let reg = ConnectionRegistry::new();
+        let parent = CancellationToken::new();
+        let entry = reg.register(
+            "tls",
+            "127.0.0.1:1".into(),
+            Some("test.local".into()),
+            "shaping".into(),
+            "test.local:443".into(),
+            &parent,
+        );
+        reg.set_degradation(
+            entry.id,
+            DegradationProfile {
+                latency_ms: 40,
+                stall_after_bytes: 6,
+                ..Default::default()
+            },
+        );
+
+        let (mut cli_a, mut srv_a) = tokio::io::duplex(1024);
+        let (mut cli_b, mut srv_b) = tokio::io::duplex(1024);
+
+        let entry_clone = Arc::clone(&entry);
+        let pump_task = tokio::spawn(async move {
+            pump_streams_with_entry(&mut srv_a, &mut srv_b, Duration::from_secs(5), &telemetry, &entry_clone)
+                .await
+        });
+
+        let started = Instant::now();
+        // Send 10 bytes > stall_after_bytes(6): first read triggers 40ms latency then stalls/closes.
+        cli_a.write_all(b"0123456789").await.unwrap();
+        let _ = pump_task.await.unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(35));
+        assert_eq!(entry.bytes_tx.load(Ordering::Relaxed), 10);
+        let mut out = [0u8; 16];
+        let n = cli_b.try_read(&mut out).unwrap_or(0);
+        assert_eq!(n, 0, "Connection must stall before forwarding past threshold");
+    }
+}
+
 fn protocol_label(p: EdgeProtocol) -> &'static str {
     match p {
         EdgeProtocol::Http => "http",

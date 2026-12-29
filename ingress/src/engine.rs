@@ -220,7 +220,16 @@ impl EdgeEngine {
     }
 
     pub fn stats_snapshot(&self) -> EdgeStatsSnapshot {
-        self.telemetry.counters.snapshot()
+        let mut snap = self.telemetry.counters.snapshot();
+        snap.mitm_ready = self.mitm.is_ready();
+        snap.ca_loaded = self.certs.has_ca();
+        snap.ech_keys_loaded = self.mitm.has_ech_keys();
+        let quic_addr = self.mitm.quic_mitm_addr();
+        snap.quic_mitm_ready = quic_addr.is_some();
+        snap.quic_mitm_port = quic_addr.map(|a| a.port()).unwrap_or(0);
+        snap.leaf_cert_cache_len = self.certs.len();
+        snap.roto_error_count = self.mitm.roto_engine().errors_snapshot().len();
+        snap
     }
 
     pub fn clear_cert_cache(&self) -> i32 {

@@ -297,6 +297,10 @@ export function ProxyScriptsPage({ fixedTab }: { fixedTab?: ProxyScriptsTab } = 
   const [connectionsLoading, setConnectionsLoading] = useState(false);
   const [autoRefreshConns, setAutoRefreshConns] = useState(true);
   const [killingConnId, setKillingConnId] = useState<number | null>(null);
+  const [throttleBwKbps, setThrottleBwKbps] = useState(256);
+  const [throttleLatencyMs, setThrottleLatencyMs] = useState(150);
+  const [throttleJitterMs, setThrottleJitterMs] = useState(30);
+  const [throttleStallBytes, setThrottleStallBytes] = useState(0);
 
   // Search filters
   const [ruleSearch, setRuleSearch] = useState('');
@@ -393,7 +397,12 @@ export function ProxyScriptsPage({ fixedTab }: { fixedTab?: ProxyScriptsTab } = 
     try {
       const next = conn.throttled
         ? { bandwidth_kbps: 0, latency_ms: 0, jitter_ms: 0, stall_after_bytes: 0 }
-        : { bandwidth_kbps: 256, latency_ms: 150, jitter_ms: 30, stall_after_bytes: 0 };
+        : {
+            bandwidth_kbps: Math.max(0, Number(throttleBwKbps) || 0),
+            latency_ms: Math.max(0, Number(throttleLatencyMs) || 0),
+            jitter_ms: Math.max(0, Number(throttleJitterMs) || 0),
+            stall_after_bytes: Math.max(0, Number(throttleStallBytes) || 0),
+          };
       await api.setConnectionDegradation(conn.id, next);
       setConnections((prev) =>
         prev.map((c) => (c.id === conn.id ? { ...c, throttled: !conn.throttled } : c)),
@@ -402,7 +411,7 @@ export function ProxyScriptsPage({ fixedTab }: { fixedTab?: ProxyScriptsTab } = 
         ok: true,
         text: conn.throttled
           ? `Cleared throttling on connection #${conn.id}.`
-          : `Applied throttling (256 kbps, +150ms) to connection #${conn.id}.`,
+          : `Applied shaping (${next.bandwidth_kbps} kbps, +${next.latency_ms}ms ±${next.jitter_ms}ms) to #${conn.id}.`,
       });
     } catch (err) {
       setFeedback({
@@ -1853,6 +1862,49 @@ export function ProxyScriptsPage({ fixedTab }: { fixedTab?: ProxyScriptsTab } = 
                   Refresh
                 </button>
               </div>
+            </div>
+
+            <div className="mb-3 grid gap-2 rounded border border-[#2b2b2b] bg-[#141414] p-3 sm:grid-cols-4">
+              <label className="text-[10px] uppercase tracking-wider text-zinc-400">
+                Bandwidth (kbps)
+                <input
+                  type="number"
+                  min={0}
+                  value={throttleBwKbps}
+                  onChange={(e) => setThrottleBwKbps(Number(e.target.value) || 0)}
+                  className="ui-input mt-1 font-mono text-xs"
+                />
+              </label>
+              <label className="text-[10px] uppercase tracking-wider text-zinc-400">
+                Latency (ms)
+                <input
+                  type="number"
+                  min={0}
+                  value={throttleLatencyMs}
+                  onChange={(e) => setThrottleLatencyMs(Number(e.target.value) || 0)}
+                  className="ui-input mt-1 font-mono text-xs"
+                />
+              </label>
+              <label className="text-[10px] uppercase tracking-wider text-zinc-400">
+                Jitter (±ms)
+                <input
+                  type="number"
+                  min={0}
+                  value={throttleJitterMs}
+                  onChange={(e) => setThrottleJitterMs(Number(e.target.value) || 0)}
+                  className="ui-input mt-1 font-mono text-xs"
+                />
+              </label>
+              <label className="text-[10px] uppercase tracking-wider text-zinc-400">
+                Stall After (bytes)
+                <input
+                  type="number"
+                  min={0}
+                  value={throttleStallBytes}
+                  onChange={(e) => setThrottleStallBytes(Number(e.target.value) || 0)}
+                  className="ui-input mt-1 font-mono text-xs"
+                />
+              </label>
             </div>
 
             <div className="ui-card min-h-0 flex-1 overflow-auto">

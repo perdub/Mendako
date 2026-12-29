@@ -59,7 +59,10 @@ use tracing::{info, warn};
 use crate::certs::LeafCertStore;
 use crate::config::{BrowserProfile, EdgeProtocol, MitmConfig, RouteDecision, RouterTable};
 use crate::ech::build_ech_server_keys_from_config;
-use crate::mirror::{parse_mirror_host, rewrite_mirror_location, scope_set_cookie_to_mirror};
+use crate::mirror::{
+    parse_mirror_host, rewrite_mirror_body_links, rewrite_mirror_location,
+    scope_set_cookie_to_mirror,
+};
 use crate::quic_mitm::QuicMitmRuntime;
 use crate::resolver::EdgeResolver;
 use crate::roto_engine::{RotoDecision, RotoEngine};
@@ -962,16 +965,27 @@ where
             .and_then(|v| v.to_str().ok())
             .map(|ct| ct.to_ascii_lowercase().contains("text/html"))
             .unwrap_or(false);
+        let is_json = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|ct| ct.to_ascii_lowercase().contains("application/json"))
+            .unwrap_or(false);
         let should_inject_html = is_html && !inject_slugs.is_empty();
         let should_replace_body = !body_replacements.is_empty();
+        let should_rewrite_mirror_body = mirror_target.is_some() && (is_html || is_json);
 
-        if !should_inject_html && !should_replace_body {
+        if !should_inject_html && !should_replace_body && !should_rewrite_mirror_body {
             return Ok(resp);
         }
 
         let (mut parts, body) = resp.into_parts();
         let collected = body.collect().await.map_err(BoxError::from)?;
         let mut bytes = collected.to_bytes().to_vec();
+
+        if should_rewrite_mirror_body && let Some(ref mirror) = mirror_target {
+            bytes = rewrite_mirror_body_links(&bytes, mirror);
+        }
 
         if should_replace_body
             && let Ok(mut text) = String::from_utf8(bytes.clone())
