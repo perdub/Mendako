@@ -1093,14 +1093,19 @@ mod degradation_tests {
         });
 
         let started = Instant::now();
-        // Send 10 bytes > stall_after_bytes(6): first read triggers 40ms latency then stalls/closes.
-        cli_a.write_all(b"0123456789").await.unwrap();
-        let _ = pump_task.await.unwrap();
-        assert!(started.elapsed() >= Duration::from_millis(35));
-        assert_eq!(entry.bytes_tx.load(Ordering::Relaxed), 10);
+        // 1. First 4 bytes (< stall_after_bytes=6): delayed by 40ms latency, then forwarded.
+        cli_a.write_all(b"0123").await.unwrap();
         let mut out = [0u8; 16];
-        let n = cli_b.read(&mut out).await.unwrap_or(0);
-        assert_eq!(n, 0, "Connection must stall before forwarding past threshold");
+        let n1 = cli_b.read(&mut out).await.unwrap();
+        assert_eq!(&out[..n1], b"0123");
+        assert!(started.elapsed() >= Duration::from_millis(35));
+
+        // 2. Next 4 bytes (total 8 >= stall_after_bytes=6): stalls/closes without forwarding.
+        cli_a.write_all(b"4567").await.unwrap();
+        let _ = pump_task.await.unwrap();
+        assert_eq!(entry.bytes_tx.load(Ordering::Relaxed), 8);
+        let n2 = cli_b.read(&mut out).await.unwrap_or(0);
+        assert_eq!(n2, 0, "Connection must stall before forwarding past threshold");
     }
 }
 
