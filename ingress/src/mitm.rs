@@ -68,7 +68,7 @@ use crate::resolver::EdgeResolver;
 use crate::roto_engine::{RotoDecision, RotoEngine};
 use crate::rules::{
     CompiledProxyRule, CompiledRulesEngine, InjectPosition, ProxyRuleAction,
-    inject_scripts_into_html,
+    inject_scripts_into_html_with_assets,
 };
 
 type MitmBridge = BridgeIo<ServiceInput<PrefixedTcpStream>, ServiceInput<TcpStream>>;
@@ -1065,7 +1065,13 @@ where
             bytes = text.into_bytes();
         }
         if should_inject_html {
-            bytes = inject_scripts_into_html(&bytes, &inject_slugs, inject_pos);
+            let rules_snap = self.rules.load();
+            bytes = inject_scripts_into_html_with_assets(
+                &bytes,
+                &inject_slugs,
+                inject_pos,
+                &rules_snap.js_assets,
+            );
         }
 
         parts.headers.remove(CONTENT_LENGTH);

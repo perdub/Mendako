@@ -63,6 +63,7 @@ pub struct ProxyJsAssetConfig {
     pub content: String,
     pub content_type: Option<String>,
     pub cache_control: Option<String>,
+    pub inline: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -181,13 +182,22 @@ impl CompiledRulesEngine {
     }
 }
 
-/// Inject `<script src="/__mendako/js/<slug>.js"></script>` tags into an HTML payload.
-/// Uses the same-origin `/__mendako/js/<slug>.js` path by default for maximum compatibility
-/// with strict browsers and CORS rules.
+/// Inject `<script src="/__mendako/js/<slug>.js"></script>` tags (or inline `<script>...</script>`
+/// when an asset has `inline: true`) into an HTML payload.
 pub fn inject_scripts_into_html(
     html: &[u8],
     slugs: &[String],
     position: InjectPosition,
+) -> Vec<u8> {
+    let empty = HashMap::new();
+    inject_scripts_into_html_with_assets(html, slugs, position, &empty)
+}
+
+pub fn inject_scripts_into_html_with_assets(
+    html: &[u8],
+    slugs: &[String],
+    position: InjectPosition,
+    js_assets: &HashMap<String, Arc<ProxyJsAssetConfig>>,
 ) -> Vec<u8> {
     if slugs.is_empty() {
         return html.to_vec();
@@ -201,7 +211,17 @@ pub fn inject_scripts_into_html(
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
             .collect();
-        if !clean.is_empty() {
+        if clean.is_empty() {
+            continue;
+        }
+        if let Some(asset) = js_assets.get(&clean)
+            && asset.inline
+        {
+            let escaped = escape_inline_script(&asset.content);
+            snippet.push_str("<script>");
+            snippet.push_str(&escaped);
+            snippet.push_str("</script>");
+        } else {
             snippet.push_str(&format!(
                 "<script src=\"/__mendako/js/{clean}.js\" defer></script>"
             ));
@@ -233,6 +253,26 @@ pub fn inject_scripts_into_html(
     }
 }
 
+fn escape_inline_script(content: &str) -> String {
+    let bytes = content.as_bytes();
+    let needle = b"</script";
+    let mut out = String::with_capacity(content.len());
+    let mut cursor = 0;
+    while cursor + needle.len() <= bytes.len() {
+        if bytes[cursor..cursor + needle.len()].eq_ignore_ascii_case(needle) {
+            out.push_str("<\\/");
+            out.push_str(&content[cursor + 2..cursor + needle.len()]);
+            cursor += needle.len();
+        } else {
+            let ch = content[cursor..].chars().next().unwrap();
+            out.push(ch);
+            cursor += ch.len_utf8();
+        }
+    }
+    out.push_str(&content[cursor..]);
+    out
+}
+
 fn find_tag_end(lower_html: &str, tag_prefix: &str) -> Option<usize> {
     let start = lower_html.find(tag_prefix)?;
     let rel_end = lower_html[start..].find('>')?;
@@ -255,6 +295,7 @@ mod tests {
                 content: "console.log('hi');".into(),
                 content_type: None,
                 cache_control: None,
+                inline: false,
             }],
         );
         assert!(engine.resolve_js_asset("dark-fix.internal-proxy", "/app.js").is_some());

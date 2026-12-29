@@ -261,7 +261,8 @@ namespace Mendako.DTOs
         string Content,
         string ContentType,
         string CacheControl,
-        DateTimeOffset UpdatedAtUtc);
+        DateTimeOffset UpdatedAtUtc,
+        bool Inline = false);
 
     public sealed record UpsertProxyJsAssetRequest(
         string Slug,
@@ -269,7 +270,8 @@ namespace Mendako.DTOs
         bool Enabled = true,
         string Content = "",
         string ContentType = "application/javascript; charset=utf-8",
-        string CacheControl = "public, max-age=300");
+        string CacheControl = "public, max-age=300",
+        bool Inline = false);
 
     public sealed record RotoScriptDto(
         string Id,

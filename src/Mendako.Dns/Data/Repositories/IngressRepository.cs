@@ -1042,7 +1042,8 @@ namespace Mendako.Repositories
                 CacheControl: string.IsNullOrWhiteSpace(request.CacheControl)
                     ? "public, max-age=300"
                     : request.CacheControl.Trim(),
-                UpdatedAtUtc: DateTimeOffset.UtcNow);
+                UpdatedAtUtc: DateTimeOffset.UtcNow,
+                Inline: request.Inline);
 
             var existingIndex = list.FindIndex(a => string.Equals(a.Id, effectiveId, StringComparison.OrdinalIgnoreCase));
             if (existingIndex >= 0)

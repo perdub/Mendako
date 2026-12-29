@@ -163,6 +163,7 @@ export function UnifiedScriptsPage({ onCompiled }: UnifiedScriptsPageProps) {
   const [jsEnabled, setJsEnabled] = useState(true);
   const [jsContentType, setJsContentType] = useState('application/javascript; charset=utf-8');
   const [jsCacheControl, setJsCacheControl] = useState('public, max-age=300');
+  const [jsInline, setJsInline] = useState(false);
 
   const [rotoName, setRotoName] = useState('');
   const [rotoEnabled, setRotoEnabled] = useState(true);
@@ -284,6 +285,7 @@ export function UnifiedScriptsPage({ onCompiled }: UnifiedScriptsPageProps) {
         setJsEnabled(asset.enabled);
         setJsContentType(asset.contentType || 'application/javascript; charset=utf-8');
         setJsCacheControl(asset.cacheControl || 'public, max-age=300');
+        setJsInline(Boolean(asset.inline));
         setCode(asset.content ?? '');
       }
     } else {
@@ -325,6 +327,7 @@ export function UnifiedScriptsPage({ onCompiled }: UnifiedScriptsPageProps) {
           content: code,
           contentType: jsContentType.trim() || 'application/javascript; charset=utf-8',
           cacheControl: jsCacheControl.trim() || 'public, max-age=300',
+          inline: jsInline,
         });
         setMessage({ ok: true, text: 'JS asset saved and reloaded.' });
       } else {
@@ -693,8 +696,20 @@ export function UnifiedScriptsPage({ onCompiled }: UnifiedScriptsPageProps) {
                     />
                   </label>
                   <span className="font-mono text-[11px] text-emerald-400">
-                    /__mendako/js/{jsSlug || 'slug'}.js
+                    {jsInline ? '<script>...</script>' : `/__mendako/js/${jsSlug || 'slug'}.js`}
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => { setJsInline((v) => !v); setDirty(true); }}
+                    title="Switch between external <script src=...> and inline <script>...</script> injection"
+                    className={`rounded border px-2 py-0.5 text-[11px] font-medium transition ${
+                      jsInline
+                        ? 'border-amber-400/60 bg-amber-950/60 text-amber-200'
+                        : 'border-[#3a3a3a] bg-[#222222] text-zinc-300 hover:border-[var(--accent)]'
+                    }`}
+                  >
+                    {jsInline ? 'Mode: Inline <script>' : 'Mode: External src='}
+                  </button>
                   <label className="ml-auto flex items-center gap-1.5 text-zinc-300">
                     <input
                       type="checkbox"
@@ -753,6 +768,47 @@ export function UnifiedScriptsPage({ onCompiled }: UnifiedScriptsPageProps) {
                 </>
               )}
             </div>
+
+            {/* JS one-click presets bar */}
+            {selectedItem.kind === 'js' && (
+              <div className="flex flex-wrap items-center gap-2 border-b border-[#252525] bg-[#1f1c14] px-4 py-1.5 text-[11px]">
+                <span className="inline-flex items-center gap-1 font-medium text-amber-300">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  JS presets:
+                </span>
+                {[
+                  { label: 'Net Guard (fetch/XHR/iframe)', url: '/vendor/mendako-net-guard.js', slug: 'mendako-net-guard' },
+                  { label: 'Ghostery Adblocker (bundle)', url: '/vendor/ghostery-adblocker.js', slug: 'ghostery-adblocker' },
+                  { label: 'Ghostery Bridge', url: '/vendor/ghostery-bridge.js', slug: 'ghostery-bridge' },
+                ].map((preset) => (
+                  <button
+                    key={preset.slug}
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const resp = await fetch(preset.url);
+                        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                        const text = await resp.text();
+                        setCode(text);
+                        setDirty(true);
+                        if (!jsSlug || jsSlug.startsWith('script-')) {
+                          setJsSlug(preset.slug);
+                        }
+                        setMessage({ ok: true, text: `Loaded preset ${preset.label} (${Math.round(text.length / 1024)} KB). Click Save & Reload.` });
+                      } catch (err) {
+                        setMessage({ ok: false, text: err instanceof Error ? err.message : 'Failed loading preset.' });
+                      }
+                    }}
+                    className="rounded border border-amber-500/30 bg-amber-950/40 px-2 py-0.5 text-amber-200 transition hover:border-amber-400 hover:bg-amber-900/50"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+                <span className="ml-auto text-zinc-500">
+                  API: <code className="text-zinc-300">window.__mendakoNet</code> · <code className="text-zinc-300">window.GhosteryAdblocker</code>
+                </span>
+              </div>
+            )}
 
             {/* Roto one-click template bar so users don't have to hand-write Roto syntax */}
             {selectedItem.kind === 'roto' && (

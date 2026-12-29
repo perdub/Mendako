@@ -516,6 +516,7 @@ export interface ProxyJsAssetDto {
   content: string;
   contentType: string;
   cacheControl: string;
+  inline?: boolean;
   updatedAtUtc: string;
 }
 
@@ -526,6 +527,7 @@ export interface UpsertProxyJsAssetRequest {
   content: string;
   contentType: string;
   cacheControl: string;
+  inline?: boolean;
 }
 
 export interface RotoScriptDto {
