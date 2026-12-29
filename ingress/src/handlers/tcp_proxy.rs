@@ -1099,7 +1099,7 @@ mod degradation_tests {
         assert!(started.elapsed() >= Duration::from_millis(35));
         assert_eq!(entry.bytes_tx.load(Ordering::Relaxed), 10);
         let mut out = [0u8; 16];
-        let n = cli_b.try_read(&mut out).unwrap_or(0);
+        let n = cli_b.read(&mut out).await.unwrap_or(0);
         assert_eq!(n, 0, "Connection must stall before forwarding past threshold");
     }
 }
