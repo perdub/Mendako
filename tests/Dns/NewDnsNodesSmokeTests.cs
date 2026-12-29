@@ -124,6 +124,63 @@ namespace tests.Dns
         }
 
         [Fact]
+        public void AuthoritativeDns_ServesDynamicAddressSubdomains_Ipv4AndIpv6()
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton<NetworkInterfaceMonitorService>();
+            services.AddSingleton<AuthoritativeDnsStore>();
+            using var sp = services.BuildServiceProvider();
+
+            var store = sp.GetRequiredService<AuthoritativeDnsStore>();
+            store.UpdateFromZones([
+                new DnsZone
+                {
+                    Name = "example.com",
+                    Enabled = true,
+                    PrimaryNs = "ns1.example.com",
+                    AdminEmail = "hostmaster@example.com",
+                    MinimumTtl = 120,
+                    Records = [],
+                }
+            ]);
+
+            // 1. Dotted IPv4 -> A 1.2.3.4
+            Assert.True(store.TryResolve(CreateContext("1.2.3.4.address.example.com", RecordType.A), out var v4Resp));
+            Assert.Equal(ReturnCode.NoError, v4Resp!.ReturnCode);
+            var aRec = Assert.IsType<ARecord>(Assert.Single(v4Resp.AnswerRecords));
+            Assert.Equal(System.Net.IPAddress.Parse("1.2.3.4"), aRec.Address);
+            Assert.Equal(120, aRec.TimeToLive);
+
+            // 2. Prefix + dotted IPv4 -> A 10.20.30.40
+            Assert.True(store.TryResolve(CreateContext("app.10.20.30.40.address.example.com", RecordType.A), out var prefResp));
+            Assert.Equal(System.Net.IPAddress.Parse("10.20.30.40"), Assert.IsType<ARecord>(Assert.Single(prefResp!.AnswerRecords)).Address);
+
+            // 3. Dashed IPv4 -> A 5.6.7.8
+            Assert.True(store.TryResolve(CreateContext("5-6-7-8.address.example.com", RecordType.A), out var dashV4Resp));
+            Assert.Equal(System.Net.IPAddress.Parse("5.6.7.8"), Assert.IsType<ARecord>(Assert.Single(dashV4Resp!.AnswerRecords)).Address);
+
+            // 4. Mismatched family (AAAA for IPv4 address) -> NODATA with SOA
+            Assert.True(store.TryResolve(CreateContext("1.2.3.4.address.example.com", RecordType.Aaaa), out var nodataV4));
+            Assert.Equal(ReturnCode.NoError, nodataV4!.ReturnCode);
+            Assert.Empty(nodataV4.AnswerRecords);
+            Assert.Single(nodataV4.AuthorityRecords, r => r.RecordType == RecordType.Soa);
+
+            // 5. Dashed IPv6 -> AAAA 2001:db8::1
+            Assert.True(store.TryResolve(CreateContext("2001-db8--1.address.example.com", RecordType.Aaaa), out var v6Resp));
+            Assert.Equal(ReturnCode.NoError, v6Resp!.ReturnCode);
+            Assert.Equal(System.Net.IPAddress.Parse("2001:db8::1"), Assert.IsType<AaaaRecord>(Assert.Single(v6Resp.AnswerRecords)).Address);
+
+            // 6. Full dashed IPv6 -> AAAA 2a12:bec4:1de0:408::2
+            Assert.True(store.TryResolve(CreateContext("v6.2a12-bec4-1de0-408--2.address.example.com", RecordType.Aaaa), out var v6FullResp));
+            Assert.Equal(System.Net.IPAddress.Parse("2a12:bec4:1de0:408::2"), Assert.IsType<AaaaRecord>(Assert.Single(v6FullResp!.AnswerRecords)).Address);
+
+            // 7. Invalid address label -> NXDOMAIN
+            Assert.True(store.TryResolve(CreateContext("not-an-ip.address.example.com", RecordType.A), out var nxResp));
+            Assert.Equal(ReturnCode.NxDomain, nxResp!.ReturnCode);
+        }
+
+        [Fact]
         public async Task DnsCacheNode_CachesPreserves0x20_AndUsesOptimisticFailSafe()
         {
             using var cacheNode = new DnsCacheNode(NullLogger<DnsCacheNode>.Instance)
