@@ -13,6 +13,7 @@ pub mod resolver;
 pub mod roto_engine;
 pub mod rules;
 pub mod telemetry;
+mod tls_policy;
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};

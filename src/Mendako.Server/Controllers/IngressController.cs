@@ -15,6 +15,9 @@ namespace Mendako.Controllers
         ProxyEdgeHostedService edgeService,
         AppContext dbContext) : ControllerBase
     {
+        private ObjectResult ReloadFailure() => StatusCode(503, new ApiErrorDto(
+            "Ingress could not apply the stored configuration. Check ingress status and logs before retrying."));
+
         [HttpGet("status")]
         public ActionResult<IngressStatusDto> GetStatus()
         {
@@ -24,7 +27,8 @@ namespace Mendako.Controllers
         [HttpPost("reload")]
         public async Task<ActionResult<IngressStatusDto>> Reload(CancellationToken cancellationToken)
         {
-            await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+            if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                return ReloadFailure();
             return Ok(edgeService.GetStatusSnapshot());
         }
 
@@ -43,7 +47,8 @@ namespace Mendako.Controllers
             try
             {
                 var updated = await repository.UpdateSettingsAsync(request, cancellationToken).ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 return Ok(updated);
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
@@ -71,7 +76,8 @@ namespace Mendako.Controllers
             try
             {
                 var created = await repository.CreateRouteAsync(request, cancellationToken).ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 var listName = created.DomainListId.HasValue
                     ? await dbContext.DomainLists.AsNoTracking()
                         .Where(l => l.Id == created.DomainListId.Value)
@@ -96,7 +102,8 @@ namespace Mendako.Controllers
             try
             {
                 var updated = await repository.UpdateRouteAsync(routeId, request, cancellationToken).ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 var listName = updated.DomainListId.HasValue
                     ? await dbContext.DomainLists.AsNoTracking()
                         .Where(l => l.Id == updated.DomainListId.Value)
@@ -122,7 +129,8 @@ namespace Mendako.Controllers
             try
             {
                 await repository.DeleteRouteAsync(routeId, cancellationToken).ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 return NoContent();
             }
             catch (KeyNotFoundException ex)
@@ -146,7 +154,8 @@ namespace Mendako.Controllers
             try
             {
                 var created = await repository.CreateTunnelAsync(request, cancellationToken).ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 return Ok(ToTunnelDto(created));
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
@@ -164,7 +173,8 @@ namespace Mendako.Controllers
             try
             {
                 var updated = await repository.UpdateTunnelAsync(tunnelId, request, cancellationToken).ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 return Ok(ToTunnelDto(updated));
             }
             catch (KeyNotFoundException ex)
@@ -183,7 +193,8 @@ namespace Mendako.Controllers
             try
             {
                 await repository.DeleteTunnelAsync(tunnelId, cancellationToken).ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 return NoContent();
             }
             catch (KeyNotFoundException ex)
@@ -212,7 +223,8 @@ namespace Mendako.Controllers
                     request?.ValidityDays ?? 3650,
                     cancellationToken).ConfigureAwait(false);
                 edgeService.ClearCertCache();
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 return Ok(info);
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
@@ -249,7 +261,8 @@ namespace Mendako.Controllers
             try
             {
                 var created = await repository.UpsertProxyRuleAsync(null, request, cancellationToken).ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 return Ok(created);
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
@@ -267,7 +280,8 @@ namespace Mendako.Controllers
             try
             {
                 var updated = await repository.UpsertProxyRuleAsync(id, request, cancellationToken).ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 return Ok(updated);
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
@@ -282,7 +296,8 @@ namespace Mendako.Controllers
             try
             {
                 await repository.DeleteProxyRuleAsync(id, cancellationToken).ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 return NoContent();
             }
             catch (KeyNotFoundException ex)
@@ -306,7 +321,8 @@ namespace Mendako.Controllers
             try
             {
                 var created = await repository.UpsertJsAssetAsync(null, request, cancellationToken).ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 return Ok(created);
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
@@ -324,7 +340,8 @@ namespace Mendako.Controllers
             try
             {
                 var updated = await repository.UpsertJsAssetAsync(id, request, cancellationToken).ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 return Ok(updated);
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
@@ -339,7 +356,8 @@ namespace Mendako.Controllers
             try
             {
                 await repository.DeleteJsAssetAsync(id, cancellationToken).ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 return NoContent();
             }
             catch (KeyNotFoundException ex)
@@ -363,7 +381,8 @@ namespace Mendako.Controllers
             try
             {
                 var created = await repository.UpsertRotoScriptAsync(null, request, cancellationToken).ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 return Ok(created);
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
@@ -381,7 +400,8 @@ namespace Mendako.Controllers
             try
             {
                 var updated = await repository.UpsertRotoScriptAsync(id, request, cancellationToken).ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 return Ok(updated);
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
@@ -396,7 +416,8 @@ namespace Mendako.Controllers
             try
             {
                 await repository.DeleteRotoScriptAsync(id, cancellationToken).ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
                 return NoContent();
             }
             catch (KeyNotFoundException ex)
@@ -439,7 +460,8 @@ namespace Mendako.Controllers
                 await repository
                     .SaveEchKeyPairAsync(returnedPublicName, echConfigB64, echConfigListB64, privKeyB64, cancellationToken)
                     .ConfigureAwait(false);
-                await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
+                if (!await edgeService.ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false))
+                    return ReloadFailure();
 
                 return Ok(new
                 {

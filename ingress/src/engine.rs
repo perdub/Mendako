@@ -36,16 +36,58 @@ pub struct EdgeEngine {
     certs: LeafCertStore,
     mitm: Arc<MitmRuntime>,
     connections: Arc<ConnectionRegistry>,
+    reload_lock: std::sync::Mutex<()>,
     last_dns_cfg: Mutex<DnsResolverConfig>,
     primary_guard: Mutex<Option<PrimaryListenersGuard>>,
     tunnels: Mutex<TunnelManager>,
     telemetry: TelemetryHub,
 }
 
+// Distinguish TCP and UDP so TLS and QUIC may legitimately share a port.
+fn listener_endpoints(config: &EdgeConfig) -> Result<Vec<(bool, std::net::SocketAddr)>, String> {
+    use crate::config::TunnelProtocol;
+    let mut endpoints = Vec::new();
+    let mut add = |udp: bool, value: &str| -> Result<(), String> {
+        let addr: std::net::SocketAddr = value.trim().parse()
+            .map_err(|_| format!("Invalid listener address: {value}"))?;
+        if addr.port() != 0 && endpoints.contains(&(udp, addr)) {
+            return Err(format!("Duplicate {} listener on {addr}", if udp { "UDP" } else { "TCP" }));
+        }
+        endpoints.push((udp, addr));
+        Ok(())
+    };
+    let l = &config.listeners;
+    for (udp, addr) in [
+        (false, &l.http_listen), (false, &l.tls_listen), (false, &l.alt_tls_listen),
+        (true, &l.quic_listen), (true, &l.alt_quic_listen),
+    ] {
+        if let Some(value) = addr.as_deref().filter(|s| !s.trim().is_empty()) {
+            add(udp, value)?;
+        }
+    }
+    let mut ids = std::collections::HashSet::new();
+    for t in config.raw_forwards.iter().filter(|t| t.enabled) {
+        if t.target.trim().is_empty() || t.listen.trim().is_empty() {
+            return Err(format!("Tunnel '{}' requires both listener and target", t.name));
+        }
+        if !t.id.is_empty() && !ids.insert(&t.id) {
+            return Err(format!("Duplicate tunnel id: {}", t.id));
+        }
+        if t.protocol != TunnelProtocol::Udp {
+            add(false, &t.listen)?;
+        }
+        if t.protocol != TunnelProtocol::Tcp {
+            add(true, &t.listen)?;
+        }
+    }
+    Ok(endpoints)
+}
+
 impl EdgeEngine {
     pub fn start(config_json: &str, sink: CallbackSink) -> Result<Self, String> {
         let config: EdgeConfig =
             serde_json::from_str(config_json).map_err(|e| format!("Invalid EdgeConfig JSON: {e}"))?;
+        listener_endpoints(&config)?;
         update_log_level(&config.log_level);
         let table = RouterTable::compile(config.clone()).map_err(|e| e.to_string())?;
 
@@ -117,18 +159,11 @@ impl EdgeEngine {
         let router = Arc::new(ArcSwap::from_pointee(table));
         let auth = Arc::new(ClientAuthStore::new(&config.auth, &config.listeners));
         let certs = LeafCertStore::new();
-        if let Err(err) = certs.configure(&config.mitm) {
-            error!(error = %err, "Failed configuring MITM Intermediate CA");
-        }
         let mitm = Arc::new(MitmRuntime::new_with_certs(certs.clone()));
         mitm.update_rules(CompiledRulesEngine::compile(&config.proxy_rules, &config.js_assets));
         mitm.roto_engine().reload(&config.roto_scripts);
-        if let Err(err) = mitm.configure(&config.mitm) {
-            error!(error = %err, "Failed initializing rama MITM relay");
-        }
-        if let Err(err) = runtime.block_on(mitm.configure_quic(&config.mitm, &router, &resolver)) {
-            error!(error = %err, "Failed initializing rama QUIC/HTTP3 MITM relay");
-        }
+        mitm.configure(&config.mitm)?;
+        runtime.block_on(mitm.configure_quic(&config.mitm, &router, &resolver))?;
         let connections = Arc::new(ConnectionRegistry::new());
 
         // Background auth whitelist expiration sweeper (30s)
@@ -163,6 +198,7 @@ impl EdgeEngine {
             certs,
             mitm,
             connections,
+            reload_lock: std::sync::Mutex::new(()),
             last_dns_cfg: Mutex::new(dns_cfg),
             primary_guard: Mutex::new(None),
             tunnels: Mutex::new(TunnelManager::default()),
@@ -181,27 +217,39 @@ impl EdgeEngine {
     pub fn reload(&self, config_json: &str) -> Result<(), String> {
         let config: EdgeConfig =
             serde_json::from_str(config_json).map_err(|e| format!("Invalid EdgeConfig JSON: {e}"))?;
-        update_log_level(&config.log_level);
+        let _lock = self.reload_lock.lock().map_err(|_| "reload lock poisoned".to_string())?;
         let table = RouterTable::compile(config.clone()).map_err(|e| e.to_string())?;
-
-        self.apply_listeners_and_tunnels(&config)?;
-        self.auth.update(&config.auth, &config.listeners);
-        if let Err(err) = self.certs.configure(&config.mitm) {
-            error!(error = %err, "Failed reconfiguring MITM Intermediate CA");
+        let previous = self.router.load_full();
+        let current = listener_endpoints(&previous.config)?;
+        // Probe new ports before cancelling any accept loops. The real bind can
+        // still fail, so keep rollback for races and same-port address changes.
+        for (udp, addr) in listener_endpoints(&config)? {
+            if current.iter().any(|(u, a)| *u == udp && a.port() == addr.port()) {
+                continue;
+            }
+            let probe = if udp {
+                std::net::UdpSocket::bind(addr).map(drop)
+            } else {
+                std::net::TcpListener::bind(addr).map(drop)
+            };
+            probe.map_err(|e| format!("Listener {addr} unavailable: {e}"))?;
         }
+        let apply = |cfg: &EdgeConfig| -> Result<(), String> {
+            self.mitm.configure(&cfg.mitm)?;
+            self.runtime.block_on(self.mitm.configure_quic(&cfg.mitm, &self.router, &self.resolver))?;
+            self.apply_listeners_and_tunnels(cfg)
+        };
+        if let Err(err) = apply(&config) {
+            if let Err(rollback) = apply(&previous.config) {
+                return Err(format!("Reload failed: {err}. Rollback failed: {rollback}"));
+            }
+            return Err(err);
+        }
+        update_log_level(&config.log_level);
+        self.auth.update(&config.auth, &config.listeners);
         self.mitm.update_rules(CompiledRulesEngine::compile(&config.proxy_rules, &config.js_assets));
         self.mitm.roto_engine().reload(&config.roto_scripts);
-        if let Err(err) = self.mitm.configure(&config.mitm) {
-            error!(error = %err, "Failed reconfiguring rama MITM relay");
-        }
         self.router.store(Arc::new(table));
-        if let Err(err) = self.runtime.block_on(self.mitm.configure_quic(
-            &config.mitm,
-            &self.router,
-            &self.resolver,
-        )) {
-            error!(error = %err, "Failed reconfiguring rama QUIC/HTTP3 MITM relay");
-        }
 
         info!(
             sni_rules = config.sni_routes.len(),
@@ -233,6 +281,12 @@ impl EdgeEngine {
     }
 
     pub fn clear_cert_cache(&self) -> i32 {
+        let Ok(_lock) = self.reload_lock.lock() else { return -1 };
+        let config = self.router.load_full();
+        if let Err(err) = self.runtime.block_on(self.mitm.rebuild_quic(&config.config.mitm, &self.router, &self.resolver)) {
+            error!(error = %err, "Failed rebuilding QUIC certificate cache");
+            return -1;
+        }
         let cleared = self.certs.clear();
         if let Err(err) = self.mitm.clear_cache() {
             error!(error = %err, "Failed clearing rama MITM relay cache");
@@ -711,6 +765,14 @@ mod tests {
             user_data: 0,
         };
         let engine = EdgeEngine::start(&make_cfg(echo1), sink).expect("engine start");
+        let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut broken: serde_json::Value = serde_json::from_str(&make_cfg(echo2)).unwrap();
+        broken["listeners"]["tls_listen"] = busy.local_addr().unwrap().to_string().into();
+        assert!(engine.reload(&broken.to_string()).is_err());
+        std::net::TcpStream::connect(("127.0.0.1", tls_port)).expect("previous listener retained");
+        let mut duplicate: serde_json::Value = serde_json::from_str(&make_cfg(echo2)).unwrap();
+        duplicate["listeners"]["quic_listen"] = format!("127.0.0.1:{tunnel_port}").into();
+        assert!(engine.reload(&duplicate.to_string()).is_err());
 
         rt.block_on(async {
             let cli = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -969,6 +1031,9 @@ mod tests {
             user_data: 0,
         };
         let engine = EdgeEngine::start(&cfg, sink).expect("EdgeEngine start failed");
+        assert!(engine.stats_snapshot().quic_mitm_ready);
+        assert_eq!(engine.clear_cert_cache(), 0);
+        assert!(engine.stats_snapshot().quic_mitm_ready);
 
         rt.block_on(async {
             // 1. Real ECH client -> EdgeEngine decrypts inner SNI = secret.inner.test -> proxies to secret origin

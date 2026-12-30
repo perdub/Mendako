@@ -95,7 +95,10 @@ namespace Mendako.Services
                 }
             }
 
-            return snapshot.AdminEntry ?? snapshot.Entries[0];
+            var now = DateTime.UtcNow;
+            return snapshot.AdminEntry is { } admin && IsCurrent(admin, now)
+                ? admin
+                : snapshot.Entries.FirstOrDefault(e => IsCurrent(e, now)) ?? snapshot.AdminEntry ?? snapshot.Entries[0];
         }
 
         public Task LoadOrCreateCertificateAsync() => LoadOrCreateCertificateAsync(CancellationToken.None);
@@ -507,10 +510,13 @@ namespace Mendako.Services
             return set.ToList();
         }
 
+        private static bool IsCurrent(LoadedCertEntry entry, DateTime now) =>
+            entry.Certificate.NotBefore.ToUniversalTime() <= now && now < entry.Certificate.NotAfter.ToUniversalTime();
+
         private static LoadedCertEntry? MatchByHost(CertificateSnapshot snapshot, string host)
         {
             var now = DateTime.UtcNow;
-            var candidates = snapshot.Entries.Where(e => e.Record.ExpiresAtUtc > now).ToList();
+            var candidates = snapshot.Entries.Where(e => IsCurrent(e, now)).ToList();
             if (candidates.Count == 0)
             {
                 candidates = snapshot.Entries.ToList();

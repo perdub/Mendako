@@ -512,8 +512,11 @@ async fn handle_tcp_connection(
             );
             let status = match connect_res {
                 Ok(upstream) => {
+                    let origin_port = upstream.peer_addr().map(|addr| addr.port()).unwrap_or(port);
                     let relay_res = tokio::select! {
-                        res = mitm.relay_tcp(client, peek_buf.to_vec(), upstream) => res,
+                        res = mitm.relay_to_origin(client, peek_buf.to_vec(), upstream,
+                            server_name.as_deref().filter(|_| protocol == EdgeProtocol::Tls)
+                                .map(|name| (current_resolver.as_ref(), name, origin_port))) => res,
                         _ = conn_entry.cancel.cancelled() => Err("killed by operator".to_string()),
                     };
                     match relay_res {
@@ -749,7 +752,8 @@ async fn peek_protocol_header(
     let deadline = tokio::time::Instant::now() + timeout;
 
     loop {
-        if buf.len() >= 16 * 1024 {
+        let limit = if matches!(protocol, EdgeProtocol::Http) { 16 * 1024 } else { 128 * 1024 };
+        if buf.len() >= limit {
             return Some((None, false, false));
         }
 
@@ -1059,7 +1063,12 @@ where
                 if !crate::connections::apply_degradation(entry, n).await {
                     return Ok(());
                 }
-                b.write_all(&buf_a[..n]).await?;
+                tokio::select! {
+                    _ = entry.cancel.cancelled() => return Ok(()),
+                    result = tokio::time::timeout(idle_timeout, b.write_all(&buf_a[..n])) => {
+                        result.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP write timed out"))??;
+                    }
+                }
             }
             res = b.read(&mut buf_b), if !b_eof => {
                 let n = res?;
@@ -1074,7 +1083,12 @@ where
                 if !crate::connections::apply_degradation(entry, n).await {
                     return Ok(());
                 }
-                a.write_all(&buf_b[..n]).await?;
+                tokio::select! {
+                    _ = entry.cancel.cancelled() => return Ok(()),
+                    result = tokio::time::timeout(idle_timeout, a.write_all(&buf_b[..n])) => {
+                        result.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP write timed out"))??;
+                    }
+                }
             }
             _ = ticker.tick() => {
                 if last_active.elapsed() >= idle_timeout {
@@ -1091,6 +1105,25 @@ mod degradation_tests {
     use super::*;
     use crate::connections::{ConnectionRegistry, DegradationProfile};
     use crate::telemetry::CallbackSink;
+
+    #[tokio::test]
+    async fn cancellation_interrupts_blocked_write() {
+        let (telemetry, _rx) = TelemetryHub::new(CallbackSink {
+            log_cb: None, event_cb: None, user_data: 0,
+        });
+        let parent = CancellationToken::new();
+        let entry = ConnectionRegistry::new().register(
+            "tls", "client".into(), None, "test".into(), "target".into(), &parent,
+        );
+        let (mut client, mut a) = tokio::io::duplex(128);
+        let (_unread, mut b) = tokio::io::duplex(1);
+        client.write_all(b"blocked").await.unwrap();
+        let pump = pump_streams_with_entry(&mut a, &mut b, Duration::from_secs(30), &telemetry, &entry);
+        tokio::pin!(pump);
+        assert!(tokio::time::timeout(Duration::from_millis(30), &mut pump).await.is_err());
+        entry.cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(1), pump).await.unwrap().unwrap();
+    }
 
     #[tokio::test]
     async fn pump_streams_with_entry_enforces_latency_and_stall() {

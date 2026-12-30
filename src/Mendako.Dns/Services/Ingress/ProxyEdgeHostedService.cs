@@ -81,13 +81,8 @@ namespace Mendako.Services.Ingress
             await ReloadConfigurationAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        public async Task ReloadConfigurationAsync(CancellationToken cancellationToken = default)
+        public async Task<bool> ReloadConfigurationAsync(CancellationToken cancellationToken = default)
         {
-            if (!_nativeAvailable)
-            {
-                return;
-            }
-
             await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
@@ -101,16 +96,20 @@ namespace Mendako.Services.Ingress
                     Volatile.Write(ref _configuredEchConfigBase64, null);
                     StopEngineUnsafe();
                     _lastError = null;
-                    return;
+                    return true;
+                }
+
+                if (!_nativeAvailable)
+                {
+                    _lastError = "Native library mendako_ingress is unavailable.";
+                    return false;
                 }
 
                 var altPort = ParseEndpointPort(settings.AltQuicListen) ?? ParseEndpointPort(settings.AltTlsListen) ?? 0;
-                Volatile.Write(ref _configuredAltPort, altPort);
 
                 var echConfigB64 = settings.MitmEchEnabled && !string.IsNullOrWhiteSpace(settings.MitmEchConfigListBase64)
                     ? settings.MitmEchConfigListBase64.Trim()
                     : null;
-                Volatile.Write(ref _configuredEchConfigBase64, echConfigB64);
 
                 await EnsureIpv6AnyIpRouteAsync(settings, cancellationToken).ConfigureAwait(false);
 
@@ -142,7 +141,7 @@ namespace Mendako.Services.Ingress
                         {
                             _lastError = errMsg ?? "Unknown error starting mendako_ingress";
                             logger.LogError("Failed to start mendako_ingress: {Error}", _lastError);
-                            return;
+                            return false;
                         }
 
                         _engineHandle = handle;
@@ -157,17 +156,20 @@ namespace Mendako.Services.Ingress
                     {
                         _lastError = errMsg ?? $"Reload failed with code {rc}";
                         logger.LogError("Failed to reload mendako_ingress config: {Error}", _lastError);
-                    }
-                    else
-                    {
-                        _lastError = null;
+                        return false;
                     }
                 }
+
+                _lastError = null;
+                Volatile.Write(ref _configuredAltPort, altPort);
+                Volatile.Write(ref _configuredEchConfigBase64, echConfigB64);
+                return true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _lastError = ex.Message;
                 logger.LogError(ex, "Error applying mendako_ingress configuration.");
+                return false;
             }
             finally
             {
