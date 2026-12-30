@@ -86,6 +86,36 @@ namespace Mendako.Services
             {
                 var config = await ReadConfigAsync(cancellationToken).ConfigureAwait(false);
 
+                var previous = _applied;
+                if (previous is null || previous.Value with
+                    {
+                        DohEnabled = config.DohEnabled,
+                        QueryLogging = config.QueryLogging,
+                        ConsoleQueryLogging = config.ConsoleQueryLogging,
+                    } != config)
+                {
+                    StopCurrentServer();
+                    try
+                    {
+                        StartListeners(config);
+                    }
+                    catch (Exception failure) when (previous.HasValue)
+                    {
+                        try
+                        {
+                            StartListeners(previous.Value);
+                            logger.LogWarning("Restored previous DNS listeners after reload failure.");
+                        }
+                        catch (Exception rollback)
+                        {
+                            _applied = null;
+                            _plainEnabled = _dotEnabled = _doqEnabled = false;
+                            throw new AggregateException(failure, rollback);
+                        }
+                        throw;
+                    }
+                }
+                _applied = config;
                 _plainEnabled = config.PlainEnabled;
                 _dotEnabled = config.DotEnabled;
                 _doqEnabled = config.DoqEnabled;
@@ -97,26 +127,6 @@ namespace Mendako.Services
                 Volatile.Write(
                     ref _finalizeAction,
                     loggingActive ? FinalizeWithLogging : FinalizeFast);
-
-                StopCurrentServer();
-
-                var transports = BuildTransports(config, out var activeListeners);
-                if (transports.Count == 0)
-                {
-                    logger.LogInformation("All DNS socket listeners (UDP/TCP, DoT, DoQ) are disabled or unavailable.");
-                    return;
-                }
-
-                var server = new DnsServer(transports.ToArray())
-                {
-                    EnableQueryPooling = true,
-                };
-                server.QueryReceived += NewQuery;
-                server.ExceptionThrown += OnServerException;
-                server.Start();
-                _dnsServer = server;
-
-                logger.LogInformation("DNS server listening on {Listeners}.", string.Join(", ", activeListeners));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -127,6 +137,38 @@ namespace Mendako.Services
             {
                 _reloadLock.Release();
             }
+        }
+
+        private DnsListenerConfig? _applied;
+
+        private void StartListeners(DnsListenerConfig config)
+        {
+            var transports = BuildTransports(config, out var activeListeners);
+            if (transports.Count == 0)
+            {
+                logger.LogInformation("All DNS socket listeners (UDP/TCP, DoT, DoQ) are disabled or unavailable.");
+                return;
+            }
+
+            var server = new DnsServer(transports.ToArray())
+            {
+                EnableQueryPooling = true,
+            };
+            server.QueryReceived += NewQuery;
+            server.ExceptionThrown += OnServerException;
+            try
+            {
+                server.Start();
+            }
+            catch
+            {
+                try { server.Stop(); }
+                catch (Exception cleanup) { logger.LogError(cleanup, "DNS listener cleanup failed."); }
+                throw;
+            }
+            _dnsServer = server;
+
+            logger.LogInformation("DNS server listening on {Listeners}.", string.Join(", ", activeListeners));
         }
 
         private List<IServerTransport> BuildTransports(DnsListenerConfig config, out List<string> activeListeners)
@@ -155,7 +197,7 @@ namespace Mendako.Services
                         dotEndPoint,
                         certificateService.SelectCertificateContext,
                         RecordConnectionSni,
-                        RemoveConnectionSni));
+                        RemoveConnectionSni, logger));
                     activeListeners.Add($"DoT {dotEndPoint} (TLS)");
                 }
             }
@@ -221,9 +263,9 @@ namespace Mendako.Services
                 var cutoff = Environment.TickCount64 - 600_000;
                 foreach (var kvp in _connectionSni)
                 {
-                    if (kvp.Value.LastTickMs < cutoff)
+                    if (kvp.Key.Protocol == TransportProtocol.Quic && kvp.Value.LastTickMs < cutoff)
                     {
-                        _connectionSni.TryRemove(kvp.Key, out _);
+                        _connectionSni.TryRemove(kvp);
                     }
                 }
             }
@@ -244,9 +286,18 @@ namespace Mendako.Services
                 return null;
             }
 
-            return _connectionSni.TryGetValue(BuildEndpointKey(protocol, remoteEndPoint), out var entry)
-                ? entry.Sni
-                : null;
+            var key = BuildEndpointKey(protocol, remoteEndPoint);
+            if (!_connectionSni.TryGetValue(key, out var entry))
+            {
+                return null;
+            }
+
+            var now = Environment.TickCount64;
+            if (protocol == TransportProtocol.Quic && now - entry.LastTickMs >= 60_000)
+            {
+                _connectionSni.TryUpdate(key, entry with { LastTickMs = now }, entry);
+            }
+            return entry.Sni;
         }
 
         private static (TransportProtocol Protocol, IPAddress Address, int Port) BuildEndpointKey(
@@ -659,10 +710,18 @@ namespace Mendako.Services
             }
         }
 
-        public Task StopAsync(CancellationToken cancellationToken)
+        public async Task StopAsync(CancellationToken cancellationToken)
         {
-            StopCurrentServer();
-            return Task.CompletedTask;
+            await _reloadLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                StopCurrentServer();
+                _applied = null;
+            }
+            finally
+            {
+                _reloadLock.Release();
+            }
         }
 
         private readonly record struct SniCacheEntry(string Sni, long LastTickMs);

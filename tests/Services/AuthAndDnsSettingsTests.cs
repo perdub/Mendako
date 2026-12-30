@@ -222,6 +222,7 @@ namespace tests.Services
                     var settings = scope.ServiceProvider.GetRequiredService<SettingsRepository>();
                     await settings.Write("dns_listen_address", "127.0.0.1");
                     await settings.Write("dns_plain_enabled", "false");
+                    await settings.Write("dns_query_logging", "false");
                     await settings.Write("dns_dot_enabled", "true");
                     await settings.Write("dns_dot_port", dotPort.ToString(CultureInfo.InvariantCulture));
                     await settings.Write("dns_doq_enabled", "true");
@@ -244,20 +245,43 @@ namespace tests.Services
                         RemoteCertificateValidationCallback = (_, remoteCert, _, _) =>
                         {
                             dotPresentedThumbprint = remoteCert?.GetCertHashString();
-                            return true;
+                            return string.Equals(dotPresentedThumbprint, cert.Thumbprint, StringComparison.OrdinalIgnoreCase);
                         },
                     }, dotPort);
                     var tlsClient = new DnsClient([IPAddress.Loopback], [tlsClientTransport], false, 10_000);
-                    DnsMessage? dotResponse = null;
-                    for (var attempt = 0; attempt < 3 && dotResponse is null; attempt++)
-                    {
-                        dotResponse = await tlsClient.ResolveAsync(DomainName.Parse("example.com"), RecordType.A);
-                        if (dotResponse is null && attempt < 2)
-                        {
-                            await Task.Delay(300);
-                        }
-                    }
+                    var dotResponse = await tlsClient.ResolveAsync(DomainName.Parse("example.com"), RecordType.A);
                     Assert.NotNull(dotResponse);
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    using var socket = new TcpClient();
+                    await socket.ConnectAsync(IPAddress.Loopback, dotPort, deadline.Token);
+                    await using var stream = new SslStream(socket.GetStream(), false,
+                        (_, peer, _, _) => peer?.GetCertHashString() == cert.Thumbprint);
+                    await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                    {
+                        TargetHost = "dns.example.com",
+                    }, deadline.Token);
+                    async Task CheckSessionAsync(byte id)
+                    {
+                        // DNS over TCP length prefix followed by an A question for example.com.
+                        byte[] query = [0, 29, 0, id, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+                            7, 101, 120, 97, 109, 112, 108, 101, 3, 99, 111, 109, 0, 0, 1, 0, 1];
+                        await stream.WriteAsync(query, deadline.Token);
+                        byte[] prefix = new byte[2];
+                        await stream.ReadExactlyAsync(prefix, deadline.Token);
+                        byte[] answer = new byte[System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(prefix)];
+                        await stream.ReadExactlyAsync(answer, deadline.Token);
+                        Assert.True(answer.Length >= 12);
+                        Assert.Equal(id, answer[1]);
+                        Assert.True((answer[2] & 0x80) != 0);
+                    }
+                    await CheckSessionAsync(1);
+                    await using (var loggingScope = provider.CreateAsyncScope())
+                    {
+                        await loggingScope.ServiceProvider.GetRequiredService<SettingsRepository>()
+                            .Write("dns_query_logging", "true");
+                    }
+                    await dnsService.ReloadConfigurationAsync();
+                    await CheckSessionAsync(2);
                     Assert.Equal(cert.Thumbprint, dotPresentedThumbprint, ignoreCase: true);
 
                     if ((OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())

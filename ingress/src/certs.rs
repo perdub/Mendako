@@ -7,7 +7,7 @@ use rcgen::{
     KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384,
 };
 use time::OffsetDateTime;
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::config::{MitmConfig, TlsAlgorithm};
 
@@ -81,7 +81,9 @@ impl LeafCertStore {
 
         let ca_changed = guard.ca_cert_pem.as_deref() != cert_pem
             || guard.ca_key_pem.as_deref() != key_pem
-            || guard.algorithm != cfg.leaf_key_algorithm;
+            || guard.algorithm != cfg.leaf_key_algorithm
+            || guard.leaf_ttl != new_ttl
+            || guard.capacity > new_capacity;
 
         if ca_changed {
             match (cert_pem, key_pem) {
@@ -183,9 +185,13 @@ impl LeafCertStore {
             TlsAlgorithm::EcdsaP384 => KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384)
                 .map_err(|e| format!("ECDSA P-384 key generation failed: {e}"))?,
             TlsAlgorithm::Rsa2048 => {
-                warn!("RSA-2048 leaf key generation is not bundled in rcgen; falling back to ECDSA P-256");
-                KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
-                    .map_err(|e| format!("ECDSA P-256 fallback key generation failed: {e}"))?
+                use rama::tls::boring::core::{pkey::PKey, rsa::Rsa};
+                let pem = Rsa::generate(2048)
+                    .and_then(PKey::from_rsa)
+                    .and_then(|key| key.private_key_to_pem_pkcs8())
+                    .map_err(|e| format!("RSA-2048 key generation failed: {e}"))?;
+                KeyPair::from_pem(std::str::from_utf8(&pem).map_err(|e| e.to_string())?)
+                    .map_err(|e| format!("RSA-2048 key import failed: {e}"))?
             }
         };
 
@@ -221,6 +227,9 @@ impl LeafCertStore {
         };
 
         if let Ok(mut guard) = self.inner.write() {
+            if !guard.issuer.as_ref().is_some_and(|current| Arc::ptr_eq(current, &issuer)) {
+                return Err("CA changed during leaf issuance".into());
+            }
             if guard.entries.len() >= capacity {
                 evict_oldest(&mut guard.entries, (capacity / 8).max(1));
             }
@@ -279,6 +288,19 @@ mod tests {
         let second = store.get_or_issue("chatgpt.com").unwrap();
         assert_eq!(first.cert_der, second.cert_der);
         assert_eq!(store.len(), 1);
+
+        let mut shorter = cfg.clone();
+        shorter.leaf_ttl_days = 1;
+        store.configure(&shorter).unwrap();
+        assert!(store.is_empty());
+        assert_ne!(first.cert_der, store.get_or_issue("chatgpt.com").unwrap().cert_der);
+
+        shorter.leaf_key_algorithm = serde_json::from_str(r#""rsa_2048""#).unwrap();
+        assert_eq!(shorter.leaf_key_algorithm, TlsAlgorithm::Rsa2048);
+        store.configure(&shorter).unwrap();
+        let rsa = store.get_or_issue("example.test").unwrap();
+        let key = rama::tls::boring::core::pkey::PKey::private_key_from_pem(rsa.key_pem.as_bytes()).unwrap();
+        assert_eq!(key.rsa().unwrap().size(), 256);
 
         let cleared = store.clear();
         assert_eq!(cleared, 1);

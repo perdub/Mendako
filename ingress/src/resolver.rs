@@ -77,6 +77,55 @@ impl EdgeResolver {
         })
     }
 
+    /// Discover the origin's public ECH keys through the configured resolver.
+    /// Never reuse our own inbound ECHConfigList for a different endpoint.
+    pub async fn ech_config(&self, host: &str, port: u16) -> Result<Option<Vec<u8>>, String> {
+        use hickory_resolver::proto::rr::{RData, RecordType, rdata::svcb::SvcParamValue};
+        if host.parse::<IpAddr>().is_ok() {
+            return Ok(None);
+        }
+        let host = host.trim_end_matches('.');
+        let mut name = if port == 443 {
+            format!("{host}.")
+        } else {
+            format!("_{port}._https.{host}.")
+        };
+        for _ in 0..5 {
+            let lookup = match self.inner.lookup(name.as_str(), RecordType::HTTPS).await {
+                Ok(records) => records,
+                Err(hickory_resolver::net::NetError::Dns(hickory_resolver::net::DnsError::NoRecordsFound(info)))
+                    if matches!(info.response_code, hickory_resolver::proto::op::ResponseCode::NoError
+                        | hickory_resolver::proto::op::ResponseCode::NXDomain) => return Ok(None),
+                Err(err) => return Err(format!("ECH HTTPS lookup failed for {name}: {err}")),
+            };
+            let mut records: Vec<_> = lookup.answers().iter().filter_map(|record| match &record.data {
+                RData::HTTPS(https) => Some(https),
+                _ => None,
+            }).collect();
+            records.sort_by_key(|r| r.svc_priority);
+            let Some(first) = records.first() else { return Ok(None) };
+            if first.svc_priority == 0 {
+                if first.target_name.is_root() {
+                    return Ok(None);
+                }
+                name = first.target_name.to_string();
+                continue;
+            }
+            for record in records {
+                for (_, param) in &record.svc_params {
+                    if let SvcParamValue::EchConfigList(list) = param {
+                        if list.0.len() < 3 || usize::from(u16::from_be_bytes([list.0[0], list.0[1]])) != list.0.len() - 2 {
+                            return Err(format!("Malformed HTTPS ECHConfigList for {name}"));
+                        }
+                        return Ok(Some(list.0.clone()));
+                    }
+                }
+            }
+            return Ok(None);
+        }
+        Err("Too many HTTPS aliases during ECH discovery".into())
+    }
+
     /// Resolves either a literal IP:port (`1.2.3.4:443`, `[::1]:443`) or `host[:port]` via DoT.
     /// When `public_origin_only` is true (DynamicOrigin), rejects all non-public/internal IPs
     /// and any IP in `blocked_ips` to prevent SSRF and self-loop DoS.
@@ -281,4 +330,52 @@ mod tests {
         assert!(is_public_routable_ip(IpAddr::from_str("1.1.1.1").unwrap()));
         assert!(is_public_routable_ip(IpAddr::from_str("2a12:bec4:1bb0:dfc::2").unwrap()));
     }
+}
+
+#[cfg(test)]
+pub(crate) async fn ech_test_server(name: String, config_list: Vec<u8>) -> (EdgeResolver, tokio::task::JoinHandle<()>) {
+    let dns = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let resolver = EdgeResolver::new(&DnsResolverConfig {
+        mode: ResolverMode::CustomUdp,
+        custom_servers: vec![dns.local_addr().unwrap().to_string()],
+        ..Default::default()
+    }).unwrap();
+    let dns_task = tokio::spawn(async move {
+        let mut buf = [0u8; 2048];
+        let (n, peer) = dns.recv_from(&mut buf).await.unwrap();
+        let mut question = Vec::new();
+        for label in name.split('.') {
+            question.push(label.len() as u8);
+            question.extend_from_slice(label.as_bytes());
+        }
+        question.extend_from_slice(&[0, 0, 65, 0, 1]);
+        assert!(buf[..n].get(12..12 + question.len()).unwrap().eq_ignore_ascii_case(&question));
+        let mut reply = buf[..2].to_vec();
+        reply.extend_from_slice(&[0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0]);
+        reply.extend_from_slice(&buf[12..12 + question.len()]);
+        reply.extend_from_slice(&[0xc0, 12, 0, 65, 0, 1, 0, 0, 0, 60]);
+        let mut rdata = vec![0, 1, 0];
+        if !config_list.is_empty() {
+            rdata.extend_from_slice(&[0, 5]);
+            rdata.extend_from_slice(&(config_list.len() as u16).to_be_bytes());
+            rdata.extend_from_slice(&config_list);
+        }
+        reply.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+        reply.extend_from_slice(&rdata);
+        dns.send_to(&reply, peer).await.unwrap();
+    });
+
+    (resolver, dns_task)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ech_discovery_distinguishes_absent_and_malformed_configs() {
+    let (resolver, task) = ech_test_server("no-ech.test".into(), vec![]).await;
+    assert_eq!(resolver.ech_config("no-ech.test", 443).await.unwrap(), None);
+    task.await.unwrap();
+
+    let (resolver, task) = ech_test_server("invalid.test".into(), vec![0, 5, 1, 2]).await;
+    assert!(resolver.ech_config("invalid.test", 443).await.is_err());
+    task.await.unwrap();
 }

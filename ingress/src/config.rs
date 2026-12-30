@@ -45,6 +45,7 @@ pub enum TlsAlgorithm {
     #[default]
     EcdsaP256,
     EcdsaP384,
+    #[serde(rename = "rsa_2048", alias = "rsa2048")]
     Rsa2048,
 }
 

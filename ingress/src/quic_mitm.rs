@@ -8,7 +8,14 @@ use rama::{
     Layer as _, Service,
     error::BoxError,
     graceful::Scope,
-    http::proxy::{h3::Http3MitmRelay, mitm::DefaultErrorResponse},
+    http::{
+        layer::{
+            compression::{MirrorDecompressed, stream::StreamCompressionLayer},
+            decompression::DecompressionLayer,
+            map_response_body::MapResponseBodyLayer,
+        },
+        proxy::{h3::Http3MitmRelay, mitm::DefaultErrorResponse},
+    },
     layer::{ArcLayer, ConsumeErrLayer},
     net::{
         address::{HostWithPort, SocketAddress},
@@ -47,6 +54,7 @@ use tracing::{error, info, warn};
 
 use crate::config::{BrowserProfile, EdgeProtocol, MitmConfig, RouteDecision, RouterTable};
 use crate::mitm::RulesMiddlewareLayer;
+use crate::tls_policy::{TlsPolicy, require_ech};
 use crate::resolver::EdgeResolver;
 use crate::roto_engine::RotoEngine;
 use crate::rules::CompiledRulesEngine;
@@ -60,6 +68,7 @@ type QuicAssociation = PrefixedDatagramSocket<DemuxedSocket<UdpPacketSender>>;
 /// When started via [`QuicMitmRuntime::start`], it binds a loopback UDP socket
 /// that `udp_proxy.rs` relays `RouteDecision::Terminate` QUIC flows into.
 pub struct QuicMitmRuntime {
+    pub(crate) policy: TlsPolicy,
     _scope: Scope,
     pub ingress: QuicMitmIngress,
     pub has_issuer: bool,
@@ -147,6 +156,7 @@ impl QuicMitmRuntime {
         );
 
         Ok(Some(Self {
+            policy: TlsPolicy::from(cfg),
             _scope: scope,
             ingress,
             has_issuer: true,
@@ -230,9 +240,17 @@ impl QuicMitmRuntime {
 
         let h3_relay = Http3MitmRelay::new(weak_scope.clone()).with_http_middleware((
             ConsumeErrLayer::trace_as_debug().with_response(DefaultErrorResponse::new()),
+            MapResponseBodyLayer::new_boxed_streaming_body(),
+            StreamCompressionLayer::new()
+                .with_compress_predicate(MirrorDecompressed::new())
+                .with_enforce_not_acceptable(false),
             RulesMiddlewareLayer::new(rules, roto)
                 .with_mirror_suffix(mirror_suffix)
                 .with_browser_profile(browser_profile),
+            MapResponseBodyLayer::new_boxed_streaming_body(),
+            DecompressionLayer::new()
+                .with_insert_accept_encoding_header(false)
+                .with_tolerate_decode_errors(true),
             ArcLayer::new(),
         ));
 
@@ -246,19 +264,27 @@ impl QuicMitmRuntime {
             },
         );
 
-        let terminate = Arc::new(
-            QuicMitmRelay::new(
-                cached_issuer,
-                weak_scope.clone(),
-                egress_tls,
+        let policy = TlsPolicy::from(cfg);
+        let mut egress_tls = egress_tls;
+        policy.configure_groups(&mut egress_tls);
+        egress_tls.set_encrypted_client_hello(false);
+        let terminate_scope = weak_scope.clone();
+        let migration = ingress.clone();
+        // Keep the certificate cache and migration registry shared, but never
+        // share a target's ECH keys with another QUIC connection.
+        let terminate = Arc::new(move |config| {
+            Arc::new(QuicMitmRelay::new(
+                cached_issuer.clone(),
+                terminate_scope.clone(),
+                config,
                 VarInt::from_u32(QUIC_MITM_FAILURE_CODE),
             )
-            .with_migration_ingress(ingress.clone())
+            .with_migration_ingress(migration.clone())
             .into_layer(
-                AlpnRouter::new(ApplicationProtocol::HTTP_3, h3_relay)
+                AlpnRouter::new(ApplicationProtocol::HTTP_3, h3_relay.clone())
                     .with_fallback(QuicRelay::new(VarInt::from_u32(QUIC_MITM_FAILURE_CODE))),
-            ),
-        );
+            ))
+        });
 
         let forward = Arc::new(DatagramForwardService::new(
             NonZeroUsize::new(65_536).expect("nonzero"),
@@ -276,6 +302,7 @@ impl QuicMitmRuntime {
             let router = Arc::clone(&route_router);
             let resolver = Arc::clone(&route_resolver);
             let terminate = Arc::clone(&route_terminate);
+            let tls = egress_tls.clone();
             let forward = Arc::clone(&route_forward);
             async move {
                 let sni = input
@@ -320,7 +347,14 @@ impl QuicMitmRuntime {
 
                 let upstream = HostWithPort::from(addrs[0]);
                 if is_terminate {
-                    let bridge = DatagramToProxyBridge::new(terminate, upstream);
+                    if policy.ech && let Some(host) = sni.as_deref() {
+                        let port = addrs[0].port();
+                        if let Some(bytes) = resolver.load_full().ech_config(host, port).await.map_err(BoxError::from)? {
+                            let target = format!("{host}:{port}").parse::<HostWithPort>()?;
+                            require_ech(tls.as_extensions(), target, bytes);
+                        }
+                    }
+                    let bridge = DatagramToProxyBridge::new(terminate(tls), upstream);
                     supervisor
                         .run_connection(async move { bridge.serve(input).await })
                         .await
@@ -394,6 +428,7 @@ impl QuicMitmRuntime {
         );
 
         Ok(Some(Self {
+            policy: TlsPolicy::from(cfg),
             _scope: scope,
             ingress,
             has_issuer: true,
@@ -532,14 +567,23 @@ mod tests {
             private_key: origin_key_der,
             ocsp: None,
         };
+        use rama::extensions::ExtensionsRef;
+        use rama::tls::boring::server::BoringServerConfigExt;
+        use crate::ech::{generate_ech_key, base64_decode, build_ech_server_keys};
+        let key = generate_ech_key("public.test", 9).unwrap();
+        let keys = build_ech_server_keys(
+            &base64_decode(&key.ech_config_base64).unwrap(),
+            &base64_decode(&key.private_key_base64).unwrap(),
+        ).unwrap();
         let tls = TlsServerConfig::new()
+            .with_ech_keys(keys)
             .with_server_auth(auth)
             .with_alpn([ApplicationProtocol::HTTP_3].into_iter().collect());
         let h3_server = HttpServer::new_http3(h3_weak.clone());
         let mut transport = TransportConfig::default();
         h3_server.http3().configure_transport(&mut transport).unwrap();
         let mut server_cfg =
-            ServerConfig::try_from_rama_tls(&tls, TlsOptions::default()).unwrap();
+            ServerConfig::try_from_rama_tls_with_provider(&tls, TlsOptions::default(), &BoringTlsProvider::new()).unwrap();
         server_cfg.set_transport_config(Arc::new(transport));
         let endpoint = Endpoint::build(WeakScope::detached())
             .with_server_config(server_cfg)
@@ -562,6 +606,8 @@ mod tests {
                 let svc = svc.clone();
                 tokio::spawn(async move {
                     if let Ok(conn) = incoming.await {
+                        let hellos = rama::tls::server::ServerClientHellos::from_extensions(conn.extensions());
+                        assert_eq!(hellos.ech_accepted(), Some(true));
                         let _ = svc.serve(conn).await;
                     }
                 });
@@ -598,14 +644,17 @@ mod tests {
         }))
         .unwrap();
         let router = Arc::new(ArcSwap::from_pointee(RouterTable::compile(edge_cfg).unwrap()));
-        let resolver = Arc::new(ArcSwap::from_pointee(
-            EdgeResolver::new(&crate::config::DnsResolverConfig::default()).unwrap(),
-        ));
+        let (dns, dns_task) = crate::resolver::ech_test_server(
+            format!("_{upstream_port}._https.h3.mitm.test"),
+            base64_decode(&key.ech_config_list_base64).unwrap(),
+        ).await;
+        let resolver = Arc::new(ArcSwap::from_pointee(dns));
 
         let egress_tls = TlsClientConfig::new()
             .try_with_server_trust_anchors(vec![origin_cert_der])
             .expect("configure H3 upstream trust anchor");
         let mitm_cfg = MitmConfig {
+            ech_client_enabled: true,
             enabled: true,
             ca_cert_pem: Some(ca_cert_pem),
             ca_key_pem: Some(ca_key_pem),
@@ -681,6 +730,7 @@ mod tests {
         let _ = std::fs::remove_file(
             std::env::temp_dir().join(format!("mendako-h3-mitm-ca-{}.pem", std::process::id())),
         );
+        tokio::time::timeout(Duration::from_secs(2), dns_task).await.unwrap().unwrap();
         drop(quic_rt);
         drop(h3_scope);
     }

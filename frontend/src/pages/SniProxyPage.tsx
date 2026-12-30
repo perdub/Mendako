@@ -1260,7 +1260,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                 <div className="grid gap-3 sm:grid-cols-3">
                   <div>
                     <label htmlFor="mitm-leaf-alg" className="block text-[11px] text-zinc-400">
-                      Leaf Key Algorithm
+                      ECH Leaf Key Algorithm
                     </label>
                     <select
                       id="mitm-leaf-alg"
@@ -1280,7 +1280,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                   </div>
                   <div>
                     <label htmlFor="mitm-min-tls" className="block text-[11px] text-zinc-400">
-                      Min TLS Version
+                      Minimum TLS Version
                     </label>
                     <select
                       id="mitm-min-tls"
@@ -1377,13 +1377,13 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                   <label className="inline-flex items-center gap-2 text-xs text-zinc-200">
                     <input
                       type="checkbox"
-                      checked={settings.mitmEnablePostQuantumKex ?? false}
+                      checked={settings.mitmEnablePostQuantumKex ?? true}
                       onChange={(e) =>
                         setSettings({ ...settings, mitmEnablePostQuantumKex: e.target.checked })
                       }
                       className="h-3.5 w-3.5 accent-[var(--accent)]"
                     />
-                    <span>Post-Quantum KEX (X25519MLKEM768)</span>
+                    <span>Post-Quantum KEX (prefer X25519MLKEM768 for upstream TLS)</span>
                   </label>
                 </div>
 
@@ -1393,7 +1393,8 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                     <div>
                       <h4 className="text-xs font-medium text-white">Encrypted Client Hello (ECH)</h4>
                       <p className="mt-0.5 text-[11px] text-zinc-400">
-                        Automatically publishes <span className="font-mono text-zinc-200">ech=</span> (SvcParamKey 5) in DNS HTTPS records when enabled.
+                        Incoming ECH uses your own keys. Client mode looks up the origin's HTTPS record and uses ECH when advertised.
+                        Connections fail if advertised ECH is rejected.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-4">
@@ -1406,7 +1407,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                           }
                           className="h-3.5 w-3.5 accent-[var(--accent)]"
                         />
-                        <span>ECH Enabled</span>
+                        <span>Accept incoming ECH</span>
                       </label>
                       <label className="inline-flex items-center gap-2 text-xs text-zinc-200">
                         <input
@@ -1417,7 +1418,7 @@ export function SniProxyPage({ serviceStatus }: SniProxyPageProps) {
                           }
                           className="h-3.5 w-3.5 accent-[var(--accent)]"
                         />
-                        <span>ECH Client Mode</span>
+                        <span>ECH Client Mode (upstream)</span>
                       </label>
                     </div>
                   </div>

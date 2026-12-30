@@ -53,8 +53,10 @@ use rama::{
     },
 };
 use tokio::net::TcpStream;
-use tracing::{info, warn};
+use tracing::info;
 
+use rama::extensions::ExtensionsRef;
+use crate::tls_policy::{TlsPolicy, require_ech};
 use crate::auth::ClientAuthStore;
 use crate::certs::LeafCertStore;
 use crate::config::{BrowserProfile, EdgeProtocol, MitmConfig, RouteDecision, RouteTargetMode, RouterTable};
@@ -128,6 +130,7 @@ impl AsyncWrite for PrefixedTcpStream {
 }
 
 struct ActiveMitm {
+    policy: TlsPolicy,
     _scope: Scope,
     service: MitmBoxService,
     ca_cert_pem: String,
@@ -206,6 +209,7 @@ impl MitmRuntime {
         let leaf_ttl_days = cfg.leaf_ttl_days.clamp(1, 30);
 
         if let Some(existing) = self.quic_mitm.load().as_ref()
+            && existing.policy == TlsPolicy::from(cfg)
             && existing.ca_cert_pem == cert_pem
             && existing.ca_key_pem == key_pem
             && existing.cache_capacity == cache_capacity
@@ -214,6 +218,19 @@ impl MitmRuntime {
             return Ok(());
         }
 
+        self.rebuild_quic(cfg, router, resolver).await
+    }
+
+    pub(crate) async fn rebuild_quic(
+        &self,
+        cfg: &MitmConfig,
+        router: &Arc<ArcSwap<RouterTable>>,
+        resolver: &Arc<ArcSwap<EdgeResolver>>,
+    ) -> Result<(), String> {
+        if !cfg.enabled {
+            self.quic_mitm.store(Arc::new(None));
+            return Ok(());
+        }
         let started = QuicMitmRuntime::start(
             cfg,
             Arc::clone(&self.rules),
@@ -267,9 +284,7 @@ impl MitmRuntime {
         self.browser_profile
             .store(Arc::new(cfg.egress_browser_profile));
 
-        if let Err(err) = self.certs.configure(cfg) {
-            warn!(error = %err, "Failed configuring LeafCertStore inside MitmRuntime");
-        }
+        self.certs.configure(cfg)?;
 
         // Load & validate server-side ECH keys into RAM regardless of whether MITM CA changed.
         match build_ech_server_keys_from_config(cfg) {
@@ -284,8 +299,7 @@ impl MitmRuntime {
                 self.ech_keys.store(Arc::new(None));
             }
             Err(err) => {
-                self.ech_keys.store(Arc::new(None));
-                warn!(error = %err, "Failed loading ECH server keys into BoringSSL");
+                return Err(format!("Failed loading ECH server keys: {err}"));
             }
         }
 
@@ -297,17 +311,13 @@ impl MitmRuntime {
         let cert_pem = match cfg.ca_cert_pem.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(s) => s,
             None => {
-                self.active.store(Arc::new(None));
-                warn!("MITM enabled in config, but no Intermediate CA certificate PEM was provided");
-                return Ok(());
+                return Err("MITM is enabled without an intermediate CA certificate".into());
             }
         };
         let key_pem = match cfg.ca_key_pem.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(s) => s,
             None => {
-                self.active.store(Arc::new(None));
-                warn!("MITM enabled in config, but no Intermediate CA private key PEM was provided");
-                return Ok(());
+                return Err("MITM is enabled without an intermediate CA private key".into());
             }
         };
 
@@ -315,6 +325,7 @@ impl MitmRuntime {
         let leaf_ttl_days = cfg.leaf_ttl_days.clamp(1, 30);
 
         if let Some(existing) = self.active.load().as_ref()
+            && existing.policy == TlsPolicy::from(cfg)
             && existing.ca_cert_pem == cert_pem
             && existing.ca_key_pem == key_pem
             && existing.cache_capacity == cache_capacity
@@ -324,6 +335,7 @@ impl MitmRuntime {
         }
 
         let built = build_active_mitm(
+            TlsPolicy::from(cfg),
             cert_pem,
             key_pem,
             cache_capacity,
@@ -354,6 +366,7 @@ impl MitmRuntime {
             )
         {
             let built = build_active_mitm(
+                TlsPolicy::from(&cfg),
                 cert_pem,
                 key_pem,
                 cfg.leaf_cache_capacity.clamp(64, 65_536),
@@ -364,16 +377,25 @@ impl MitmRuntime {
                 Arc::clone(&self.browser_profile),
             )?;
             self.active.store(Arc::new(Some(built)));
-            info!("Rebuilt rama MITM relay (kept live QUIC MITM listener running)");
+            info!("Rebuilt rama TCP MITM relay");
         }
         Ok(())
     }
 
-    pub async fn relay_tcp(
+    #[cfg(test)]
+    async fn relay_tcp(
+        &self, client: TcpStream, initial_bytes: Vec<u8>, upstream: TcpStream, trusted_pem: &str,
+    ) -> Result<(), String> {
+        let der = X509::from_pem(trusted_pem.as_bytes()).unwrap().to_der().unwrap();
+        crate::tls_policy::TEST_ANCHOR.scope(der, self.relay_to_origin(client, initial_bytes, upstream, None)).await
+    }
+
+    pub async fn relay_to_origin(
         &self,
         client: TcpStream,
         initial_bytes: Vec<u8>,
         upstream: TcpStream,
+        origin: Option<(&EdgeResolver, &str, u16)>,
     ) -> Result<(), String> {
         let guard = self.active.load_full();
         let active = guard.as_ref().as_ref().ok_or_else(|| {
@@ -382,6 +404,12 @@ impl MitmRuntime {
 
         let prefixed_client = PrefixedTcpStream::new(initial_bytes, client);
         let bridge = BridgeIo::io(ServiceInput::new(prefixed_client), ServiceInput::new(upstream));
+        if active.policy.ech
+            && let Some((resolver, host, port)) = origin
+            && let Some(config) = resolver.ech_config(host, port).await?
+        {
+            require_ech(bridge.extensions(), format!("{host}:{port}").parse().map_err(|_| "Invalid ECH target")?, config);
+        }
         active
             .service
             .serve(bridge)
@@ -414,7 +442,10 @@ impl MitmRuntime {
         let issuer = StoreDynamicCertIssuer {
             certs: self.certs.clone(),
         };
+        let policy = TlsPolicy::from(&router.load().config.mitm);
         let tls_cfg = TlsServerConfig::new()
+            .with_supported_versions(vec![rama::tls::ProtocolVersion::TLSv1_3])
+            .with_supported_groups(policy.groups())
             .with_ech_keys(ech_keys)
             .with_alpn([ApplicationProtocol::HTTP_2, ApplicationProtocol::HTTP_11].into_iter().collect())
             .with_cert_issuer(ServerCertIssuerData::new(issuer));
@@ -587,15 +618,41 @@ impl MitmRuntime {
         conn_builder.set_verify(SslVerifyMode::NONE);
         #[cfg(not(test))]
         let _ = SslVerifyMode::NONE;
+        let ech = if policy.ech {
+            let port = if mode == RouteTargetMode::Socks5 { 443 } else { upstream_tcp.peer_addr().map_err(|e| e.to_string())?.port() };
+            resolver.load_full().ech_config(&host_for_route, port).await?
+        } else {
+            None
+        };
+        let minimum = if policy.min == crate::config::MinTlsVersion::Tls13 || ech.is_some() {
+            SslVersion::TLS1_3
+        } else {
+            SslVersion::TLS1_2
+        };
+        let alpn = client_tls.ssl_ref().selected_alpn_protocol().map(Vec::from);
+        if let Some(proto) = &alpn {
+            let mut wire = vec![proto.len() as u8];
+            wire.extend_from_slice(proto);
+            conn_builder.set_alpn_protos(&wire).map_err(|e| e.to_string())?;
+        }
         conn_builder
-            .set_min_proto_version(Some(SslVersion::TLS1_2))
+            .set_min_proto_version(Some(minimum))
             .map_err(|e| format!("Failed setting upstream min TLS version: {e}"))?;
         let connector = conn_builder.build();
-        let client_cfg = connector
+        let mut client_cfg = connector
             .configure()
             .map_err(|e| format!("BoringSSL connector configure failed: {e}"))?
             .verify_hostname(cfg!(not(test)));
 
+        use rama::tls::boring::core::ssl::SslCurve;
+        let mut curves = vec![SslCurve::X25519, SslCurve::SECP256R1, SslCurve::SECP384R1];
+        if policy.hybrid {
+            curves.insert(0, SslCurve::X25519_MLKEM768);
+        }
+        client_cfg.set_curves(&curves).map_err(|e| e.to_string())?;
+        if let Some(list) = &ech {
+            client_cfg.set_ech_config_list(list).map_err(|e| e.to_string())?;
+        }
         let upstream_tls = tokio::time::timeout(
             connect_timeout,
             boring_connect(client_cfg, Some(&host_for_route), upstream_tcp),
@@ -604,6 +661,12 @@ impl MitmRuntime {
         .map_err(|_| format!("ECH upstream TLS handshake timeout for '{host_for_route}'"))?
         .map_err(|e| format!("ECH upstream TLS handshake failed for '{host_for_route}': {e}"))?;
 
+        if ech.is_some() && !upstream_tls.ssl().ech_accepted() {
+            return Err("Upstream rejected ECH".into());
+        }
+        if alpn.as_deref() == Some(b"h2") && upstream_tls.ssl().selected_alpn_protocol() != Some(b"h2") {
+            return Err("Origin did not negotiate HTTP/2".into());
+        }
         let scope = Scope::new().with_grace(Duration::from_secs(15));
         let weak_scope = scope.clone_weak();
         let http_mitm_relay = HttpMitmRelay::new(weak_scope.clone()).with_http_middleware((
@@ -1052,27 +1115,18 @@ where
         let should_replace_body = !body_replacements.is_empty();
         let should_rewrite_mirror_body = mirror_target.is_some() && (is_html || is_json);
 
-        if !should_inject_html && !should_replace_body && !should_rewrite_mirror_body {
+        if resp.headers().contains_key("content-encoding")
+            || resp.headers().contains_key("content-range")
+            || (!should_inject_html && !should_replace_body && !should_rewrite_mirror_body)
+        {
             return Ok(resp);
         }
 
         let (mut parts, body) = resp.into_parts();
-        let limited = rama::http::body::util::Limited::new(body, 8 * 1024 * 1024);
-        let collected = match limited.collect().await {
-            Ok(c) => c,
-            Err(err) => {
-                warn!(error = %err, "Skipping body rewrite: response exceeded 8 MiB limit or failed to read");
-                parts.status = rama::http::StatusCode::BAD_GATEWAY;
-                parts.headers.remove(CONTENT_LENGTH);
-                parts.headers.remove(rama::http::header::CONTENT_ENCODING);
-                parts.headers.remove(rama::http::header::TRANSFER_ENCODING);
-                return Ok(Response::from_parts(
-                    parts,
-                    Body::from("Response body exceeded 8 MiB MITM rewrite limit or upstream read failed"),
-                ));
-            }
+        let mut bytes = match buffer_for_rewrite(body, 8 * 1024 * 1024).await? {
+            Ok(bytes) => bytes,
+            Err(original) => return Ok(Response::from_parts(parts, original)),
         };
-        let mut bytes = collected.to_bytes().to_vec();
 
         if should_rewrite_mirror_body && let Some(ref mirror) = mirror_target {
             bytes = rewrite_mirror_body_links(&bytes, mirror);
@@ -1096,12 +1150,44 @@ where
             );
         }
 
+        parts.headers.remove("etag");
+        parts.headers.remove("content-md5");
+        parts.headers.remove("content-digest");
         parts.headers.remove(CONTENT_LENGTH);
         if let Ok(len_val) = HeaderValue::from_str(&bytes.len().to_string()) {
             parts.headers.insert(CONTENT_LENGTH, len_val);
         }
         Ok(Response::from_parts(parts, Body::from(bytes)))
     }
+}
+
+// Preserve the prefix and stream the rest unchanged on overflow or trailers.
+async fn buffer_for_rewrite(mut body: Body, limit: usize) -> Result<Result<Vec<u8>, Body>, BoxError> {
+    use rama::http::body::Frame;
+    let mut prefix = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let frame = frame?;
+        if let Some(data) = frame.data_ref()
+            && data.len() <= limit - prefix.len()
+        {
+            prefix.extend_from_slice(data);
+            continue;
+        }
+        let mut pending = std::collections::VecDeque::new();
+        if !prefix.is_empty() {
+            pending.push_back(Frame::data(bytes::Bytes::from(prefix)));
+        }
+        pending.push_back(frame);
+        let stream = rama::futures::stream::unfold((pending, body), |(mut pending, mut body)| async move {
+            let item = match pending.pop_front() {
+                Some(frame) => Ok(frame),
+                None => body.frame().await?,
+            };
+            Some((item, (pending, body)))
+        });
+        return Ok(Err(Body::from_frame_stream(stream)));
+    }
+    Ok(Ok(prefix))
 }
 
 fn uri_path_str(uri: &Uri) -> String {
@@ -1408,6 +1494,7 @@ fn extract_request_host(req: &Request) -> String {
 }
 
 fn build_active_mitm(
+    policy: TlsPolicy,
     cert_pem: &str,
     key_pem: &str,
     cache_capacity: usize,
@@ -1422,6 +1509,10 @@ fn build_active_mitm(
     let ca_key = PKey::private_key_from_pem(key_pem.as_bytes())
         .map_err(|e| format!("Failed parsing MITM CA private key PEM for BoringSSL: {e}"))?;
 
+    let public_key = ca_cert.public_key().map_err(|e| format!("Invalid CA public key: {e}"))?;
+    if !public_key.public_eq(&ca_key) {
+        return Err("MITM CA certificate and private key do not match".into());
+    }
     let scope = Scope::new().with_grace(Duration::from_secs(15));
     let weak_scope = scope.clone_weak();
 
@@ -1451,13 +1542,40 @@ fn build_active_mitm(
     };
     let tls_mitm_relay = TlsMitmRelay::new_with_cached_issuer_and_config(issuer, cache_cfg);
 
-    let app_mitm_relay =
-        PeekTlsClientHelloService::new(tls_mitm_relay.into_layer(maybe_http_relay.clone()))
-            .with_fallback(maybe_http_relay);
+    let relay = Arc::new(tls_mitm_relay);
+    let next = maybe_http_relay.clone();
+    type Peeked = rama::io::peek::PeekMapped<MitmBridge,
+        rama::tls::server::TlsClientHelloPrefixedIo<ServiceInput<PrefixedTcpStream>>>;
+    let tls = rama::service::service_fn(move |request: rama::tls::server::InputWithClientHello<Peeked>| {
+        let relay = relay.clone();
+        let next = next.clone();
+        async move {
+            let input = request.input;
+            let hello = request.client_hello;
+            let ech = input.extensions().contains::<rama::net::tls::TargetEchConfig>();
+            let cfg = policy.tcp(&hello, ech)?;
+            use rama::tls::boring::{
+                client::{BoringClientConfigExt, TlsConnectorData},
+                core::ssl::UnknownValues,
+            };
+            // Overlay the policy on the client's fingerprint. Unsupported
+            // fingerprint fields may be dropped before opening the TLS session.
+            let mirrored = rama::tls::client::TlsClientConfig::new_from_client_hello(&hello)
+                .with_unknown_values(UnknownValues::Drop)
+                .with_overrides(cfg.as_extensions());
+            let data = TlsConnectorData::try_from(&mirrored)
+                .or_else(|_| TlsConnectorData::try_from(&cfg))?;
+            input.ingress.extensions().insert(rama::tls::SecureTransport::with_client_hello(hello));
+            let streams = relay.handshake(input, Some(data)).await.map_err(BoxError::from)?;
+            next.serve(streams).await.map(drop).map_err(Into::<BoxError>::into)
+        }
+    });
+    let app_mitm_relay = PeekTlsClientHelloService::new(tls).with_fallback(maybe_http_relay);
 
     let service = app_mitm_relay.boxed();
 
     Ok(ActiveMitm {
+        policy,
         _scope: scope,
         service,
         ca_cert_pem: cert_pem.to_string(),
@@ -1476,6 +1594,8 @@ mod tests {
     use rama::tls::boring::core::ssl::{SslAcceptor, SslConnector, SslMethod, SslVerifyMode};
     use rama::tls::boring::core::tokio::{accept as boring_accept, connect as boring_connect};
     use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256};
+
+    include!("mitm_http2_tests.rs");
 
     fn make_ca_pem() -> (String, String) {
         let mut params = CertificateParams::default();
@@ -1518,6 +1638,29 @@ mod tests {
 
         prefixed.write_all(b"ping").await.unwrap();
         assert_eq!(&server.await.unwrap(), b"ping");
+    }
+
+    #[tokio::test]
+    async fn oversized_rewrite_preserves_prefix_and_remaining_frames() {
+        let chunks = [b"abc", b"def", b"ghi"];
+        let stream = rama::futures::stream::iter(chunks.map(|chunk| {
+            Ok::<_, BoxError>(bytes::Bytes::copy_from_slice(chunk))
+        }));
+        let original = buffer_for_rewrite(Body::from_stream(stream), 4).await.unwrap().unwrap_err();
+        assert_eq!(original.collect().await.unwrap().to_bytes().as_ref(), b"abcdefghi");
+    }
+
+    #[test]
+    fn rejects_mismatched_mitm_ca_key() {
+        let (cert, _) = make_ca_pem();
+        let (_, key) = make_ca_pem();
+        let result = MitmRuntime::new().configure(&MitmConfig {
+            enabled: true,
+            ca_cert_pem: Some(cert),
+            ca_key_pem: Some(key),
+            ..Default::default()
+        });
+        assert!(result.is_err());
     }
 
     #[tokio::test]
@@ -1601,7 +1744,7 @@ mod tests {
             let n = client.read(&mut consumed).await.unwrap();
             consumed.truncate(n);
             let upstream = TcpStream::connect(origin_addr).await.unwrap();
-            rt_clone.relay_tcp(client, consumed, upstream).await.unwrap();
+            rt_clone.relay_tcp(client, consumed, upstream, &orig_cert_pem).await.unwrap();
         });
 
         // 4. Connect with BoringSSL TLS client and send HTTP/1.1 GET
@@ -1777,7 +1920,7 @@ mod tests {
             let n = client.read(&mut consumed).await.unwrap();
             consumed.truncate(n);
             let upstream = TcpStream::connect(origin_addr).await.unwrap();
-            let _ = rt_clone.relay_tcp(client, consumed, upstream).await;
+            let _ = rt_clone.relay_tcp(client, consumed, upstream, &orig_cert_pem).await;
         });
 
         let mut conn_builder = SslConnector::builder(SslMethod::tls()).unwrap();
@@ -1989,7 +2132,7 @@ mod tests {
             let n = client.read(&mut consumed).await.unwrap();
             consumed.truncate(n);
             let upstream = TcpStream::connect(origin_addr).await.unwrap();
-            rt_clone.relay_tcp(client, consumed, upstream).await.unwrap();
+            rt_clone.relay_tcp(client, consumed, upstream, &orig_cert_pem).await.unwrap();
         });
 
         let mut conn_builder = SslConnector::builder(SslMethod::tls()).unwrap();
